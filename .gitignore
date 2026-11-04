@@ -1,0 +1,13 @@
+.gradle/
+build/
+out/
+run/
+/server/
+*.log
+# 本地便携工具（MinGit 等），不进仓库
+.tools/
+.idea/
+*.iml
+.vscode/
+# 本机专属路径（指向自己的 .minecraft），不提交
+msc-local.properties

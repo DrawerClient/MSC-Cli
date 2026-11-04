@@ -1,0 +1,529 @@
+package dev.msc.protocol.play;
+
+import dev.msc.protocol.PacketTables;
+import dev.msc.protocol.packet.PacketBuffer;
+import dev.msc.protocol.packet.PacketChannel;
+
+import java.io.EOFException;
+import java.io.IOException;
+import java.net.SocketTimeoutException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Consumer;
+
+/**
+ * play 状态的会话：进世界之后 MSC 该做的那几件事 —— 回心跳、认传送、收发聊天与命令、报位置与视角。
+ *
+ * 它是**单线程、由调用方驱动**的：{@link #pumpOne(int)} 读一个包并处理掉，没包就返回。
+ * 不自己起线程、不做重连、不猜包号（号一律问 {@link PacketTables}），因为调用方有两种：
+ * 探针要在一个循环里把证据按顺序打出来，界面以后要把它挂在自己的 tick 上。
+ *
+ * 每条结论都走 {@code log}：收到的包先打原始帧与 hex，再打解出来的字段；
+ * 发出的包打号、名字和载荷。解不了的字段一律照实说「没解」，不拿半截字节凑成结论。
+ *
+ * 走动与转视角只在收到过 {@code minecraft:player_position} 之后才发：坐标基准是服务端给的，
+ * 没给过就报数等于凭空造一个位置，服务端只会把它纠回来，读数没法解释。
+ */
+public final class PlaySession implements AutoCloseable {
+    private static final String STATE = "game";
+    /** {@code ServerboundPlayerCommandPacket$Action} 里 START_FALL_FLYING 的序号（枚举第 7 个）。 */
+    private static final int ACTION_START_FALL_FLYING = 6;
+    /**
+     * 世界流式包：一进世界就每秒几百个，内容是一整段区块或实体位移。
+     * 这些包本轮不处理，日志里也**只报第一次**——否则一次探针两万行，把心跳和聊天那几条关键证据埋掉。
+     * 数量不丢：结束时的 {@link #seenByName()} 仍然逐个计数。
+     * 名单来自 2026-11-04 那一轮实测的计数排行（{@code build/protocol-probe.log}），不是照 wiki 猜的。
+     */
+    private static final Set<String> STREAMING = Set.of("minecraft:level_chunk_with_light",
+            "minecraft:section_blocks_update", "minecraft:block_update", "minecraft:light_update",
+            "minecraft:move_entity_pos", "minecraft:move_entity_rot", "minecraft:move_entity_pos_rot",
+            "minecraft:set_entity_motion", "minecraft:rotate_head", "minecraft:entity_position_sync",
+            "minecraft:add_entity", "minecraft:remove_entities", "minecraft:set_entity_data",
+            "minecraft:update_attributes", "minecraft:entity_event", "minecraft:set_equipment",
+            "minecraft:bundle_delimiter", "minecraft:set_time");
+
+    private final PacketChannel channel;
+    private final PacketTables tables;
+    private final Consumer<String> log;
+    private final Map<String, Integer> seen = new TreeMap<>();
+    private final List<String> chatLines = new ArrayList<>();
+
+    private PlayWire.Login login;
+    private PlayWire.Teleport position;
+    /**
+     * 服务端最后一次钉给本客户端的位置与视角（{@code minecraft:player_position} 里读的）。
+     * 走动包得照着它写：报一个服务端没给过的坐标，等于凭空造一个位置。
+     */
+    private double serverX;
+    private double serverY;
+    private double serverZ;
+    private float serverYRot;
+    private float serverXRot;
+    private boolean anchored;
+    /** 客户端这一侧报过的坐标：走动之后画面要显示的是「我报到哪儿了」，和服务端那份分开记。 */
+    private double claimedX;
+    private double claimedY;
+    private double claimedZ;
+    private float claimedYRot;
+    private float claimedXRot;
+    private String disconnectReason;
+    private int keepAliveSeen;
+    private int keepAliveReplied;
+    private int teleportsSeen;
+    private int teleportsAcked;
+    private int chatSent;
+    private int commandsSent;
+    private int movesSent;
+    private int looksSent;
+    private long bytesSent;
+    private boolean eof;
+
+    public PlaySession(PacketChannel channel, PacketTables tables, Consumer<String> log) {
+        this.channel = channel;
+        this.tables = tables;
+        this.log = log;
+    }
+
+    // ------------------------------------------------------------------ 驱动
+
+    /**
+     * 读并处理一个包。{@code waitMs} 之内没包就返回 false（连接还活着，只是安静）。
+     * 对面关掉连接返回 false 并把 {@link #isConnected()} 变成假。
+     */
+    public boolean pumpOne(int waitMs) throws IOException {
+        channel.setReadTimeout(waitMs);
+        PacketChannel.Received packet;
+        try {
+            packet = channel.receive();
+        } catch (SocketTimeoutException quiet) {
+            if (channel.midFrame()) {
+                eof = true;
+                log.accept("读超时发生在一帧中间（已吃掉 " + channel.frameBytesInProgress()
+                        + " 字节），流对齐已丢失，本连接不再继续读取");
+            }
+            return false;
+        } catch (EOFException ended) {
+            eof = true;
+            log.accept("连接被服务端结束（读到 EOF）");
+            return false;
+        }
+        if (packet == null) {
+            eof = true;
+            log.accept("连接被服务端结束");
+            return false;
+        }
+        String name = tables.clientboundName(STATE, packet.id());
+        boolean streaming = STREAMING.contains(name);
+        boolean firstOfKind = seen.merge(name, 1, Integer::sum) == 1;
+        if (!streaming || firstOfKind) {
+            log.accept("<< state=" + STATE + " id=0x" + Integer.toHexString(packet.id()) + " = " + name
+                    + " 载荷 " + packet.body().readableBytes() + " 字节 hex=" + packet.body().remainingHex(32)
+                    + (streaming ? "（流式包：之后同类只计数，见结束时的计数表）" : ""));
+            log.accept("   原始帧（阈值 " + channel.compressionThreshold() + "）= " + channel.lastFrameHex());
+        }
+        handle(name, packet.body());
+        return true;
+    }
+
+    /** 一直读到 {@code deadlineMillis}（绝对时间），返回这段时间里处理掉的包数。 */
+    public int pumpUntil(long deadlineMillis, int waitMs) throws IOException {
+        int handled = 0;
+        while (System.currentTimeMillis() < deadlineMillis && isConnected()) {
+            if (pumpOne(waitMs)) {
+                handled++;
+            }
+        }
+        return handled;
+    }
+
+    private void handle(String name, PacketBuffer body) throws IOException {
+        switch (name) {
+            case "minecraft:login" -> {
+                login = PlayWire.readLogin(body);
+                log.accept("   login：playerId=" + login.playerId() + " 维度=" + login.dimension()
+                        + " 模式=" + PlayWire.gameTypeName(login.gameType())
+                        + " 视距=" + login.chunkRadius() + " 种子=0x" + Long.toHexString(login.seed())
+                        + " 世界清单=" + login.levels() + " 剩余未解字节=" + body.readableBytes());
+                send("player_loaded", new PacketBuffer(8), "空体（本客户端无需加载地形）");
+            }
+            case "minecraft:player_position" -> {
+                position = PlayWire.readTeleport(body);
+                teleportsSeen++;
+                log.accept("   " + PlayWire.describe(position) + " 剩余未解字节=" + body.readableBytes()
+                        + "（相对位之后还有一枚 onGround，MSC 用不上不解）");
+                anchor(position);
+                PacketBuffer ack = new PacketBuffer(8);
+                PlayWire.writeAcceptTeleport(ack, position.id());
+                if (send("accept_teleportation", ack, "认 id=" + position.id())) {
+                    teleportsAcked++;
+                }
+            }
+            case "minecraft:keep_alive" -> {
+                long id = PlayWire.readKeepAliveId(body);
+                keepAliveSeen++;
+                PacketBuffer echo = new PacketBuffer(16);
+                PlayWire.writeKeepAlive(echo, id);
+                log.accept("   心跳 id=0x" + Long.toHexString(id) + "（不按时回服务端会踢人）");
+                if (send("keep_alive", echo, "同 id 0x" + Long.toHexString(id))) {
+                    keepAliveReplied++;
+                }
+            }
+            case "minecraft:ping" -> {
+                int id = PlayWire.readPingId(body);
+                PacketBuffer echo = new PacketBuffer(8);
+                PlayWire.writePong(echo, id);
+                send("pong", echo, "同 id=" + id);
+            }
+            case "minecraft:system_chat" -> {
+                PlayWire.Chat chat = PlayWire.readSystemChat(body);
+                record(chat.overlay() ? "actionbar " : "", chat.text());
+            }
+            case "minecraft:disguised_chat" -> record("", PlayWire.readDisguisedChat(body));
+            case "minecraft:player_chat" -> {
+                PlayWire.SignedChat chat = PlayWire.readPlayerChat(body);
+                record(chat.sender() + " ", chat.message());
+                log.accept("   签名聊天 globalIndex=" + chat.globalIndex() + "，正文之后还有 "
+                        + chat.unparsedBytes() + " 字节（时间戳/salt/已阅清单/未签名副本/过滤器/聊天类型）未解析");
+                PacketBuffer ack = new PacketBuffer(8);
+                PlayWire.writeChatAck(ack, chat.globalIndex());
+                send("chat_ack", ack, "认 offset=" + chat.globalIndex());
+            }
+            case "minecraft:player_abilities" -> log.accept("   可飞行 = " + PlayWire.readAbilityCanFly(body)
+                    + " 剩余字节=" + body.readableBytes());
+            case "minecraft:chunk_batch_finished" -> {
+                PacketBuffer ack = new PacketBuffer(8);
+                PlayWire.writeChunkBatchReceived(ack, 1.0F);
+                send("chunk_batch_received", ack, "每秒 1 个批（本客户端不渲染，慢一点无妨）");
+            }
+            case "minecraft:disconnect" -> {
+                disconnectReason = PlayWire.readDisconnectReason(body);
+                eof = true;
+                log.accept("   被踢，理由 = " + disconnectReason + "（剩余字节 " + body.readableBytes() + "）");
+            }
+            default -> {
+                // 命令表、计分板这些本轮用不上；第一遍把名字报出来，别把号猜成别的
+                if (seen.get(name) == 1 && !STREAMING.contains(name)) {
+                    log.accept("   " + name + " 本轮不处理（不回应，只计数）");
+                }
+            }
+        }
+    }
+
+    private void record(String prefix, String text) {
+        String line = prefix + text;
+        chatLines.add(line);
+        log.accept("   聊天[" + chatLines.size() + "] " + line);
+    }
+
+    /**
+     * 把服务端钉的坐标记成走动包的基准。
+     * {@code minecraft:player_position} 尾部那枚 int 是 {@code Relative.SET_STREAM_CODEC}
+     * （{@code ByteBufCodecs.INT} 映射，位值见 {@code Relative}：1=X、2=Y、4=Z、8=Y_ROT、16=X_ROT），
+     * 位被置起时前面那几个数是**相对量**，得加在现值上；没现值就只能照绝对值收，并把这件事喊出来。
+     */
+    private void anchor(PlayWire.Teleport teleport) {
+        int relatives = teleport.relatives();
+        if (!anchored && relatives != 0) {
+            log.accept("   相对位=0x" + Integer.toHexString(relatives)
+                    + "，但 MSC 这侧还没有任何绝对锚点，只能把这几个数当绝对值收下来");
+        }
+        serverX = anchored && (relatives & 1) != 0 ? serverX + teleport.x() : teleport.x();
+        serverY = anchored && (relatives & 2) != 0 ? serverY + teleport.y() : teleport.y();
+        serverZ = anchored && (relatives & 4) != 0 ? serverZ + teleport.z() : teleport.z();
+        serverYRot = anchored && (relatives & 8) != 0 ? serverYRot + teleport.yRot() : teleport.yRot();
+        serverXRot = anchored && (relatives & 16) != 0 ? serverXRot + teleport.xRot() : teleport.xRot();
+        anchored = true;
+        // 服务端刚钉完，客户端上一轮报的位置已经不作数了：跟着新锚点走
+        claimedX = serverX;
+        claimedY = serverY;
+        claimedZ = serverZ;
+        claimedYRot = serverYRot;
+        claimedXRot = serverXRot;
+        log.accept(String.format("   锚点 = (%.3f, %.3f, %.3f) 视角=%.1f/%.1f",
+                serverX, serverY, serverZ, serverYRot, serverXRot));
+    }
+
+    // ------------------------------------------------------------------ 发
+
+    /** 一进 play 就报客户端信息：语言、视距、皮肤位、配色。原版也是这个顺序。 */
+    public boolean sendClientInformation(String locale) throws IOException {
+        PacketBuffer body = new PacketBuffer(64);
+        PlayWire.writeClientInformation(body, locale, 8, 0x0F | 0x10 | 0x20 | 0x40, true);
+        return send("client_information", body, "语言=" + locale + " 视距=8");
+    }
+
+    /** 发一条聊天（无签名）。服务端接不接由它的 {@code enforce-secure-profile} 说了算。 */
+    public boolean sendChat(String message) throws IOException {
+        PacketBuffer body = new PacketBuffer(64 + message.length() * 4);
+        PlayWire.writeUnsignedChat(body, message, System.currentTimeMillis(),
+                ThreadLocalRandom.current().nextLong());
+        boolean sent = send("chat", body, "无签名 \"" + message + '"');
+        if (sent) {
+            chatSent++;
+        }
+        return sent;
+    }
+
+    /** 发一条命令：前导斜杠是界面写法，线上那串不带它。 */
+    public boolean sendCommand(String command) throws IOException {
+        String bare = command.startsWith("/") ? command.substring(1) : command;
+        PacketBuffer body = new PacketBuffer(16 + bare.length() * 4);
+        PlayWire.writeChatCommand(body, bare);
+        boolean sent = send("chat_command", body, "无签名 /" + bare);
+        if (sent) {
+            commandsSent++;
+        }
+        return sent;
+    }
+
+    /**
+     * 走动：{@code minecraft:move_player_pos}。坐标是绝对的，基准是服务端最后一次钉下来的那一份，
+     * 所以没收到过 {@code player_position} 时不发 —— 凭空报一个坐标等于猜服务端把玩家放在哪儿。
+     *
+     * {@code onGround} 写死 true：MSC 不跑物理，报 false 会让服务端按「在空中」算重力与坠落，
+     * 走动实验的第一现场就变成坠落判定，读数没法看。着地与否本该由客户端的物理决定，
+     * 这一项要等到 MSC 自己有预测物理那天再改成真值。
+     */
+    public boolean moveTo(double x, double y, double z) throws IOException {
+        if (!anchored) {
+            log.accept("   未收到过 player_position，没有服务端给的坐标基准，走动包不发");
+            return false;
+        }
+        PacketBuffer body = new PacketBuffer(32);
+        PlayWire.writeMovePos(body, x, y, z, true, false);
+        boolean sent = send("move_player_pos", body, String.format("(%.3f, %.3f, %.3f)", x, y, z));
+        if (sent) {
+            claim(x, y, z, claimedYRot, claimedXRot);
+            movesSent++;
+        }
+        return sent;
+    }
+
+    /** 边走边转：{@code minecraft:move_player_pos_rot}，一次把位置与视角都报上去。 */
+    public boolean moveToAndLook(double x, double y, double z, float yRot, float xRot) throws IOException {
+        if (!anchored) {
+            log.accept("   未收到过 player_position，没有服务端给的坐标基准，移动包不发");
+            return false;
+        }
+        PacketBuffer body = new PacketBuffer(40);
+        PlayWire.writeMovePosRot(body, x, y, z, yRot, xRot, true, false);
+        boolean sent = send("move_player_pos_rot", body, String.format("(%.3f, %.3f, %.3f) 视角=%.1f/%.1f",
+                x, y, z, yRot, xRot));
+        if (sent) {
+            claim(x, y, z, yRot, xRot);
+            movesSent++;
+            looksSent++;
+        }
+        return sent;
+    }
+
+    /** 只转视角：{@code minecraft:move_player_rot}，位置一个字都不报，服务端沿用上一次的位置。 */
+    public boolean look(float yRot, float xRot) throws IOException {
+        if (!anchored) {
+            log.accept("   未收到过 player_position，没有服务端给的视角基准，转头包不发");
+            return false;
+        }
+        PacketBuffer body = new PacketBuffer(16);
+        PlayWire.writeMoveRot(body, yRot, xRot, true, false);
+        boolean sent = send("move_player_rot", body, String.format("视角=%.1f/%.1f", yRot, xRot));
+        if (sent) {
+            claim(claimedX, claimedY, claimedZ, yRot, xRot);
+            looksSent++;
+        }
+        return sent;
+    }
+
+    /**
+     * 起飞标志：{@code minecraft:player_command} = varint(实体号) + varint(动作序号) + varint(data)。
+     * 序号 6 = {@code ServerboundPlayerCommandPacket$Action.START_FALL_FLYING}（javap 该枚举确认，
+     * 1.21.11 只有这一个「开始飞」的动作，没有独立的停止飞行项）。
+     * 服务端要先在 {@code player_abilities} 里给过 can-fly，这一包才有意义。
+     */
+    public boolean startFlying() throws IOException {
+        if (login == null) {
+            log.accept("   未读到 login 包，不知道自己的实体号，player_command 不发");
+            return false;
+        }
+        PacketBuffer body = new PacketBuffer(16);
+        PlayWire.writePlayerCommand(body, login.playerId(), ACTION_START_FALL_FLYING, 0);
+        return send("player_command", body, "实体 " + login.playerId() + " 动作 "
+                + ACTION_START_FALL_FLYING + "(START_FALL_FLYING)");
+    }
+
+    private void claim(double x, double y, double z, float yRot, float xRot) {
+        claimedX = x;
+        claimedY = y;
+        claimedZ = z;
+        claimedYRot = yRot;
+        claimedXRot = xRot;
+    }
+
+
+    private boolean send(String name, PacketBuffer body, String note) throws IOException {
+        Integer id = tables.serverboundId(STATE, "minecraft:" + name);
+        if (id == null) {
+            log.accept(">> " + STATE + " 表中无 minecraft:" + name + "，此包不发送（不猜号）");
+            return false;
+        }
+        byte[] content = body.toArray();
+        channel.send(id, body);
+        bytesSent += content.length;
+        log.accept(">> state=" + STATE + " id=0x" + Integer.toHexString(id) + " minecraft:" + name + " "
+                + note + " 载荷 hex=" + hex(content));
+        return true;
+    }
+
+    // ------------------------------------------------------------------ 读数
+
+    public boolean isConnected() {
+        return !eof;
+    }
+
+    public String disconnectReason() {
+        return disconnectReason;
+    }
+
+    public List<String> chatLines() {
+        return List.copyOf(chatLines);
+    }
+
+    public PlayWire.Login login() {
+        return login;
+    }
+
+    public PlayWire.Teleport position() {
+        return position;
+    }
+
+    public int keepAliveSeen() {
+        return keepAliveSeen;
+    }
+
+    public int keepAliveReplied() {
+        return keepAliveReplied;
+    }
+
+    public int teleportsSeen() {
+        return teleportsSeen;
+    }
+
+    public int teleportsAcked() {
+        return teleportsAcked;
+    }
+
+    public int chatSent() {
+        return chatSent;
+    }
+
+    public int commandsSent() {
+        return commandsSent;
+    }
+
+    /** 每个名字的收到次数（含没处理的），用来证明循环真在跑。 */
+    public Map<String, Integer> seenByName() {
+        return Map.copyOf(seen);
+    }
+
+    public int packetsSeen() {
+        return seen.values().stream().mapToInt(Integer::intValue).sum();
+    }
+
+    /** 本端端口：服务端记的是「对端地址」，同一个数字 —— 焦点玩家靠它认出是哪条连接。 */
+    public int localPort() {
+        return channel.localPort();
+    }
+
+    /** 服务端最后一次钉下来的坐标（走动包的基准）。没收到过就是没基准，不拿 0,0,0 凑。 */
+    public boolean hasAnchor() {
+        return anchored;
+    }
+
+    /** 服务端给的锚点 + 客户端报到的位置，一行说完；界面显示的是这一句，不是猜的坐标。 */
+    public String positionLine() {
+        if (!anchored) {
+            return "未收到 player_position，无坐标基准";
+        }
+        return String.format("服务端锚点 (%.3f, %.3f, %.3f) 视角=%.1f/%.1f - 本客户端报到 (%.3f, %.3f, %.3f)"
+                        + " 视角=%.1f/%.1f",
+                serverX, serverY, serverZ, serverYRot, serverXRot,
+                claimedX, claimedY, claimedZ, claimedYRot, claimedXRot);
+    }
+
+    public double anchoredX() {
+        return serverX;
+    }
+
+    public double anchoredY() {
+        return serverY;
+    }
+
+    public double anchoredZ() {
+        return serverZ;
+    }
+
+    public float anchoredYRot() {
+        return serverYRot;
+    }
+
+    public float anchoredXRot() {
+        return serverXRot;
+    }
+
+    public double claimedX() {
+        return claimedX;
+    }
+
+    public double claimedY() {
+        return claimedY;
+    }
+
+    public double claimedZ() {
+        return claimedZ;
+    }
+
+    public float claimedYRot() {
+        return claimedYRot;
+    }
+
+    public float claimedXRot() {
+        return claimedXRot;
+    }
+
+    public int movesSent() {
+        return movesSent;
+    }
+
+    public int looksSent() {
+        return looksSent;
+    }
+
+    /** 一行把状态说完，探针和界面的状态行都用它。 */
+    public String describeState() {
+        return "收到 " + packetsSeen() + " 个包 · 心跳 见" + keepAliveSeen + "/回" + keepAliveReplied
+                + " · 传送 见" + teleportsSeen + "/认" + teleportsAcked
+                + " · 发聊天 " + chatSent + " · 发命令 " + commandsSent
+                + " · 走动 " + movesSent + " · 转头 " + looksSent
+                + " · 收聊天 " + chatLines.size() + " 条 · 发出字节 " + bytesSent
+                + (disconnectReason == null ? "" : " · 被踢：" + disconnectReason);
+    }
+
+    @Override
+    public void close() {
+        channel.close();
+    }
+
+    private static String hex(byte[] value) {
+        StringBuilder text = new StringBuilder();
+        for (int index = 0; index < Math.min(value.length, 32); index++) {
+            text.append(String.format("%02x", value[index]));
+        }
+        if (value.length > 32) {
+            text.append("…(共 ").append(value.length).append(" 字节)");
+        }
+        return text.toString();
+    }
+}

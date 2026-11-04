@@ -1,0 +1,136 @@
+package dev.msc.bridge;
+
+import dev.msc.server.FocusGateway;
+import dev.msc.server.FocusTarget;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * 焦点客户端在**连不出去**的时候必须说什么。
+ *
+ * 这些分支不需要起 Paper：在线验证要加密握手、版本没登记协议号、拿不到 loader、
+ * 根本没接入 —— 每一种都得当场拒掉并把原因说清，而不是发一半字节然后装作玩家在里面。
+ */
+class LocalPlayerGatewayTest {
+    private static FocusTarget target(boolean onlineMode, ClassLoader loader, String serverVersion) {
+        return new FocusTarget("127.0.0.1", 25599, "MscFocusPlayer", "creative", onlineMode, false, true,
+                serverVersion, loader, null);
+    }
+
+    @Test
+    void refusesOnlineModeBecauseThereIsNoMojangSession() {
+        LocalPlayerGateway gateway = new LocalPlayerGateway(line -> {
+        });
+
+        String result = gateway.attach(target(true, LocalPlayerGatewayTest.class.getClassLoader(),
+                "1.21.11-132-c5eb079 (MC: 1.21.11)"));
+
+        assertTrue(result.contains("在线验证"), result);
+        assertTrue(result.contains("未实现"), result);
+        assertFalse(gateway.attached(), "拒绝就是没连上，不能把 attached 留成 true");
+        assertEquals("焦点客户端未接入", gateway.detach());
+    }
+
+    /** 协议号跟着真跑起来的那个版本；登记过的版本对不上就拒，不拿 774 去握 1.9 的手。 */
+    @Test
+    void refusesUnregisteredBootedVersionAndListsWhatItKnows() {
+        LocalPlayerGateway gateway = new LocalPlayerGateway(line -> {
+        });
+
+        String result = gateway.attach(target(false, LocalPlayerGatewayTest.class.getClassLoader(),
+                "paper-1.9-1000 (MC: 1.9)"));
+
+        assertTrue(result.contains("协议号 MSC 未登记"), result);
+        assertTrue(result.contains("1.21.11"), result);
+        assertFalse(gateway.attached());
+    }
+
+    @Test
+    void refusesWithoutTheServerLoaderBecausePacketIdsComeFromTheTable() {
+        LocalPlayerGateway gateway = new LocalPlayerGateway(line -> {
+        });
+
+        String result = gateway.attach(target(false, null, "1.21.11-132-c5eb079 (MC: 1.21.11)"));
+
+        assertTrue(result.contains("无法读取包号表"), result);
+        assertFalse(gateway.attached());
+    }
+
+    @Test
+    void refusesWhenThereIsNoTargetYet() {
+        LocalPlayerGateway gateway = new LocalPlayerGateway(line -> {
+        });
+
+        assertTrue(gateway.attach(null).contains("尚未算出焦点目标"));
+    }
+
+    /** 没连着的时候发东西：要说发不出去，不能把这句话当成「服务端收到了」。 */
+    @Test
+    void sendingWithoutAConnectionSaysSo() {
+        LocalPlayerGateway gateway = new LocalPlayerGateway(line -> {
+        });
+
+        assertTrue(gateway.sendCommand("list").contains("未连接"), gateway.sendCommand("list"));
+        assertTrue(gateway.sendChat("你好").contains("未连接"));
+        assertEquals("未接入", gateway.describe());
+        assertTrue(gateway.recentLog().isEmpty());
+    }
+
+    /**
+     * 走动、转视角、起飞同理：没接入就一句「发不出去」，位置读数也不能编一个数出来。
+     * 焦点视角那几个按钮点了必须有回话，否则界面上看着像能走，实际什么包都没出。
+     */
+    @Test
+    void movementWithoutAConnectionSaysSo() {
+        LocalPlayerGateway gateway = new LocalPlayerGateway(line -> {
+        });
+
+        assertTrue(gateway.moveForward(1).contains("未连接"), gateway.moveForward(1));
+        assertTrue(gateway.strafe(1).contains("未连接"));
+        assertTrue(gateway.rise(1).contains("未连接"));
+        assertTrue(gateway.turn(15, 0).contains("未连接"));
+        assertTrue(gateway.startFlying().contains("未连接"));
+        assertTrue(gateway.serverPosition().contains("无服务端读数"), gateway.serverPosition());
+    }
+
+    /**
+     * 罗盘钉子：yaw=0 面朝南（+Z），yaw=90 面朝西（-X），这是原版 {@code getLookAngle} 的水平分量。
+     * 「右移」必须是视线方向再 +90°（yaw 增大就是向右转），符号反了界面上点右人往左走。
+     */
+    @Test
+    void movementFollowsTheVanillaCompass() {
+        assertNear(LocalPlayerGateway.forwardOffset(0, 1), 0.0, 1.0);
+        assertNear(LocalPlayerGateway.forwardOffset(90, 1), -1.0, 0.0);
+        assertNear(LocalPlayerGateway.forwardOffset(180, 1), 0.0, -1.0);
+        assertNear(LocalPlayerGateway.forwardOffset(270, 1), 1.0, 0.0);
+        // 面朝南（yaw 0）时右手边是西 = -X
+        assertNear(LocalPlayerGateway.rightOffset(0, 1), -1.0, 0.0);
+        // 面朝西（yaw 90）时右手边是北 = -Z
+        assertNear(LocalPlayerGateway.rightOffset(90, 1), 0.0, -1.0);
+        // 负数就是反方向
+        assertNear(LocalPlayerGateway.forwardOffset(0, -2.5), 0.0, -2.5);
+    }
+
+    private static void assertNear(double[] offset, double x, double z) {
+        assertEquals(x, offset[0], 1.0E-9, "x 分量");
+        assertEquals(z, offset[1], 1.0E-9, "z 分量");
+    }
+
+    /** 没注册焦点客户端时的占位也得指出缝在哪儿，界面上那句话不能是一句空话。 */
+    @Test
+    void unattachedPlaceholderPointsAtTheSeam() {
+        FocusGateway gateway = FocusGateway.unattached();
+
+        assertTrue(gateway.attach(target(false, null, "1.21.11 (MC: 1.21.11)")).contains("setFocusGateway"));
+        assertTrue(gateway.sendCommand("list").contains("setFocusGateway"));
+        assertTrue(gateway.sendChat("你好").contains("setFocusGateway"));
+        assertTrue(gateway.moveForward(1).contains("setFocusGateway"));
+        assertTrue(gateway.turn(15, 0).contains("setFocusGateway"));
+        assertTrue(gateway.serverPosition().contains("无服务端读数"));
+        assertEquals("未接入", gateway.describe());
+        assertTrue(gateway.recentLog().isEmpty());
+    }
+}

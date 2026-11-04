@@ -1,0 +1,371 @@
+package dev.msc.ui.screen;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+
+import dev.msc.client.BuildInfo;
+import dev.msc.config.GlobalSettings;
+import dev.msc.i18n.Lang;
+import dev.msc.protocol.MinecraftVersions;
+import dev.msc.server.ServerInstance;
+import dev.msc.server.ServerProfile;
+import dev.msc.sound.Sounds;
+import dev.msc.ui.FallbackArt;
+import dev.msc.ui.GuiButton;
+import dev.msc.ui.GuiGraphics;
+import dev.msc.ui.LanguageSwitch;
+import dev.msc.ui.MinecraftAssets;
+import dev.msc.ui.Panorama;
+import dev.msc.ui.Screen;
+import dev.msc.ui.Sprite;
+import dev.msc.ui.TextureLoader;
+import dev.msc.ui.UiTextures;
+import dev.msc.ui.WidgetTip;
+
+/**
+ * 主界面：旧 Forge 那一版的排布 —— 三个整宽按钮、Plugin/Realms 并排一行、设置收尾，
+ * 背景是 1.12 之前的地形 panorama，顶部用原版标题 logo 与「JAVA EDITION」条。
+ *
+ * 贴图随 MSC 打包（`src/main/resources/msc/…`），开箱就是原版样子；
+ * 内置没带的那张再去使用者自己的 .minecraft 找，都没有才退回程序化绘制。
+ */
+public final class MainMenuScreen extends Screen {
+    private static final String LOGO_PATH = "textures/gui/title/minecraft.png";
+    private static final String EDITION_PATH = "textures/gui/title/edition.png";
+    private static final String PANORAMA_TEMPLATE = "textures/gui/title/background/panorama_%d.png";
+
+    /**
+     * 标题两条 logo 画出来的宽度（逻辑像素）：和下面那列按钮同宽，整块看着才是一体的。
+     * 高度一律按图里墨迹的实际宽高比推出来 —— 高清那两张的画布上下都留了全透明，
+     * 按画布算会把「JAVA EDITION」放大到糊满半屏，按整张拉又会把字压扁。
+     */
+    private static final int LOGO_WIDTH = GuiButton.FULL_WIDTH;
+    /** logo 与版本条之间的缝（原版两条是紧挨着的）。 */
+    private static final int LOGO_GAP = 1;
+    private static final int BUTTON_SPACING = 22;
+    /** 语言那颗小方块：原版就是 20x20 的地球图标按钮，高跟其他按钮一致，所以宽也取 20。 */
+    private static final int LANGUAGE_WIDTH = GuiButton.HEIGHT;
+    /** 底部两行原版字（「已更改」+ 版权）占掉的竖向空间。 */
+    private static final int FOOTER_BAND = 28;
+
+    private final MinecraftAssets assets = MinecraftAssets.shared();
+    private final ServerInstance server;
+    private final List<GuiButton> buttons = new ArrayList<>();
+    private Sprite background;
+    private Panorama panorama;
+    private Sprite logo;
+    private Sprite edition;
+    /** 两张 logo 的墨迹框 {x,y,w,h}（图坐标）：装载时量一次，绘制与提示都用它。 */
+    private int[] logoBox;
+    private int[] editionBox;
+    private ServerProfile.Store profileStore;
+    private String logoNote = "not probed";
+    private String panoramaNote = "not probed";
+    private String assetNote = "not probed";
+    /** 本次装载用的全景开关，onResume 靠它判断要不要重新装载美术。 */
+    private boolean panoramaSetting = true;
+
+    public MainMenuScreen(ServerInstance server) {
+        this.server = server;
+    }
+
+    @Override
+    protected void init() {
+        loadArt();
+        System.out.println("[MSC] 资源: " + assetNote);
+        for (String failure : assets.failures()) {
+            System.out.println("[MSC]   素材问题: " + failure);
+            notice(failure);
+        }
+        // 越靠近底部越是最后喊的：只留 5 条时，出处这几行才不会被顶掉
+        notice(assets.describe());
+        notice(panoramaNote);
+        notice(logoNote);
+        // 背景音乐一开机就随机轮 sound/music/menu；已经开着就只是再确认一次
+        Sounds.shared().startMenuMusic();
+        for (String problem : Sounds.shared().problems()) {
+            notice(problem);
+        }
+        notice(Sounds.shared().describe());
+        openStore();
+        int centerX = width / 2;
+        int startY = buttonsTop();
+        int left = centerX - GuiButton.FULL_WIDTH / 2;
+        buttons.clear();
+        buttons.add(new GuiButton(left, startY,
+                GuiButton.FULL_WIDTH, Lang.t("menu.singleplayer"),
+                () -> open(Lang.t("menu.singleplayer"), Lang.t("menu.singleplayer.note")))
+                        .setTooltip(Lang.t("menu.singleplayer.note")));
+        buttons.add(new GuiButton(left, startY + BUTTON_SPACING,
+                GuiButton.FULL_WIDTH, Lang.t("menu.multiplayer"),
+                () -> open(Lang.t("menu.multiplayer"), Lang.t("menu.multiplayer.note")))
+                        .setTooltip(Lang.t("menu.multiplayer.note")));
+        buttons.add(new GuiButton(left, startY + BUTTON_SPACING * 2,
+                GuiButton.FULL_WIDTH, Lang.t("menu.focusserver"), this::openServerList)
+                        .setTooltip(Lang.t("menu.tip.focusserver")));
+        buttons.add(new GuiButton(left, startY + BUTTON_SPACING * 3,
+                GuiButton.HALF_WIDTH, Lang.t("brand.plugin"), () -> window.push(new PluginScreen(server)))
+                        .setTooltip(Lang.t("menu.tip.plugin")));
+        buttons.add(new GuiButton(centerX + 2, startY + BUTTON_SPACING * 3,
+                GuiButton.HALF_WIDTH, Lang.t("brand.realms"),
+                () -> open(Lang.t("brand.realms"), Lang.t("menu.realms.note")))
+                        .setTooltip(Lang.t("menu.realms.note")));
+        // 原版这一行是「语言小方块 + 选项...」：方块 20x20，剩下的宽度都给选项，整行仍然对齐上面那几行的 200
+        buttons.add(new GuiButton(left, startY + BUTTON_SPACING * 4, LANGUAGE_WIDTH,
+                Lang.t("menu.language"), this::cycleLanguage)
+                        .setIcon(UiTextures.LANGUAGE)
+                        .setTooltip(Lang.t("menu.tip.language",
+                                Lang.displayName(GlobalSettings.shared().language()))));
+        buttons.add(new GuiButton(left + LANGUAGE_WIDTH + 2, startY + BUTTON_SPACING * 4,
+                GuiButton.FULL_WIDTH - LANGUAGE_WIDTH - 2, Lang.t("menu.settings"),
+                () -> window.push(new SettingsScreen()))
+                        .setTooltip(Lang.t("menu.tip.settings")));
+        buttons.add(new GuiButton(left, startY + BUTTON_SPACING * 5,
+                GuiButton.FULL_WIDTH, Lang.t("menu.quit"), this::confirmQuit)
+                        .setDangerTooltip(Lang.t("menu.tip.quit")));
+    }
+
+    /**
+     * 六行按钮的起点：默认照原版的比例往下压，窗口矮到装不下时才往上收，
+     * 最后一行不能压进底部那两行版权字。
+     */
+    private int buttonsTop() {
+        int rows = 6;
+        int lowest = height - FOOTER_BAND - rows * BUTTON_SPACING;
+        return Math.max(24, Math.min(height / 4 + 40, lowest));
+    }
+
+    /** 语言按钮一点就换：和「设置」里那条语言行走同一段代码。 */
+    private void cycleLanguage() {
+        LanguageSwitch.Result result = LanguageSwitch.cycle();
+        notice(result.notice());
+        if (result.changed()) {
+            // 按钮上的字是 init() 时取的，不换掉这一屏就还是旧语言
+            init();
+        }
+    }
+
+    /** 退出是结束整个进程的动作，不能一点就走：先弹确认，服务端会在收尾时先被停掉。 */
+    private void confirmQuit() {
+        window.push(new ConfirmScreen(Lang.t("confirm.quit.title"), Lang.t("confirm.quit.body"),
+                Lang.t("confirm.quit.yes"), () -> window.exit()));
+    }
+
+    /**
+     * 回主界面时只看一件事：全景开关变了没有。变了才重建美术 ——
+     * 每帧读设置、每帧重新探盘都是白干的活儿。
+     */
+    @Override
+    public void onResume() {
+        if (panoramaSetting != GlobalSettings.shared().panorama()) {
+            init();
+        }
+    }
+
+    private void openServerList() {
+        if (profileStore == null) {
+            open(Lang.t("menu.focusserver"), Lang.t("menu.configdir.note"));
+            return;
+        }
+        window.push(new ServerListScreen(profileStore, server));
+    }
+
+    /** 配置目录打不开时只让这一个入口降级，别把整个主界面带崩。 */
+    private void openStore() {
+        try {
+            profileStore = ServerProfile.Store.open();
+            System.out.println("[MSC] 焦点服务端配置目录 = " + profileStore.directory());
+        } catch (RuntimeException unwritable) {
+            profileStore = null;
+            System.err.println("[MSC] 焦点服务端配置目录不可用: " + unwritable.getMessage());
+        }
+    }
+
+    /** 贴图装载：内置 → 本机官方安装 → 自绘兜底。装载结果喊一行小提示，出处写在上面。 */
+    private void loadArt() {
+        // panorama 开关是全局设置里的这一项，本次装载按它走
+        panoramaSetting = GlobalSettings.shared().panorama();
+        // panorama 要成套：内置那套就是 1.12 之前的地形，缺帧也不去混 1.18 的美术
+        Sprite[] byFace = panoramaFrames(assets, true);
+        String setNote = "bundled 1.12";
+        if (count(byFace) == 0) {
+            byFace = panoramaFrames(assets, false);
+            setNote = "from local install";
+        }
+        // 缺哪一面由天空盒用镜像补上，补了谁写进 notes，界面上能看出哪面是假的
+        panorama = panoramaSetting ? Panorama.of(byFace) : null;
+        if (panorama != null) {
+            for (String substitution : panorama.notes()) {
+                notice(substitution);
+            }
+        }
+        background = firstPresent(byFace).orElseGet(() -> FallbackArt.terrainBackdrop(20261103L));
+        logo = load(LOGO_PATH);
+        edition = load(EDITION_PATH);
+        // 高清的两张图往 200 逻辑宽上画是缩小（1024 墨迹 → 400 设备像素），不三线性就掉描边
+        if (logo != null) {
+            logo.smoothScaled();
+        }
+        if (edition != null) {
+            edition.smoothScaled();
+        }
+        logoBox = inkBox(logo);
+        editionBox = inkBox(edition);
+        logoNote = logo == null ? "logo missing, text title in use"
+                : "logo " + shortOrigin(assets.hitOf(LOGO_PATH)) + " ink @" + logoBox[0] + "," + logoBox[1]
+                        + " " + logoBox[2] + "x" + logoBox[3]
+                        + " of " + logo.width() + "x" + logo.height() + " - drawn "
+                        + LOGO_WIDTH + "x" + drawnHeight(logoBox);
+        panoramaNote = "panorama " + count(byFace) + "/6 " + setNote
+                + (panorama != null ? " - skybox" : panoramaSetting ? " - static" : " - off, static");
+        assetNote = logoNote + " | " + panoramaNote + " | " + assets.describe();
+    }
+
+    /** 下标就是原版面编号：0..3 四壁、4 顶、5 底，取不到的留 null。 */
+    private static Sprite[] panoramaFrames(MinecraftAssets assets, boolean bundleOnly) {
+        Sprite[] shots = new Sprite[6];
+        for (int index = 0; index < shots.length; index++) {
+            String path = String.format(PANORAMA_TEMPLATE, index);
+            Optional<Sprite> frame = bundleOnly
+                    ? TextureLoader.fromBundle(assets, path)
+                    : TextureLoader.fromAsset(assets, path);
+            shots[index] = frame.orElse(null);
+        }
+        return shots;
+    }
+
+    private static int count(Sprite[] faces) {
+        int loaded = 0;
+        for (Sprite face : faces) {
+            if (face != null) {
+                loaded++;
+            }
+        }
+        return loaded;
+    }
+
+    private static Optional<Sprite> firstPresent(Sprite[] faces) {
+        for (Sprite face : faces) {
+            if (face != null) {
+                return Optional.of(face);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** 出处路径很长，调试行只放最能认的那一段。 */
+    private static String shortOrigin(String origin) {
+        int slash = origin.lastIndexOf('/');
+        return slash < 0 ? origin : origin.substring(slash + 1);
+    }
+
+    private Sprite load(String logicalPath) {
+        Optional<Sprite> loaded = TextureLoader.fromAsset(assets, logicalPath);
+        return loaded.orElse(null);
+    }
+
+    private void open(String title, String note) {
+        window.push(new PlaceholderScreen(title, note));
+    }
+
+    @Override
+    public void render(GuiGraphics graphics, int mouseX, int mouseY, double seconds) {
+        drawBackground(graphics, seconds);
+        graphics.fill(0, 0, width, height, 0x66000000);
+        drawTitle(graphics);
+        for (GuiButton button : buttons) {
+            button.render(graphics, mouseX, mouseY);
+        }
+        drawFooter(graphics);
+        renderNotices(graphics, seconds);
+        // tips 画在最上面：左边那条空白既是气泡的位置，也是左下角 log 的地盘，谁后画谁读得清
+        renderTooltips(graphics, tipAmong(buttons, mouseX, mouseY), seconds);
+    }
+
+    /** 有成套贴图就转天空盒；四壁凑不齐就退回静态一张（等比铺满、裁掉多余）。 */
+    private void drawBackground(GuiGraphics graphics, double seconds) {
+        if (panorama != null) {
+            // 转速每帧现读：可访问性页滑完回到这里就生效，不需要重建美术
+            panorama.render(graphics, seconds, GlobalSettings.shared().panoramaSpeed());
+        } else {
+            coverStretch(background, graphics, 0xFFFFFFFF);
+        }
+    }
+
+    /** 等比铺满、多余裁掉，保持贴图纵横比不变形。 */
+    private void coverStretch(Sprite sprite, GuiGraphics graphics, int argb) {
+        float scale = Math.max((float) width / sprite.width(), (float) height / sprite.height());
+        int drawnWidth = Math.round(sprite.width() * scale);
+        int drawnHeight = Math.round(sprite.height() * scale);
+        graphics.sprite(sprite, (width - drawnWidth) / 2, (height - drawnHeight) / 2,
+                drawnWidth, drawnHeight, 0, 0, sprite.width(), sprite.height(), argb);
+    }
+
+    private void drawTitle(GuiGraphics graphics) {
+        int centerX = width / 2;
+        int logoTop = 20;
+        if (logo != null && logoBox != null) {
+            int logoHeight = drawnHeight(logoBox);
+            graphics.sprite(logo, centerX - LOGO_WIDTH / 2, logoTop, LOGO_WIDTH, logoHeight,
+                    logoBox[0], logoBox[1], logoBox[2], logoBox[3]);
+            if (edition != null && editionBox != null) {
+                graphics.sprite(edition, centerX - LOGO_WIDTH / 2, logoTop + logoHeight + LOGO_GAP,
+                        LOGO_WIDTH, drawnHeight(editionBox),
+                        editionBox[0], editionBox[1], editionBox[2], editionBox[3]);
+            }
+        } else {
+            graphics.textCentered(Lang.t("brand.minecraft"), centerX, logoTop, 16, 0xFFFFFFFF, true);
+            graphics.textCentered(Lang.t("brand.subtitle"), centerX, logoTop + 20, 8, 0xFFE0E0E0, true);
+        }
+    }
+
+    /** 量一次墨迹框：图缺了就没有，调用方按 null 走字面兜底。 */
+    private static int[] inkBox(Sprite sprite) {
+        return sprite == null ? null : sprite.inkBounds();
+    }
+
+    /** 宽钉死成 {@link #LOGO_WIDTH}，高按墨迹自己的宽高比推 —— 两条 logo 因此永远不变形。 */
+    private static int drawnHeight(int[] box) {
+        return Math.max(1, Math.round((float) LOGO_WIDTH * box[3] / box[2]));
+    }
+
+    /** 底部栏：左边两行（上「已更改」下原版版权声明），右边客户端与目标版本，全是最小字号。素材出处走左下角小提示。 */
+    private void drawFooter(GuiGraphics graphics) {
+        // 这行的长度跟着语言变（英文更短），窗口小就截断，不能爬出画面
+        graphics.textShadow(graphics.fit(Lang.t("footer.modified"), width - 4), 2, height - 22, 0xFFB0B0B0);
+        String left = Lang.t("footer.copyright");
+        graphics.textShadow(left, 2, height - 12, 0xFFFFFFFF);
+        var target = MinecraftVersions.DEFAULT;
+        String right = Lang.t("footer.version", Lang.t("brand.msc"), BuildInfo.VERSION,
+                target.id(), target.protocol());
+        graphics.textShadow(right, width - graphics.textWidth(right) - 2, height - 12, 0xFFFFFFFF);
+    }
+
+    @Override
+    public boolean mouseClicked(int mouseX, int mouseY, int button) {
+        WidgetTip underCursor = tipAmong(buttons, mouseX, mouseY);
+        for (GuiButton candidate : buttons) {
+            if (candidate.click(mouseX, mouseY)) {
+                pokeTooltips(underCursor);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 主界面是栈底：在这一页按 ESC，窗口默认的「返回上一层」就等于结束进程。
+     * 所以这里拦下来走同一套确认页，和点「退出游戏」一模一样。
+     */
+    @Override
+    public boolean onEscape() {
+        confirmQuit();
+        return true;
+    }
+
+    /** 调试用：把当前资源命中处报出来，别让人猜界面用的是谁的图。 */
+    public String assetNote() {
+        return assetNote;
+    }
+}

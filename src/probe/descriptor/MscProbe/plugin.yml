@@ -1,0 +1,17 @@
+name: MscProbe
+version: 0.1.0
+main: dev.msc.probe.MscProbePlugin
+api-version: '1.21'
+author: MSC
+description: 插件载入链路自检样本（起服时自动装载）
+depend: []
+softdepend:
+  - Spark
+commands:
+  mscprobe:
+    description: 打印插件自检状态
+    usage: /mscprobe
+permissions:
+  mscprobe.use:
+    description: 允许使用自检命令
+    default: op

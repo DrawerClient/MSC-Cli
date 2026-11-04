@@ -1,0 +1,249 @@
+plugins {
+    id 'java'
+    id 'application'
+}
+
+group = 'dev.msc'
+version = '0.1.0'
+
+java {
+    toolchain {
+        // MC 1.20.5+ / Paper 1.21+ 强制 Java 21，MSC 直接按 21 编译运行。
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    // 宿主要在类加载时改服务端字节码（见 dev.msc.agent.ExitPatch）；以后的特权桥接插件也用它
+    implementation 'org.ow2.asm:asm:9.9.1'
+
+    // 界面：GLFW 开窗 + OpenGL 画控件 + stb（贴图与 TrueType 字形图集，中文按钮靠它）
+    def lwjglVersion = '3.4.3'
+    implementation platform("org.lwjgl:lwjgl-bom:${lwjglVersion}")
+    ['lwjgl', 'lwjgl-glfw', 'lwjgl-opengl', 'lwjgl-stb'].each { module ->
+        implementation "org.lwjgl:${module}"
+        runtimeOnly "org.lwjgl:${module}:${lwjglVersion}:natives-windows"
+    }
+
+    testImplementation platform('org.junit:junit-bom:5.10.2')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+compileJava {
+    options.encoding = 'UTF-8'
+}
+
+compileTestJava {
+    options.encoding = 'UTF-8'
+}
+
+// 探针插件：插件载入/启停那条路要有真实靶子，不然界面里的状态词全是自说自话。
+// 编译只靠本机 server/libraries 里那份 paper-api（MSC 主源集不依赖 Bukkit，反射才是它的用法），
+// 目录还没下载 Paper 时整套 probe 任务直接跳过，不能拖垮 ./gradlew build。
+def probeApiClasspath = files(
+        fileTree('server/libraries/io/papermc/paper/paper-api') { include '**/*.jar' },
+        fileTree('server/libraries/net/kyori') { include '**/*.jar' },
+        fileTree('server/libraries/org/slf4j') { include '**/*.jar' }
+)
+def probeApiReady = !probeApiClasspath.isEmpty()
+
+sourceSets {
+    probe {
+        java {
+            srcDirs = ['src/probe/java']
+        }
+    }
+}
+
+dependencies {
+    probeCompileOnly probeApiClasspath
+}
+
+compileProbeJava {
+    options.encoding = 'UTF-8'
+    enabled = probeApiReady
+}
+
+// 两个 jar、两个插件名：MscProbe 进 plugins/（起服时被 Paper 自动扫到），
+// MscProbeHot 留在 build/ 里，只有「载入并启用」这条路能让它跑起来。
+['MscProbe': 'server/plugins', 'MscProbeHot': 'build/probe'].each { plugin, output ->
+    tasks.register("probe${plugin}Jar", Jar) {
+        group = 'msc'
+        description = "打探针插件 ${plugin}.jar 到 ${output}/"
+        dependsOn tasks.named('compileProbeJava')
+        enabled = probeApiReady
+        archiveFileName = "${plugin}.jar"
+        destinationDirectory = file(output)
+        from(sourceSets.probe.output) {
+            include "dev/msc/probe/${plugin}Plugin.class"
+        }
+        from("src/probe/descriptor/${plugin}")
+    }
+}
+
+jar {
+    manifest {
+        attributes 'Main-Class': 'dev.msc.client.MscClient',
+                // premain 里注册字节码补丁：服务端停服末尾会 System.exit 带走宿主进程，见 dev.msc.agent.ExitPatch
+                'Premain-Class': 'dev.msc.agent.ExitPatch',
+                'Can-Retransform-Classes': 'true'
+    }
+}
+
+processResources {
+    filesMatching('msc-version.properties') {
+        expand(projectVersion: project.version)
+    }
+}
+
+application {
+    mainClass = 'dev.msc.client.MscClient'
+    // JDK 18+ 用 stdout.encoding；JDK 17 用 sun.stdout.encoding。两套都带上，中文才不会按 GBK 输出
+    applicationDefaultJvmArgs = [
+            '-Dfile.encoding=UTF-8',
+            '-Dstdout.encoding=UTF-8',
+            '-Dstderr.encoding=UTF-8',
+            '-Dsun.stdout.encoding=UTF-8',
+            '-Dsun.stderr.encoding=UTF-8'
+    ]
+}
+
+// 内嵌服务端对 JVM 的三条硬要求（都是实测换来的）：-javaagent 改掉停服末尾的 System.exit、
+// --add-opens 让线程普查读得到 Thread.target、--enable-native-access 给 paperclip 的 Unsafe 路径。
+// -Xmx 是内嵌模式的真实堆上限：条目里的 heapMb 改不了已启动 JVM 的堆，日志会把两个数一起打出来。
+// 工作目录必须是服务端目录本身：Bukkit 按 user.dir 找 server.properties 与 world/。
+def embeddedJvmArgs = {
+    ['--enable-native-access=ALL-UNNAMED',
+     '--add-opens', 'java.base/java.lang=ALL-UNNAMED',
+     "-javaagent:${tasks.named('jar', Jar).get().archiveFile.get().asFile.absolutePath}",
+     '-Xms1G', '-Xmx3G']
+}
+
+run {
+    description = '启动 MSC 界面（含「焦点服务端」：同进程内嵌 Paper，所以 JVM 参数与工作目录要按服务端的要求给）'
+    dependsOn tasks.named('jar')
+    standardInput = System.in
+    // 相对 -Dmsc.ui.dump 因此也要写成绝对路径：工作目录已经不是项目根了
+    workingDir = file('server')
+    if (System.getProperty('msc.server.dir') == null) {
+        systemProperty('msc.server.dir', file('server').absolutePath)
+    }
+    jvmArgs embeddedJvmArgs()
+    // applicationDefaultJvmArgs 在任务自己给了 jvmArgs 之后不再可靠，编码参数在这里钉死：
+    // 少了这几行，重定向到文件的中文日志会按 GBK 落盘，回看等于没日志。
+    systemProperties([
+            'file.encoding'  : 'UTF-8',
+            'stdout.encoding': 'UTF-8',
+            'stderr.encoding': 'UTF-8'
+    ])
+    // 把 ./gradlew run -Dmsc.xxx=yyy 透传给客户端进程；新增参数时在这里登记
+    ['msc.version', 'msc.ui.dump', 'msc.ui.dump-frame', 'msc.ui.click-frame', 'msc.ui.fontdump',
+     'msc.ui.cursor', 'msc.ui.click', 'msc.ui.click2', 'msc.ui.click2-frame',
+     'msc.ui.screen',
+     'msc.ui.frames', 'msc.ui.focus.view', 'msc.minecraft.dir', 'msc.server.dir', 'msc.server.jar',
+     'msc.server.port',
+     'msc.ui.hidden', 'msc.ui.width', 'msc.ui.height', 'msc.home', 'msc.audio']
+            .each { name ->
+        def value = System.getProperty(name)
+        if (value != null) {
+            systemProperty(name, value)
+        }
+    }
+}
+
+test {
+    useJUnitPlatform()
+}
+
+// 「服务器运行」模式尖峰：内嵌起 Paper，跨 loader 取服务端实例，停服后输出泄漏读数
+tasks.register('runServer', JavaExec) {
+    group = 'msc'
+    description = '内嵌启动 Paper 并做退出语义与类加载器卸载测量'
+    dependsOn tasks.named('jar')
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'dev.msc.server.ServerRunMain'
+    workingDir = file('server')
+    jvmArgs embeddedJvmArgs()
+    systemProperties([
+            'file.encoding'    : 'UTF-8',
+            'stdout.encoding'  : 'UTF-8',
+            'stderr.encoding'  : 'UTF-8',
+            'msc.server.dir'   : file('server').absolutePath,
+            'msc.server.jar'   : System.getProperty('msc.server.jar') ?: 'downloads/paper-1.21.11-132.jar'
+    ])
+}
+
+// 自研协议栈的端到端探针：内嵌起服后不用 Bukkit 对象通道，改走自己写的 VarInt 帧连回去
+tasks.register('runProtocolProbe', JavaExec) {
+    group = 'msc'
+    description = '内嵌起服后用 MSC 自己的协议层跑 status / login，并把原始字节与 FriendlyByteBuf 对照打出来'
+    dependsOn tasks.named('jar')
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'dev.msc.protocol.ProtocolProbe'
+    workingDir = file('server')
+    jvmArgs embeddedJvmArgs()
+    systemProperties([
+            'file.encoding'   : 'UTF-8',
+            'stdout.encoding' : 'UTF-8',
+            'stderr.encoding' : 'UTF-8',
+            'msc.server.dir'  : file('server').absolutePath,
+            // 探针条目同样落在构建目录，不写进用户主目录下的 .msc
+            'msc.home'        : file('build/msc-home').absolutePath,
+            // 不碰 25565：界面里可能正开着条目，探针要用自己的端口
+            'msc.probe.port'  : System.getProperty('msc.probe.port') ?: '25577',
+            // 全量包号表几百行，进文件；工作目录是 server/，所以写绝对路径
+            'msc.probe.iddump': file('build/protocol-ids.txt').absolutePath
+    ])
+}
+
+// 焦点服务端门面 + 插件模块的端到端探针：不起界面，把每一步的原话打出来
+tasks.register('runFocusProbe', JavaExec) {
+    group = 'msc'
+    description = '用 ServerInstance 起服、载入并启停 MscProbe 插件、再停服并读卸载结果'
+    dependsOn tasks.named('jar'), tasks.named('probeMscProbeJar'), tasks.named('probeMscProbeHotJar')
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'dev.msc.server.ServerModuleProbe'
+    workingDir = file('server')
+    jvmArgs embeddedJvmArgs()
+    systemProperties([
+            'file.encoding'  : 'UTF-8',
+            'stdout.encoding': 'UTF-8',
+            'stderr.encoding': 'UTF-8',
+            'msc.server.dir' : file('server').absolutePath,
+            // 探针的条目落在项目构建目录里，不碰用户主目录下的 .msc
+            'msc.home'       : file('build/msc-home').absolutePath,
+            'msc.probe.hotjar': file('build/probe/MscProbeHot.jar').absolutePath
+    ])
+}
+
+// 焦点客户端（协议登录那一条）端到端探针：走生产路径起服 + 自动加入，再从界面那一侧发命令与聊天
+tasks.register('runLocalPlayerProbe', JavaExec) {
+    group = 'msc'
+    description = 'ServerInstance 起服后由 LocalPlayerGateway 自动接入焦点玩家，发命令与聊天并打出服务端那边的回话'
+    dependsOn tasks.named('jar')
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'dev.msc.bridge.LocalPlayerProbe'
+    workingDir = file('server')
+    jvmArgs embeddedJvmArgs()
+    systemProperties([
+            'file.encoding' : 'UTF-8',
+            'stdout.encoding': 'UTF-8',
+            'stderr.encoding': 'UTF-8',
+            'msc.server.dir': file('server').absolutePath,
+            // 探针条目同样落在构建目录，不写进用户主目录下的 .msc
+            'msc.home'      : file('build/msc-home').absolutePath,
+            // 不碰 25565 也不碰协议探针的 25577，两个探针可以同时开着
+            'msc.probe.port': System.getProperty('msc.probe.port') ?: '25578',
+            // 步距、转角、临时提权开关：命令行上给的 -Dmsc.probe.* 要真能传到探针进程，否则等于没这个参数
+            'msc.probe.step': System.getProperty('msc.probe.step') ?: '1.0',
+            'msc.probe.turn': System.getProperty('msc.probe.turn') ?: '15.0',
+            'msc.probe.op'  : System.getProperty('msc.probe.op') ?: 'true',
+            // 占名对手连接：开了就先让第二个网关用同一个焦点玩家名连进去，用来验接管那一条分支
+            'msc.probe.rival': System.getProperty('msc.probe.rival') ?: 'false'
+    ])
+}

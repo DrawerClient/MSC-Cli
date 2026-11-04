@@ -1,0 +1,14 @@
+name: MscProbeHot
+version: 0.1.0
+main: dev.msc.probe.MscProbeHotPlugin
+api-version: '1.21'
+author: MSC
+description: 运行中载入的自检样本（jar 不在 plugins/ 里）
+commands:
+  mscprobehot:
+    description: 打印热载入插件的自检状态
+    usage: /mscprobehot
+permissions:
+  mscprobehot.use:
+    description: 允许使用热载入自检命令
+    default: op

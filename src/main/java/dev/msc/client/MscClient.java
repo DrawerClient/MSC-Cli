@@ -1,0 +1,126 @@
+package dev.msc.client;
+
+import dev.msc.bridge.LocalPlayerGateway;
+import dev.msc.i18n.Lang;
+import dev.msc.protocol.MinecraftVersions;
+import dev.msc.protocol.ProtocolVersion;
+import dev.msc.server.ServerInstance;
+import dev.msc.server.ServerProfile;
+import dev.msc.ui.Window;
+import dev.msc.ui.screen.AccessibilitySettingsScreen;
+import dev.msc.ui.screen.ClientSettingsScreen;
+import dev.msc.ui.screen.ConfirmScreen;
+import dev.msc.ui.screen.FocusRunScreen;
+import dev.msc.ui.screen.KeysSettingsScreen;
+import dev.msc.ui.screen.MainMenuScreen;
+import dev.msc.ui.screen.MenuMusicSettingsScreen;
+import dev.msc.ui.screen.NotWiredScreen;
+import dev.msc.ui.screen.PaperSettingsScreen;
+import dev.msc.ui.screen.PlaceholderScreen;
+import dev.msc.ui.screen.PluginScreen;
+import dev.msc.ui.screen.SecuritySettingsScreen;
+import dev.msc.ui.screen.ServerEditScreen;
+import dev.msc.ui.screen.ServerListScreen;
+import dev.msc.ui.screen.SettingsScreen;
+import dev.msc.ui.screen.SoundSettingsScreen;
+import dev.msc.ui.screen.VideoSettingsScreen;
+
+/**
+ * MSC 入口：默认打开自绘主界面。
+ * 版面核对用的参数：`-Dmsc.ui.hidden=true` 不出窗口、`-Dmsc.ui.dump=路径` 存 PNG、
+ * `-Dmsc.ui.dump-frame=N` 决定存第几帧（默认 2，第 1 帧读回来是黑的）、
+ * `-Dmsc.ui.cursor=x,y` 钉住鼠标、`-Dmsc.ui.click=x,y` 合成一次点击（默认落在出图前一帧，
+ * 用 `-Dmsc.ui.click-frame=N` 可以把它挪早，配 `-Dmsc.ui.frames` / `dump-frame` 拍「点过之后隔一会儿」的状态）、
+ * `-Dmsc.ui.fontdump=路径` 连字形图集一起导出、
+ * `-Dmsc.ui.screen=main|servers|edit|run|plugins|settings|video|access|keys|security|sound|client|music|skin|chat|paper|confirm|progress`
+ * 直接进到指定界面、
+ * `-Dmsc.server.dir` / `-Dmsc.server.jar` 决定服务端落点。
+ */
+public final class MscClient {
+    public static void main(String[] args) {
+        String versionId = System.getProperty("msc.version");
+        ProtocolVersion target = versionId != null
+                ? MinecraftVersions.byId(versionId)
+                : MinecraftVersions.DEFAULT;
+
+        System.out.println("MSC " + BuildInfo.VERSION + " (minecraft server client)");
+        System.out.println("Java   : " + System.getProperty("java.version"));
+        System.out.println("Target : " + target.id() + " (protocol " + target.protocol() + ")");
+
+        int width = Integer.getInteger("msc.ui.width", 1280);
+        int height = Integer.getInteger("msc.ui.height", 720);
+        ServerInstance server = new ServerInstance();
+        // 焦点客户端在这里接上缝：条目勾了「自动加入」就有人 attach，没勾就只是备着
+        server.setFocusGateway(new LocalPlayerGateway(server::log));
+        try (Window window = Window.open(width, height)) {
+            window.push(new MainMenuScreen(server));
+            openRequested(window, server);
+            window.run();
+        } catch (RuntimeException fatal) {
+            System.err.println("[MSC] 界面起不来: " + fatal.getClass().getSimpleName() + " —— " + fatal.getMessage());
+            fatal.printStackTrace();
+        } finally {
+            // 词条自检：跑过哪些界面、缺了哪些 key，一次说出来，不用人肉盯着截图找
+            System.out.println("[MSC] 界面语言 = " + Lang.locale() + "（可用: " + Lang.available() + "）");
+            if (!Lang.misses().isEmpty()) {
+                System.out.println("[MSC] 缺词条 " + Lang.misses().size() + " 条: " + Lang.misses());
+            }
+            leaveServerQuietly(server);
+        }
+    }
+
+    /**
+     * 关窗口不等于关服务端：内嵌的服务端线程是非守护的，留着它进程就退不掉。
+     * 所以这里把停服跑完，再用 halt 收尾 —— 停服之后还有线程赖着不肯死是实测过的，
+     * 而那时世界数据已经落盘，halt 不会丢东西。
+     */
+    private static void leaveServerQuietly(ServerInstance server) {
+        if (server.phase() == ServerInstance.Phase.IDLE || server.phase() == ServerInstance.Phase.STOPPED
+                || server.phase() == ServerInstance.Phase.FAILED) {
+            return;
+        }
+        System.out.println("[MSC] 窗口已关，先把内嵌服务端停干净…");
+        server.stopAndWait(150_000);
+        System.out.println("[MSC] Runtime.halt(0) —— 不走 System.exit，避免被服务端残留拖住");
+        System.out.flush();
+        Runtime.getRuntime().halt(0);
+    }
+
+    /**
+     * `-Dmsc.ui.screen=servers|edit|run|plugins|settings|video|access|keys|security|sound|client|music|skin|chat|paper|confirm`
+     * 直接进到指定界面。
+     * 出图核对版面时不需要人手点进去，版面问题自己就能被复现和比对。
+     */
+    private static void openRequested(Window window, ServerInstance server) {
+        String requested = System.getProperty("msc.ui.screen");
+        if (requested == null || requested.isBlank() || "main".equals(requested)) {
+            return;
+        }
+        switch (requested) {
+            case "servers", "edit" -> {
+                ServerProfile.Store store = ServerProfile.Store.open();
+                window.push("edit".equals(requested)
+                        ? new ServerEditScreen(store, null) : new ServerListScreen(store, server));
+            }
+            case "run" -> window.push(new FocusRunScreen(server));
+            case "plugins" -> window.push(new PluginScreen(server));
+            case "settings" -> window.push(new SettingsScreen());
+            case "video" -> window.push(new VideoSettingsScreen());
+            case "access" -> window.push(new AccessibilitySettingsScreen());
+            case "keys" -> window.push(new KeysSettingsScreen());
+            case "security" -> window.push(new SecuritySettingsScreen());
+            // 这两个名字对不上页名是故意的：sound/music 是类名的历史叫法，页面标题跟着入口走（见各自的 javadoc）
+            case "sound" -> window.push(new SoundSettingsScreen());
+            case "client" -> window.push(new ClientSettingsScreen());
+            case "music" -> window.push(new MenuMusicSettingsScreen());
+            case "skin" -> window.push(new NotWiredScreen("skin.title", "skin.note", "notice.notwired.skin"));
+            case "chat" -> window.push(new NotWiredScreen("chat.title", "chat.note", "notice.notwired.chat"));
+            case "paper" -> window.push(new PaperSettingsScreen(new ServerProfile()));
+            case "confirm" -> window.push(new ConfirmScreen(Lang.t("confirm.quit.title"),
+                    Lang.t("confirm.quit.body"), Lang.t("confirm.quit.yes"), () -> {
+                    }));
+            case "progress" -> window.push(new PlaceholderScreen("进度条核对", "样式预览：原版紫条，上半作底槽、下半作填充"));
+            default -> System.err.println("[MSC] 未知界面名 msc.ui.screen=" + requested + "，停在主界面");
+        }
+    }
+}
