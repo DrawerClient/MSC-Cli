@@ -143,11 +143,18 @@ public class GuiButton implements RowWidget {
         }
         Optional<Sprite> icon = iconPath == null ? Optional.empty() : UiTextures.texture(iconPath);
         if (icon.isPresent()) {
-            // 装得下就原尺寸画（24x24 的图标在 2 倍 GUI scale 下是整数倍采样，不糊）；装不下才等比缩
+            // 图标统一留 4px 内边距，并按原始宽高比缩放；不同像素尺寸的图标不会一个撑满、一个缩成一团
             Sprite sprite = icon.get();
-            int size = Math.min(height - 2, Math.min(sprite.width(), sprite.height()));
-            graphics.sprite(sprite, x + (width - size) / 2, y + (height - size) / 2, size, size,
-                    0, 0, sprite.width(), sprite.height());
+            int box = Math.max(8, Math.min(width, height) - 8);
+            int drawWidth = box;
+            int drawHeight = box;
+            if (sprite.width() > sprite.height()) {
+                drawHeight = Math.max(1, Math.round((float) box * sprite.height() / sprite.width()));
+            } else if (sprite.height() > sprite.width()) {
+                drawWidth = Math.max(1, Math.round((float) box * sprite.width() / sprite.height()));
+            }
+            graphics.sprite(sprite, x + (width - drawWidth) / 2, y + (height - drawHeight) / 2,
+                    drawWidth, drawHeight, 0, 0, sprite.width(), sprite.height());
             return;
         }
         if (iconPath != null && label.isEmpty()) {

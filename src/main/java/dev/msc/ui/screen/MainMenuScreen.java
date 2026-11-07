@@ -74,6 +74,8 @@ public final class MainMenuScreen extends Screen {
     private String builtLocale = "";
     private boolean loggedInAtBuild;
     private int skinIndexAtBuild;
+    private int carouselIndex;
+    private long lastCarouselSwap;
     private GuiButton skinButton;
     private static final String[] SKIN_ICONS = {
             "textures/gui/skin_customization.png",
@@ -146,12 +148,14 @@ public final class MainMenuScreen extends Screen {
                     () -> window.push(new LoginOptionsScreen()))
                     .setIcon("textures/gui/feedback.png"));
         } else {
+            carouselIndex = GlobalSettings.shared().skinIndex();
+            lastCarouselSwap = System.currentTimeMillis();
             buttons.add(new GuiButton(4, 4, GuiButton.HEIGHT, GuiButton.HEIGHT, "",
                     () -> window.push(new FriendsScreen()))
                     .setIcon("textures/gui/friends.png"));
             skinButton = new GuiButton(26, 4, GuiButton.HEIGHT, GuiButton.HEIGHT, "",
                     this::openSkin)
-                    .setIcon(SKIN_ICONS[GlobalSettings.shared().skinIndex()]);
+                    .setIcon(SKIN_ICONS[carouselIndex]);
             buttons.add(skinButton);
             buttons.add(new GuiButton(48, 4, GuiButton.HEIGHT, GuiButton.HEIGHT, "",
                     () -> {
@@ -334,6 +338,11 @@ public final class MainMenuScreen extends Screen {
     @Override
     public void tick() {
         processes.update(server);
+        if (skinButton != null && System.currentTimeMillis() - lastCarouselSwap > 2_200) {
+            carouselIndex = (carouselIndex + 1) % SKIN_ICONS.length;
+            skinButton.setIcon(SKIN_ICONS[carouselIndex]);
+            lastCarouselSwap = System.currentTimeMillis();
+        }
     }
 
     @Override
