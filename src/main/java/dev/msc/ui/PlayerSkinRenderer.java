@@ -56,7 +56,7 @@ public final class PlayerSkinRenderer {
         box(-4, 24, -4, 4, 32, 4, 0, 0, false, 64, texH);
         GL11.glEnable(GL11.GL_POLYGON_OFFSET_FILL);
         GL11.glPolygonOffset(-1f, -1f);
-        box(-4, 24, -4, 4, 32, 4, 32, 0, false, 64, texH);
+        boxUv(-4.5f, 23.5f, -4.5f, 4.5f, 32.5f, 4.5f, 32, 0, 8, 8, 8, false, 64, texH);
         GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
         GL11.glPopMatrix();
 
@@ -75,11 +75,20 @@ public final class PlayerSkinRenderer {
         // 外套层（帽子/夹克/袖子/裤腿）：同一套立方体，polygon offset 往前拉一点避免与内层打架
         GL11.glEnable(GL11.GL_POLYGON_OFFSET_FILL);
         GL11.glPolygonOffset(-1f, -1f);
-        box(-4, 12, -2, 4, 24, 2, 16, 32, false, 64, texH);
-        box(-armEdge, 12, -2, -4, 24, 2, 40, 32, false, 64, texH);
-        box(4, 12, -2, armEdge, 24, 2, 48, 48, false, 64, texH);
-        box(-3.9f, 0, -2, 0.1f, 12, 2, 0, 32, false, 64, texH);
-        box(-0.1f, 0, -2, 3.9f, 12, 2, 0, 48, false, 64, texH);
+        boxUv(-4.25f, 11.75f, -2.25f, 4.25f, 24.25f, 2.25f, 16, 32, 8, 12, 4,
+                false, 64, texH);
+        float armBaseWidth = armEdge - 4f;
+        float armOuter = armBaseWidth + 0.5f;
+        float rightCenter = (-armEdge - 4f) / 2f;
+        float leftCenter = (armEdge + 4f) / 2f;
+        boxUv(rightCenter - armOuter / 2f, 11.75f, -2.25f, rightCenter + armOuter / 2f,
+                24.25f, 2.25f, 40, 32, armBaseWidth, 12, 4, false, 64, texH);
+        boxUv(leftCenter - armOuter / 2f, 11.75f, -2.25f, leftCenter + armOuter / 2f,
+                24.25f, 2.25f, 48, 48, armBaseWidth, 12, 4, false, 64, texH);
+        boxUv(-4.15f, -0.25f, -2.25f, 0.35f, 12.25f, 2.25f, 0, 32, 4, 12, 4,
+                false, 64, texH);
+        boxUv(-0.35f, -0.25f, -2.25f, 4.15f, 12.25f, 2.25f, 0, 48, 4, 12, 4,
+                false, 64, texH);
         GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
 
         GL11.glDisable(GL11.GL_ALPHA_TEST);
@@ -93,22 +102,26 @@ public final class PlayerSkinRenderer {
 
     private static void box(float x0, float y0, float z0, float x1, float y1, float z1,
                             int u, int v, boolean mirror, int texW, int texH) {
-        float w = x1 - x0;
-        float h = y1 - y0;
-        float d = z1 - z0;
+        boxUv(x0, y0, z0, x1, y1, z1, u, v, x1 - x0, y1 - y0, z1 - z0, mirror, texW, texH);
+    }
+
+    /** 外套层几何被放大，但 UV 展开仍按内层尺寸算，不能拿放大后的边长当 UV。 */
+    private static void boxUv(float x0, float y0, float z0, float x1, float y1, float z1,
+                              int u, int v, float uw, float uh, float ud, boolean mirror,
+                              int texW, int texH) {
         // 标准 box 展开：左、右、上、下、前(+Z)、后(-Z)
         face(x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0,
-                u, v + d, d, h, mirror, texW, texH);
+                u, v + ud, ud, uh, mirror, texW, texH);
         face(x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1,
-                u + d + w, v + d, d, h, mirror, texW, texH);
+                u + ud + uw, v + ud, ud, uh, mirror, texW, texH);
         face(x0, y1, z1, x1, y1, z1, x1, y1, z0, x0, y1, z0,
-                u + d, v, w, d, mirror, texW, texH);
+                u + ud, v, uw, ud, mirror, texW, texH);
         face(x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1,
-                u + d + w, v, w, d, mirror, texW, texH);
+                u + ud + uw, v, uw, ud, mirror, texW, texH);
         face(x1, y0, z1, x0, y0, z1, x0, y1, z1, x1, y1, z1,
-                u + d, v + d, w, h, mirror, texW, texH);
+                u + ud, v + ud, uw, uh, mirror, texW, texH);
         face(x0, y0, z0, x1, y0, z0, x1, y1, z0, x0, y1, z0,
-                u + d + w + d, v + d, w, h, mirror, texW, texH);
+                u + ud + uw + ud, v + ud, uw, uh, mirror, texW, texH);
     }
 
     private static void face(float x0, float y0, float z0, float x1, float y1, float z1,
