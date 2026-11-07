@@ -116,12 +116,32 @@ public final class PlayerSkinRenderer {
                 u + ud + uw, v + ud, ud, uh, mirror, texW, texH);
         face(x0, y1, z0, x1, y1, z0, x1, y1, z1, x0, y1, z1,
                 u + ud, v, uw, ud, mirror, texW, texH);
-        face(x0, y0, z1, x1, y0, z1, x1, y0, z0, x0, y0, z0,
-                u + ud + uw, v, uw, ud, mirror, texW, texH);
+        faceBottom(x0, y0, z1, x1, y0, z1, x1, y0, z0, x0, y0, z0,
+                u + ud + uw, v, uw, ud, texW, texH);
         face(x0, y1, z1, x1, y1, z1, x1, y0, z1, x0, y0, z1,
                 u + ud, v + ud, uw, uh, mirror, texW, texH);
         face(x1, y1, z0, x0, y1, z0, x0, y0, z0, x1, y0, z0,
                 u + ud + uw + ud, v + ud, uw, uh, mirror, texW, texH);
+    }
+
+    /** 底面从模型下方看会把纹理前后看反；旋转 180° 才对得上原版。 */
+    private static void faceBottom(float x0, float y0, float z0, float x1, float y1, float z1,
+                                   float x2, float y2, float z2, float x3, float y3, float z3,
+                                   float u, float v, float w, float h, int texW, int texH) {
+        float u0 = u / texW;
+        float u1 = (u + w) / texW;
+        float vTop = v / texH;
+        float vBottom = (v + h) / texH;
+        GL11.glBegin(GL11.GL_QUADS);
+        GL11.glTexCoord2f(u1, vBottom);
+        GL11.glVertex3f(x0, y0, z0);
+        GL11.glTexCoord2f(u0, vBottom);
+        GL11.glVertex3f(x1, y1, z1);
+        GL11.glTexCoord2f(u0, vTop);
+        GL11.glVertex3f(x2, y2, z2);
+        GL11.glTexCoord2f(u1, vTop);
+        GL11.glVertex3f(x3, y3, z3);
+        GL11.glEnd();
     }
 
     private static void face(float x0, float y0, float z0, float x1, float y1, float z1,

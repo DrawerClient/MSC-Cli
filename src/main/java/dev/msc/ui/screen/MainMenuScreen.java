@@ -89,7 +89,7 @@ public final class MainMenuScreen extends Screen {
     private String skinUuid = "";
     private boolean skinRequested;
     private volatile String skinError = "";
-    private float skinYaw = -40f;
+    private float skinYaw = 40f;
     private boolean draggingSkin;
     private int lastSkinMouseX;
     private GuiButton skinButton;
