@@ -37,6 +37,7 @@ import dev.msc.ui.screen.ResourcePacksScreen;
 import dev.msc.ui.screen.SecuritySettingsScreen;
 import dev.msc.ui.screen.ServerEditScreen;
 import dev.msc.ui.screen.ServerListScreen;
+import dev.msc.ui.screen.EditWorldScreen;
 import dev.msc.ui.screen.CreateWorldScreen;
 import dev.msc.ui.screen.WorldSelectScreen;
 import dev.msc.ui.screen.SettingsScreen;
@@ -126,6 +127,13 @@ public final class MscClient {
                     ServerProfile.Store.open(), server));
             case "createworld" -> window.push(new CreateWorldScreen(
                     ServerProfile.Store.open()));
+            case "editworld" -> {
+                var editStore = ServerProfile.Store.open();
+                var profiles = editStore.load();
+                window.push(new EditWorldScreen(editStore,
+                        profiles.isEmpty() ? null : profiles.get(0),
+                        java.nio.file.Path.of("server/world")));
+            }
             case "run" -> window.push(new FocusRunScreen(server));
             case "focustasks" -> window.push(new FocusTasksScreen(server));
             case "remote" -> window.push(new RemoteServerListScreen(RemoteServerEntry.Store.open()));

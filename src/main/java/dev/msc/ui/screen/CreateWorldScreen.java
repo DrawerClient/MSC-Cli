@@ -14,6 +14,7 @@ public final class CreateWorldScreen extends Screen {
     private static final String[] DIFFICULTIES = {"peaceful", "easy", "normal", "hard"};
 
     private final ServerProfile.Store store;
+    private final ServerProfile existing;
     private int tab;
     private GuiTextField name;
     private GuiTextField seed;
@@ -31,16 +32,33 @@ public final class CreateWorldScreen extends Screen {
     private boolean bonusChest;
 
     public CreateWorldScreen(ServerProfile.Store store) {
+        this(store, null);
+    }
+
+    /** 传入现有条目就是编辑，字段从条目和它的 server.properties 选项里预填。 */
+    public CreateWorldScreen(ServerProfile.Store store, ServerProfile existing) {
         this.store = store;
+        this.existing = existing;
     }
 
     @Override
     protected void init() {
+        if (existing != null) {
+            modeIndex = Math.max(0, indexOf(MODES, existing.gameMode()));
+            difficultyIndex = Math.max(0, indexOf(DIFFICULTIES,
+                    existing.option("difficulty", "normal")));
+            allowCommands = Boolean.parseBoolean(existing.option("allow-commands", "false"));
+            structures = !"false".equalsIgnoreCase(
+                    existing.option("generate-structures", "true"));
+            bonusChest = Boolean.parseBoolean(existing.option("bonus-chest", "false"));
+        }
         int panel = Math.max(300, width * 3 / 5);
         int left = (width - panel) / 2;
         int fieldLeft = width / 2 - 150;
-        name = new GuiTextField(fieldLeft, 66, 300, Lang.t("create.defaultName"));
-        seed = new GuiTextField(fieldLeft, 104, 300, "");
+        name = new GuiTextField(fieldLeft, 66, 300,
+                existing == null ? Lang.t("create.defaultName") : existing.name());
+        seed = new GuiTextField(fieldLeft, 104, 300,
+                existing == null ? "" : existing.option("level-seed", ""));
         modeButton = new GuiButton(fieldLeft, 96, 300, "", this::cycleMode);
         difficultyButton = new GuiButton(fieldLeft, 122, 300, "", this::cycleDifficulty);
         commandButton = new GuiButton(fieldLeft, 148, 300, "", () -> allowCommands = !allowCommands);
@@ -50,10 +68,19 @@ public final class CreateWorldScreen extends Screen {
         structuresButton = new GuiButton(fieldLeft + 150, 176, 96, "", () -> structures = !structures);
         bonusButton = new GuiButton(fieldLeft + 150, 202, 96, "", () -> bonusChest = !bonusChest);
         int bottom = height - 50;
-        createButton = new GuiButton(left, bottom, (panel - 2) / 2, Lang.t("create.create"),
-                this::create);
+        createButton = new GuiButton(left, bottom, (panel - 2) / 2,
+                Lang.t(existing == null ? "create.create" : "create.save"), this::create);
         cancelButton = new GuiButton(left + (panel - 2) / 2 + 2, bottom,
                 (panel - 2) / 2, Lang.t("create.cancel"), () -> window.pop());
+    }
+
+    private static int indexOf(String[] values, String wanted) {
+        for (int index = 0; index < values.length; index++) {
+            if (values[index].equalsIgnoreCase(wanted)) {
+                return index;
+            }
+        }
+        return 0;
     }
 
     private void cycleMode() {

@@ -186,7 +186,7 @@ public final class WorldSelectScreen extends Screen {
             noticeWarn(Lang.t("worldselect.noProfile"));
             return;
         }
-        window.push(new ServerEditScreen(store, profile));
+        window.push(new EditWorldScreen(store, profile, save.path()));
     }
 
     private void deleteSave() {
