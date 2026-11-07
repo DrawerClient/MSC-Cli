@@ -101,7 +101,7 @@ public final class MainMenuScreen extends Screen {
         buttons.clear();
         buttons.add(new GuiButton(left, startY,
                 GuiButton.FULL_WIDTH, Lang.t("menu.singleplayer"),
-                () -> open(Lang.t("menu.singleplayer"), Lang.t("menu.singleplayer.note")))
+                this::openSingleplayer)
                         .setTooltip(Lang.t("menu.singleplayer.note")));
         buttons.add(new GuiButton(left, startY + BUTTON_SPACING,
                 GuiButton.FULL_WIDTH, Lang.t("menu.multiplayer"), this::openRemoteList)
@@ -165,6 +165,15 @@ public final class MainMenuScreen extends Screen {
             return;
         }
         window.push(new ServerListScreen(profileStore, server));
+    }
+
+    /** 单人游戏：世界列表；数据仍来自本机焦点服务端条目。 */
+    private void openSingleplayer() {
+        if (profileStore == null) {
+            open(Lang.t("menu.singleplayer"), Lang.t("menu.configdir.note"));
+            return;
+        }
+        window.push(new WorldSelectScreen(profileStore, server));
     }
 
     /** 「多人客户端」= 远程条目列表；目录打不开时同样只让这一个入口降级。 */

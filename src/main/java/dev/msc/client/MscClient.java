@@ -37,6 +37,7 @@ import dev.msc.ui.screen.ResourcePacksScreen;
 import dev.msc.ui.screen.SecuritySettingsScreen;
 import dev.msc.ui.screen.ServerEditScreen;
 import dev.msc.ui.screen.ServerListScreen;
+import dev.msc.ui.screen.WorldSelectScreen;
 import dev.msc.ui.screen.SettingsScreen;
 import dev.msc.ui.screen.SoundSettingsScreen;
 import dev.msc.ui.screen.StorageScreen;
@@ -120,6 +121,8 @@ public final class MscClient {
                 window.push("edit".equals(requested)
                         ? new ServerEditScreen(store, null) : new ServerListScreen(store, server));
             }
+            case "worldselect" -> window.push(new WorldSelectScreen(
+                    ServerProfile.Store.open(), server));
             case "run" -> window.push(new FocusRunScreen(server));
             case "focustasks" -> window.push(new FocusTasksScreen(server));
             case "remote" -> window.push(new RemoteServerListScreen(RemoteServerEntry.Store.open()));
