@@ -109,18 +109,18 @@ public final class PlayerSkinRenderer {
     private static void boxUv(float x0, float y0, float z0, float x1, float y1, float z1,
                               int u, int v, float uw, float uh, float ud, boolean mirror,
                               int texW, int texH) {
-        // 标准 box 展开：左、右、上、下、前(+Z)、后(-Z)
-        face(x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0,
+        // 顶点按 TL、TR、BR、BL（从外侧看）排列，UV 才不会倒/转 90°
+        face(x0, y1, z1, x0, y1, z0, x0, y0, z0, x0, y0, z1,
                 u, v + ud, ud, uh, mirror, texW, texH);
-        face(x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1,
+        face(x1, y1, z0, x1, y1, z1, x1, y0, z1, x1, y0, z0,
                 u + ud + uw, v + ud, ud, uh, mirror, texW, texH);
-        face(x0, y1, z1, x1, y1, z1, x1, y1, z0, x0, y1, z0,
+        face(x0, y1, z0, x1, y1, z0, x1, y1, z1, x0, y1, z1,
                 u + ud, v, uw, ud, mirror, texW, texH);
-        face(x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1,
+        face(x0, y0, z1, x1, y0, z1, x1, y0, z0, x0, y0, z0,
                 u + ud + uw, v, uw, ud, mirror, texW, texH);
-        face(x1, y0, z1, x0, y0, z1, x0, y1, z1, x1, y1, z1,
+        face(x0, y1, z1, x1, y1, z1, x1, y0, z1, x0, y0, z1,
                 u + ud, v + ud, uw, uh, mirror, texW, texH);
-        face(x0, y0, z0, x1, y0, z0, x1, y1, z0, x0, y1, z0,
+        face(x1, y1, z0, x0, y1, z0, x0, y0, z0, x1, y0, z0,
                 u + ud + uw + ud, v + ud, uw, uh, mirror, texW, texH);
     }
 
