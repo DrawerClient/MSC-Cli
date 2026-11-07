@@ -9,7 +9,8 @@ import org.lwjgl.opengl.GL11;
 public final class PaperDollRenderer {
     public static void render(int x, int y, int width, int height, Sprite skin, Sprite cape,
                               boolean slim, float yaw, float headYaw, float headPitch,
-                              float armSwing, float rightLift, float sway, float bob,
+                              float armSwing, float rightLift, float leftLift,
+                              float sway, float bob,
                               int screenWidth, int screenHeight) {
         if (skin == null) {
             return;
@@ -75,7 +76,7 @@ public final class PaperDollRenderer {
         GL11.glPopMatrix();
         // leftArm：skinview3d 用独立的左侧 UV [32,48]，不是右侧 mirror
         GL11.glPushMatrix();
-        armTransform(5, -armSwing, 0);
+        armTransform(5, -armSwing, leftLift);
         box(4, 12, -2, armEdge, 24, 2, 32, 48, false, 64, texH);
         GL11.glPopMatrix();
         // rightLeg uv [0,16]
@@ -98,7 +99,7 @@ public final class PaperDollRenderer {
                 24.25f, 2.25f, 40, 32, armBaseWidth, 12, 4, false, 64, texH);
         GL11.glPopMatrix();
         GL11.glPushMatrix();
-        armTransform(5, -armSwing, 0);
+        armTransform(5, -armSwing, leftLift);
         boxUv(leftCenter - armOuter / 2f, 11.75f, -2.25f, leftCenter + armOuter / 2f,
                 24.25f, 2.25f, 48, 48, armBaseWidth, 12, 4, false, 64, texH);
         GL11.glPopMatrix();
@@ -118,6 +119,8 @@ public final class PaperDollRenderer {
     }
 
     private static void armTransform(float pivotX, float swing, float lift) {
+        // 抬手时把整条手臂向身体外侧推一点，避免肩部和躯干/外套互相穿插
+        GL11.glTranslatef(pivotX < 0 ? -0.45f : 0.45f, 0, 0);
         GL11.glTranslatef(pivotX, 22, 0);
         GL11.glRotatef(swing, 1, 0, 0);
         GL11.glRotatef(lift, 0, 0, 1);
