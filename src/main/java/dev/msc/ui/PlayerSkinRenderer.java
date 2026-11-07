@@ -54,6 +54,10 @@ public final class PlayerSkinRenderer {
         GL11.glRotatef(headPitch, 1, 0, 0);
         GL11.glTranslatef(0, -28, 0);
         box(-4, 24, -4, 4, 32, 4, 0, 0, false, 64, texH);
+        GL11.glEnable(GL11.GL_POLYGON_OFFSET_FILL);
+        GL11.glPolygonOffset(-1f, -1f);
+        box(-4, 24, -4, 4, 32, 4, 32, 0, false, 64, texH);
+        GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
         GL11.glPopMatrix();
 
         // body: origin [-4,12,-2], size [8,12,4], uv [16,16]
@@ -67,6 +71,16 @@ public final class PlayerSkinRenderer {
         box(-3.9f, 0, -2, 0.1f, 12, 2, 0, 16, false, 64, texH);
         // leftLeg：skinview3d 用 [16,48]
         box(-0.1f, 0, -2, 3.9f, 12, 2, 16, 48, false, 64, texH);
+
+        // 外套层（帽子/夹克/袖子/裤腿）：同一套立方体，polygon offset 往前拉一点避免与内层打架
+        GL11.glEnable(GL11.GL_POLYGON_OFFSET_FILL);
+        GL11.glPolygonOffset(-1f, -1f);
+        box(-4, 12, -2, 4, 24, 2, 16, 32, false, 64, texH);
+        box(-armEdge, 12, -2, -4, 24, 2, 40, 32, false, 64, texH);
+        box(4, 12, -2, armEdge, 24, 2, 48, 48, false, 64, texH);
+        box(-3.9f, 0, -2, 0.1f, 12, 2, 0, 32, false, 64, texH);
+        box(-0.1f, 0, -2, 3.9f, 12, 2, 0, 48, false, 64, texH);
+        GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
 
         GL11.glDisable(GL11.GL_ALPHA_TEST);
         GL11.glDisable(GL11.GL_DEPTH_TEST);
