@@ -1,6 +1,13 @@
 package dev.msc.ui.screen;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 import dev.msc.i18n.Lang;
@@ -9,18 +16,25 @@ import dev.msc.server.ServerProfile;
 import dev.msc.ui.GuiButton;
 import dev.msc.ui.GuiGraphics;
 import dev.msc.ui.GuiTextField;
+import dev.msc.ui.ScrollArea;
 import dev.msc.ui.Screen;
 import dev.msc.ui.UiColors;
 
-/** 单人游戏 / 选择世界：原版那一页的骨架，世界条目来自本机焦点服务端配置。 */
+/** 单人游戏 / 选择世界：显示存档目录，布局按原版收在窗口中间 3/5。 */
 public final class WorldSelectScreen extends Screen {
     private static final int ROW_HEIGHT = 36;
     private static final int LIST_TOP = 56;
+    private static final DateTimeFormatter DATE = DateTimeFormatter
+            .ofPattern("yyyy/MM/dd HH:mm").withZone(ZoneId.systemDefault());
+
+    private record Save(String name, Path path, long modified) {
+    }
 
     private final ServerProfile.Store store;
     private final ServerInstance server;
-    private final List<ServerProfile> all = new ArrayList<>();
-    private final List<ServerProfile> visible = new ArrayList<>();
+    private final List<Save> all = new ArrayList<>();
+    private final List<Save> visible = new ArrayList<>();
+    private final ScrollArea scroll = new ScrollArea();
     private GuiTextField search;
     private GuiButton joinButton;
     private GuiButton createButton;
@@ -38,18 +52,18 @@ public final class WorldSelectScreen extends Screen {
     @Override
     protected void init() {
         search = new GuiTextField(width / 2 - 100, 28, 200, "");
-        search.setValue("");
-        int half = (width - 16 - 2) / 2;
-        int left = 8;
+        int panel = worldPanelWidth();
+        int left = worldPanelLeft();
+        int half = (panel - 2) / 2;
         joinButton = new GuiButton(left, height - 52, half, Lang.t("worldselect.join"),
                 this::join);
         createButton = new GuiButton(left + half + 2, height - 52, half,
                 Lang.t("worldselect.create"), this::create);
-        int quarter = (width - 16 - 6) / 4;
+        int quarter = (panel - 6) / 4;
         int row = height - 28;
         editButton = new GuiButton(left, row, quarter, Lang.t("worldselect.edit"), this::edit);
         deleteButton = new GuiButton(left + quarter + 2, row, quarter,
-                Lang.t("worldselect.delete"), this::delete);
+                Lang.t("worldselect.delete"), this::deleteSave);
         rebuildButton = new GuiButton(left + (quarter + 2) * 2, row, quarter,
                 Lang.t("worldselect.rebuild"), this::rebuild);
         backButton = new GuiButton(left + (quarter + 2) * 3, row, quarter,
@@ -62,24 +76,49 @@ public final class WorldSelectScreen extends Screen {
         reload();
     }
 
+    private int worldPanelWidth() {
+        return Math.max(300, width * 3 / 5);
+    }
+
+    private int worldPanelLeft() {
+        return (width - worldPanelWidth()) / 2;
+    }
+
     private void reload() {
         all.clear();
-        if (store != null) {
-            try {
-                all.addAll(store.load());
-            } catch (RuntimeException unreadable) {
+        Path base = server == null ? Path.of("server") : server.layout().serverDir();
+        Path world = base.resolve("world");
+        if (Files.isDirectory(world)) {
+            all.add(new Save(Lang.t("worldselect.defaultSave"), world, modified(world)));
+        }
+        Path saves = base.resolve("saves");
+        if (Files.isDirectory(saves)) {
+            try (var stream = Files.list(saves)) {
+                for (Path path : stream.filter(Files::isDirectory).toList()) {
+                    all.add(new Save(path.getFileName().toString(), path, modified(path)));
+                }
+            } catch (IOException unreadable) {
                 noticeWarn(unreadable.getMessage());
             }
         }
+        all.sort(Comparator.comparingLong(Save::modified).reversed());
         filter();
+    }
+
+    private static long modified(Path path) {
+        try {
+            return Files.getLastModifiedTime(path).toMillis();
+        } catch (IOException ignored) {
+            return 0L;
+        }
     }
 
     private void filter() {
         String needle = search == null ? "" : search.value().trim().toLowerCase();
         visible.clear();
-        for (ServerProfile profile : all) {
-            if (needle.isEmpty() || profile.name().toLowerCase().contains(needle)) {
-                visible.add(profile);
+        for (Save save : all) {
+            if (needle.isEmpty() || save.name().toLowerCase().contains(needle)) {
+                visible.add(save);
             }
         }
         if (selected >= visible.size()) {
@@ -95,12 +134,35 @@ public final class WorldSelectScreen extends Screen {
         rebuildButton.setEnabled(chosen);
     }
 
+    private ServerProfile profileFor(Save save) {
+        if (server == null) {
+            return null;
+        }
+        try {
+            List<ServerProfile> profiles = store == null ? List.of() : store.load();
+            if (profiles.isEmpty()) {
+                return null;
+            }
+            ServerProfile profile = profiles.get(0);
+            profile.setOption("level-name", save.path().getFileName().toString());
+            return profile;
+        } catch (RuntimeException unreadable) {
+            noticeWarn(unreadable.getMessage());
+            return null;
+        }
+    }
+
     private void join() {
         if (selected < 0 || selected >= visible.size()) {
             return;
         }
-        ServerProfile profile = visible.get(selected);
-        notice(Lang.t("worldselect.starting", profile.name()));
+        Save save = visible.get(selected);
+        ServerProfile profile = profileFor(save);
+        if (profile == null) {
+            noticeWarn(Lang.t("worldselect.noProfile"));
+            return;
+        }
+        notice(Lang.t("worldselect.starting", save.name()));
         server.start(profile);
         window.push(new FocusRunScreen(server));
     }
@@ -117,20 +179,17 @@ public final class WorldSelectScreen extends Screen {
         if (store == null || selected < 0 || selected >= visible.size()) {
             return;
         }
-        window.push(new ServerEditScreen(store, visible.get(selected)));
-    }
-
-    private void delete() {
-        if (store == null || selected < 0 || selected >= visible.size()) {
+        Save save = visible.get(selected);
+        ServerProfile profile = profileFor(save);
+        if (profile == null) {
+            noticeWarn(Lang.t("worldselect.noProfile"));
             return;
         }
-        ServerProfile victim = visible.get(selected);
-        window.push(ConfirmScreen.danger(() -> {
-            store.delete(victim);
-            selected = -1;
-            reload();
-            notice(Lang.t("worldselect.deleted", victim.name()));
-        }));
+        window.push(new ServerEditScreen(store, profile));
+    }
+
+    private void deleteSave() {
+        noticeWarn(Lang.t("worldselect.delete.notWired"));
     }
 
     private void rebuild() {
@@ -143,36 +202,44 @@ public final class WorldSelectScreen extends Screen {
         graphics.textCentered(Lang.t("worldselect.title"), width / 2, 8, 8, UiColors.WHITE, true);
         search.render(graphics, seconds);
 
-        int panelBottom = height - 64;
-        graphics.fill(8, LIST_TOP - 2, width - 16, panelBottom - LIST_TOP + 4, UiColors.PANEL);
-        graphics.outline(8, LIST_TOP - 2, width - 16, panelBottom - LIST_TOP + 4, UiColors.EDGE);
+        int left = worldPanelLeft();
+        int panel = worldPanelWidth();
+        int bottom = height - 64;
+        int listHeight = bottom - LIST_TOP;
+        scroll.layout(left, LIST_TOP, panel, listHeight, ROW_HEIGHT);
+        scroll.setRows(visible.size());
+        graphics.fill(left, LIST_TOP - 2, panel, listHeight + 4, UiColors.PANEL);
+        graphics.outline(left, LIST_TOP - 2, panel, listHeight + 4, UiColors.EDGE);
         filter();
 
         if (visible.isEmpty()) {
             graphics.textCentered(Lang.t("worldselect.empty"), width / 2, LIST_TOP + 16, 8,
                     UiColors.DIM, false);
         } else {
+            int first = scroll.first();
             int rowY = LIST_TOP + 2;
-            for (int index = 0; index < visible.size(); index++) {
-                if (rowY + ROW_HEIGHT > panelBottom) {
+            for (int index = first; index < visible.size(); index++) {
+                if (rowY + ROW_HEIGHT > bottom) {
                     break;
                 }
-                ServerProfile profile = visible.get(index);
+                Save save = visible.get(index);
                 boolean chosen = index == selected;
                 if (chosen) {
-                    graphics.fill(10, rowY, width - 20, ROW_HEIGHT - 2, 0xFF3A3A3A);
-                    graphics.outline(10, rowY, width - 20, ROW_HEIGHT - 2, 0xFFFFFFFF);
+                    graphics.fill(left + 2, rowY, panel - 4, ROW_HEIGHT - 2, 0xFF3A3A3A);
+                    graphics.outline(left + 2, rowY, panel - 4, ROW_HEIGHT - 2, 0xFFFFFFFF);
                 }
-                // 32x32 世界缩略图占位；以后接真正存档截图
-                graphics.fill(16, rowY + 2, 32, 32, 0xFF6C9A54);
-                graphics.outline(16, rowY + 2, 32, 32, 0xFF202020);
-                graphics.textShadow(profile.name(), 54, rowY + 2, UiColors.WHITE);
-                graphics.text(Lang.t("worldselect.detail", profile.version(),
-                        profile.gameMode(), profile.port()), 54, rowY + 14, UiColors.DIM);
-                graphics.text("ID " + profile.id(), 54, rowY + 24, UiColors.DIM);
+                graphics.fill(left + 8, rowY + 2, 32, 32, 0xFF6C9A54);
+                graphics.outline(left + 8, rowY + 2, 32, 32, 0xFF202020);
+                graphics.textShadow(save.name(), left + 46, rowY + 2, UiColors.WHITE);
+                graphics.text(Lang.t("worldselect.saveDetail",
+                        DATE.format(Instant.ofEpochMilli(save.modified()))), left + 46,
+                        rowY + 14, UiColors.DIM);
+                graphics.text(save.path().getFileName().toString(), left + 46, rowY + 24,
+                        UiColors.DIM);
                 rowY += ROW_HEIGHT;
             }
         }
+        scroll.render(graphics, mouseX, mouseY);
 
         joinButton.render(graphics, mouseX, mouseY);
         createButton.render(graphics, mouseX, mouseY);
@@ -188,19 +255,31 @@ public final class WorldSelectScreen extends Screen {
         if (search.mouseClicked(mouseX, mouseY)) {
             return true;
         }
+        if (scroll.press(mouseX, mouseY)) {
+            return true;
+        }
         if (joinButton.click(mouseX, mouseY) || createButton.click(mouseX, mouseY)
                 || editButton.click(mouseX, mouseY) || deleteButton.click(mouseX, mouseY)
                 || rebuildButton.click(mouseX, mouseY) || backButton.click(mouseX, mouseY)) {
             return true;
         }
-        if (mouseX >= 10 && mouseX < width - 10 && mouseY >= LIST_TOP + 2) {
-            int index = (mouseY - LIST_TOP - 2) / ROW_HEIGHT;
+        int left = worldPanelLeft();
+        int panel = worldPanelWidth();
+        if (mouseX >= left && mouseX < left + panel && mouseY >= LIST_TOP + 2
+                && mouseY < height - 64) {
+            int index = scroll.first() + (mouseY - LIST_TOP - 2) / ROW_HEIGHT;
             if (index >= 0 && index < visible.size()) {
                 selected = index;
                 return true;
             }
         }
         return false;
+    }
+
+    @Override
+    public boolean mouseScrolled(int mouseX, int mouseY, double amount) {
+        scroll.scroll(amount);
+        return true;
     }
 
     @Override
