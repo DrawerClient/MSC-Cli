@@ -92,6 +92,9 @@ public final class MainMenuScreen extends Screen {
     private float paperDollYaw = 40f;
     private boolean draggingPaperDoll;
     private int lastPaperDollMouseX;
+    private int paperDollIdleKind;
+    private long paperDollIdleStart;
+    private long paperDollIdleUntil;
     private GuiButton skinButton;
     private static final String[] SKIN_ICONS = {
             "textures/gui/skin_customization.png",
@@ -465,10 +468,34 @@ public final class MainMenuScreen extends Screen {
         drawBackground(graphics, seconds);
         graphics.fill(0, 0, width, height, 0x66000000);
         if (paperDollTexture != null && Account.current() != null) {
+            long now = System.currentTimeMillis();
+            if (now >= paperDollIdleUntil) {
+                paperDollIdleKind = (int) (Math.random() * 4);
+                paperDollIdleStart = now;
+                paperDollIdleUntil = now + 3_500L + (long) (Math.random() * 2_500L);
+            }
             float headYaw = Math.max(-35f, Math.min(35f, (mouseX - 56) * 0.35f));
             float headPitch = Math.max(-20f, Math.min(20f, (mouseY - 80) * 0.25f));
-            PaperDollRenderer.render(8, 36, 96, 170, paperDollTexture, paperDollCape, paperDollSlim,
-                    paperDollYaw, headYaw, headPitch, width, height);
+            double idleSeconds = (now - paperDollIdleStart) / 1000.0;
+            float armSwing = 0;
+            float rightLift = 0;
+            float sway = 0;
+            float bob = 0;
+            switch (paperDollIdleKind) {
+                case 0 -> {
+                    sway = (float) Math.sin(idleSeconds * 2.0) * 4f;
+                    bob = (float) Math.sin(idleSeconds * 2.0) * 0.35f;
+                }
+                case 1 -> armSwing = (float) Math.sin(idleSeconds * 8.0) * 28f;
+                case 2 -> rightLift = 115f + (float) Math.sin(idleSeconds * 10.0) * 8f;
+                default -> {
+                    armSwing = (float) Math.sin(idleSeconds * 2.0) * 3f;
+                    bob = (float) Math.sin(idleSeconds * 2.5) * 0.5f;
+                }
+            }
+            PaperDollRenderer.render(8, 36, 96, 170, paperDollTexture, paperDollCape,
+                    paperDollSlim, paperDollYaw, headYaw, headPitch, armSwing, rightLift,
+                    sway, bob, width, height);
             drawPaperDollNameplate(graphics);
         }
         drawTitle(graphics);

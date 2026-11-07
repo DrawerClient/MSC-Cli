@@ -9,6 +9,7 @@ import org.lwjgl.opengl.GL11;
 public final class PaperDollRenderer {
     public static void render(int x, int y, int width, int height, Sprite skin, Sprite cape,
                               boolean slim, float yaw, float headYaw, float headPitch,
+                              float armSwing, float rightLift, float sway, float bob,
                               int screenWidth, int screenHeight) {
         if (skin == null) {
             return;
@@ -28,6 +29,9 @@ public final class PaperDollRenderer {
         GL11.glScalef(scale, -scale, scale);
         GL11.glRotatef(yaw, 0, 1, 0);
         GL11.glTranslatef(0, -16, 0);
+        // 待机时轻微左右摇摆/呼吸起伏
+        GL11.glTranslatef(0, bob, 0);
+        GL11.glRotatef(sway, 0, 0, 1);
 
         GL11.glEnable(GL11.GL_DEPTH_TEST);
         GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT);
@@ -65,9 +69,15 @@ public final class PaperDollRenderer {
         box(-4, 12, -2, 4, 24, 2, 16, 16, false, 64, texH);
         // rightArm uv [40,16]（slim 手臂宽度 3）
         float armEdge = slim ? 7 : 8;
+        GL11.glPushMatrix();
+        armTransform(-5, armSwing, rightLift);
         box(-armEdge, 12, -2, -4, 24, 2, 40, 16, false, 64, texH);
+        GL11.glPopMatrix();
         // leftArm：skinview3d 用独立的左侧 UV [32,48]，不是右侧 mirror
+        GL11.glPushMatrix();
+        armTransform(5, -armSwing, 0);
         box(4, 12, -2, armEdge, 24, 2, 32, 48, false, 64, texH);
+        GL11.glPopMatrix();
         // rightLeg uv [0,16]
         box(-3.9f, 0, -2, 0.1f, 12, 2, 0, 16, false, 64, texH);
         // leftLeg：skinview3d 用 [16,48]
@@ -82,10 +92,16 @@ public final class PaperDollRenderer {
         float armOuter = armBaseWidth + 0.5f;
         float rightCenter = (-armEdge - 4f) / 2f;
         float leftCenter = (armEdge + 4f) / 2f;
+        GL11.glPushMatrix();
+        armTransform(-5, armSwing, rightLift);
         boxUv(rightCenter - armOuter / 2f, 11.75f, -2.25f, rightCenter + armOuter / 2f,
                 24.25f, 2.25f, 40, 32, armBaseWidth, 12, 4, false, 64, texH);
+        GL11.glPopMatrix();
+        GL11.glPushMatrix();
+        armTransform(5, -armSwing, 0);
         boxUv(leftCenter - armOuter / 2f, 11.75f, -2.25f, leftCenter + armOuter / 2f,
                 24.25f, 2.25f, 48, 48, armBaseWidth, 12, 4, false, 64, texH);
+        GL11.glPopMatrix();
         boxUv(-4.15f, -0.25f, -2.25f, 0.35f, 12.25f, 2.25f, 0, 32, 4, 12, 4,
                 false, 64, texH);
         boxUv(-0.35f, -0.25f, -2.25f, 4.15f, 12.25f, 2.25f, 0, 48, 4, 12, 4,
@@ -99,6 +115,13 @@ public final class PaperDollRenderer {
         GL11.glPopMatrix();
         GL11.glMatrixMode(GL11.GL_PROJECTION);
         GL11.glPopMatrix();
+    }
+
+    private static void armTransform(float pivotX, float swing, float lift) {
+        GL11.glTranslatef(pivotX, 22, 0);
+        GL11.glRotatef(swing, 1, 0, 0);
+        GL11.glRotatef(lift, 0, 0, 1);
+        GL11.glTranslatef(-pivotX, -22, 0);
     }
 
     private static void box(float x0, float y0, float z0, float x1, float y1, float z1,
