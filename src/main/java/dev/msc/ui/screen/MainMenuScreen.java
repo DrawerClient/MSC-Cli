@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
+import dev.msc.auth.Account;
 import dev.msc.config.GlobalSettings;
 import dev.msc.i18n.Lang;
 import dev.msc.protocol.MinecraftVersions;
@@ -71,6 +72,14 @@ public final class MainMenuScreen extends Screen {
     private boolean panoramaSetting = true;
     /** 建这一屏时用的语言：从语言选择页回来要按新语言重建按钮与提示。 */
     private String builtLocale = "";
+    private boolean loggedInAtBuild;
+    private int skinIndexAtBuild;
+    private GuiButton skinButton;
+    private static final String[] SKIN_ICONS = {
+            "textures/gui/skin_customization.png",
+            "textures/gui/skin.png",
+            "textures/gui/skin_capes.png"
+    };
 
     public MainMenuScreen(ServerInstance server) {
         this.server = server;
@@ -129,7 +138,37 @@ public final class MainMenuScreen extends Screen {
         buttons.add(new GuiButton(left, startY + BUTTON_SPACING * 5,
                 GuiButton.FULL_WIDTH, Lang.t("menu.quit"), this::confirmQuit)
                         .setDangerTooltip(Lang.t("menu.tip.quit")));
+
+        loggedInAtBuild = Account.current() != null;
+        skinIndexAtBuild = GlobalSettings.shared().skinIndex();
+        if (!loggedInAtBuild) {
+            buttons.add(new GuiButton(4, 4, GuiButton.HEIGHT, GuiButton.HEIGHT, "",
+                    () -> window.push(new LoginOptionsScreen()))
+                    .setIcon("textures/gui/feedback.png"));
+        } else {
+            buttons.add(new GuiButton(4, 4, GuiButton.HEIGHT, GuiButton.HEIGHT, "",
+                    () -> window.push(new FriendsScreen()))
+                    .setIcon("textures/gui/friends.png"));
+            skinButton = new GuiButton(26, 4, GuiButton.HEIGHT, GuiButton.HEIGHT, "",
+                    this::openSkin)
+                    .setIcon(SKIN_ICONS[GlobalSettings.shared().skinIndex()]);
+            buttons.add(skinButton);
+            buttons.add(new GuiButton(48, 4, GuiButton.HEIGHT, GuiButton.HEIGHT, "",
+                    () -> {
+                        Account.clear();
+                        init();
+                    }).setIcon("textures/gui/import.png"));
+        }
         builtLocale = Lang.locale();
+    }
+
+    private void openSkin() {
+        GlobalSettings settings = GlobalSettings.shared();
+        settings.setSkinIndex((settings.skinIndex() + 1) % SKIN_ICONS.length);
+        if (skinButton != null) {
+            skinButton.setIcon(SKIN_ICONS[settings.skinIndex()]);
+        }
+        window.push(new SkinScreen());
     }
 
     /**
@@ -154,7 +193,9 @@ public final class MainMenuScreen extends Screen {
      */
     @Override
     public void onResume() {
-        if (!Lang.locale().equals(builtLocale) || panoramaSetting != GlobalSettings.shared().panorama()) {
+        if (!Lang.locale().equals(builtLocale) || panoramaSetting != GlobalSettings.shared().panorama()
+                || loggedInAtBuild != (Account.current() != null)
+                || skinIndexAtBuild != GlobalSettings.shared().skinIndex()) {
             init();
         }
     }

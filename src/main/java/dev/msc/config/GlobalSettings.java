@@ -86,6 +86,7 @@ public final class GlobalSettings {
     private boolean debugInfoVisible = true;
     private boolean coordinateAlwaysVisible = true;
     private boolean avatarKeepSynced = true;
+    private int skinIndex;
     private boolean touchscreen;
     private boolean autoJump = true;
     /** 焦点客户端代理实体：给同一服务端的其他客户端看。 */
@@ -171,6 +172,7 @@ public final class GlobalSettings {
                 properties.getProperty("coordinateAlwaysVisible", "true"));
         settings.avatarKeepSynced = Boolean.parseBoolean(
                 properties.getProperty("avatarKeepSynced", "true"));
+        settings.skinIndex = integer(properties.getProperty("skinIndex", "0"), 0, 0, 2);
         settings.touchscreen = Boolean.parseBoolean(properties.getProperty("touchscreen", "false"));
         settings.autoJump = Boolean.parseBoolean(properties.getProperty("autoJump", "true"));
         settings.avatarEnabled = Boolean.parseBoolean(properties.getProperty("avatarEnabled", "false"));
@@ -226,6 +228,7 @@ public final class GlobalSettings {
         properties.setProperty("debugInfoVisible", Boolean.toString(debugInfoVisible));
         properties.setProperty("coordinateAlwaysVisible", Boolean.toString(coordinateAlwaysVisible));
         properties.setProperty("avatarKeepSynced", Boolean.toString(avatarKeepSynced));
+        properties.setProperty("skinIndex", Integer.toString(skinIndex));
         properties.setProperty("touchscreen", Boolean.toString(touchscreen));
         properties.setProperty("autoJump", Boolean.toString(autoJump));
         properties.setProperty("avatarEnabled", Boolean.toString(avatarEnabled));
@@ -511,6 +514,15 @@ public final class GlobalSettings {
 
     public void setAvatarKeepSynced(boolean value) {
         avatarKeepSynced = value;
+        save();
+    }
+
+    public int skinIndex() {
+        return skinIndex;
+    }
+
+    public void setSkinIndex(int value) {
+        skinIndex = Math.max(0, Math.min(2, value));
         save();
     }
 
