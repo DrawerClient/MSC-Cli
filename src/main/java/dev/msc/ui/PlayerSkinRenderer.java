@@ -135,16 +135,17 @@ public final class PlayerSkinRenderer {
             u0 = u1;
             u1 = swap;
         }
-        float v0 = 1f - (v + h) / texH;
-        float v1 = 1f - v / texH;
+        // 皮肤 UV 的起点是左上角；Sprite 上传时第一行就在 v=0，所以这里不再翻 V
+        float vTop = v / texH;
+        float vBottom = (v + h) / texH;
         GL11.glBegin(GL11.GL_QUADS);
-        GL11.glTexCoord2f(u0, v1);
+        GL11.glTexCoord2f(u0, vTop);
         GL11.glVertex3f(x0, y0, z0);
-        GL11.glTexCoord2f(u1, v1);
+        GL11.glTexCoord2f(u1, vTop);
         GL11.glVertex3f(x1, y1, z1);
-        GL11.glTexCoord2f(u1, v0);
+        GL11.glTexCoord2f(u1, vBottom);
         GL11.glVertex3f(x2, y2, z2);
-        GL11.glTexCoord2f(u0, v0);
+        GL11.glTexCoord2f(u0, vBottom);
         GL11.glVertex3f(x3, y3, z3);
         GL11.glEnd();
     }
