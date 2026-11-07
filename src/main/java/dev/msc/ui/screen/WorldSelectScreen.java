@@ -22,7 +22,7 @@ import dev.msc.ui.UiColors;
 
 /** 单人游戏 / 选择世界：显示存档目录，布局按原版收在窗口中间 3/5。 */
 public final class WorldSelectScreen extends Screen {
-    private static final int ROW_HEIGHT = 36;
+    private static final int ROW_HEIGHT = 40;
     private static final int LIST_TOP = 56;
     private static final DateTimeFormatter DATE = DateTimeFormatter
             .ofPattern("yyyy/MM/dd HH:mm").withZone(ZoneId.systemDefault());
@@ -54,19 +54,20 @@ public final class WorldSelectScreen extends Screen {
         search = new GuiTextField(width / 2 - 100, 28, 200, "");
         int panel = worldPanelWidth();
         int left = worldPanelLeft();
-        int half = (panel - 2) / 2;
+        int gap = 2;
+        int buttonWidth = (panel - gap * 3) / 4;
+        int half = buttonWidth * 2 + gap;
         joinButton = new GuiButton(left, height - 52, half, Lang.t("worldselect.join"),
                 this::join);
-        createButton = new GuiButton(left + half + 2, height - 52, half,
+        createButton = new GuiButton(left + half + gap, height - 52, half,
                 Lang.t("worldselect.create"), this::create);
-        int quarter = (half - 2) / 2;
         int row = height - 28;
-        editButton = new GuiButton(left, row, quarter, Lang.t("worldselect.edit"), this::edit);
-        deleteButton = new GuiButton(left + quarter + 2, row, quarter,
+        editButton = new GuiButton(left, row, buttonWidth, Lang.t("worldselect.edit"), this::edit);
+        deleteButton = new GuiButton(left + buttonWidth + gap, row, buttonWidth,
                 Lang.t("worldselect.delete"), this::deleteSave);
-        rebuildButton = new GuiButton(left + half + 2, row, quarter,
+        rebuildButton = new GuiButton(left + half + gap, row, buttonWidth,
                 Lang.t("worldselect.rebuild"), this::rebuild);
-        backButton = new GuiButton(left + half + 2 + quarter + 2, row, quarter,
+        backButton = new GuiButton(left + half + gap + buttonWidth + gap, row, buttonWidth,
                 Lang.t("worldselect.back"), () -> window.pop());
         reload();
     }
@@ -225,16 +226,21 @@ public final class WorldSelectScreen extends Screen {
                 Save save = visible.get(index);
                 boolean chosen = index == selected;
                 if (chosen) {
-                    graphics.fill(left + 2, rowY, panel - 4, ROW_HEIGHT - 2, 0xFF3A3A3A);
-                    graphics.outline(left + 2, rowY, panel - 4, ROW_HEIGHT - 2, 0xFFFFFFFF);
+                    graphics.fill(left + 2, rowY, panel - 4, ROW_HEIGHT, 0xFF3A3A3A);
+                    graphics.outline(left + 2, rowY, panel - 4, ROW_HEIGHT, 0xFFFFFFFF);
                 }
-                graphics.fill(left + 8, rowY + 2, 32, 32, 0xFF6C9A54);
-                graphics.outline(left + 8, rowY + 2, 32, 32, 0xFF202020);
-                graphics.textShadow(save.name(), left + 46, rowY + 2, UiColors.WHITE);
+                var icon = dev.msc.ui.UiTextures.texture("textures/gui/unknown_pack.png");
+                if (icon.isPresent()) {
+                    graphics.sprite(icon.get(), left + 8, rowY + 4, 32, 32);
+                } else {
+                    graphics.fill(left + 8, rowY + 4, 32, 32, 0xFF6C9A54);
+                }
+                graphics.outline(left + 8, rowY + 4, 32, 32, 0xFF202020);
+                graphics.textShadow(save.name(), left + 46, rowY + 4, UiColors.WHITE);
                 graphics.text(Lang.t("worldselect.saveDetail",
                         DATE.format(Instant.ofEpochMilli(save.modified()))), left + 46,
-                        rowY + 14, UiColors.DIM);
-                graphics.text(save.path().getFileName().toString(), left + 46, rowY + 24,
+                        rowY + 16, UiColors.DIM);
+                graphics.text(save.path().getFileName().toString(), left + 46, rowY + 27,
                         UiColors.DIM);
                 rowY += ROW_HEIGHT;
             }

@@ -394,7 +394,7 @@ public final class ResourcePacksScreen extends Screen {
             graphics.sprite(pack.icon, x, y, ICON, ICON);
             return;
         }
-        String fallback = pack.valid ? "textures/gui/pack_default.png"
+        String fallback = pack.valid ? "textures/gui/unknown_pack.png"
                 : "textures/gui/pack_broken.png";
         if (UiTextures.texture(fallback).isPresent()) {
             graphics.sprite(UiTextures.texture(fallback).get(), x, y, ICON, ICON);
