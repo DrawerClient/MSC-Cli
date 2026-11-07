@@ -84,6 +84,7 @@ public final class MainMenuScreen extends Screen {
     private long lastCarouselSwap;
     private Sprite skinTexture;
     private Sprite capeTexture;
+    private boolean slimSkin;
     private volatile dev.msc.auth.SkinFetcher.Assets fetchedSkin;
     private String skinUuid = "";
     private boolean skinRequested;
@@ -209,6 +210,7 @@ public final class MainMenuScreen extends Screen {
         }
         fetchedSkin = null;
         try {
+            slimSkin = assets.slim();
             if (skinTexture == null) {
                 skinTexture = pngSprite(assets.skin());
             }
@@ -442,7 +444,7 @@ public final class MainMenuScreen extends Screen {
         if (skinTexture != null) {
             float headYaw = Math.max(-35f, Math.min(35f, (mouseX - 56) * 0.35f));
             float headPitch = Math.max(-20f, Math.min(20f, (mouseY - 80) * 0.25f));
-            PlayerSkinRenderer.render(8, 36, 96, 170, skinTexture, capeTexture,
+            PlayerSkinRenderer.render(8, 36, 96, 170, skinTexture, capeTexture, slimSkin,
                     skinYaw, headYaw, headPitch, width, height);
         }
         drawTitle(graphics);

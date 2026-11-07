@@ -8,7 +8,7 @@ import org.lwjgl.opengl.GL11;
  */
 public final class PlayerSkinRenderer {
     public static void render(int x, int y, int width, int height, Sprite skin, Sprite cape,
-                              float yaw, float headYaw, float headPitch,
+                              boolean slim, float yaw, float headYaw, float headPitch,
                               int screenWidth, int screenHeight) {
         if (skin == null) {
             return;
@@ -58,10 +58,11 @@ public final class PlayerSkinRenderer {
 
         // body: origin [-4,12,-2], size [8,12,4], uv [16,16]
         box(-4, 12, -2, 4, 24, 2, 16, 16, false, 64, texH);
-        // rightArm uv [40,16]
-        box(-8, 12, -2, -4, 24, 2, 40, 16, false, 64, texH);
+        // rightArm uv [40,16]（slim 手臂宽度 3）
+        float armEdge = slim ? 7 : 8;
+        box(-armEdge, 12, -2, -4, 24, 2, 40, 16, false, 64, texH);
         // leftArm mirror
-        box(4, 12, -2, 8, 24, 2, 40, 16, true, 64, texH);
+        box(4, 12, -2, armEdge, 24, 2, 40, 16, true, 64, texH);
         // rightLeg uv [0,16]
         box(-3.9f, 0, -2, 0.1f, 12, 2, 0, 16, false, 64, texH);
         // leftLeg mirror

@@ -487,24 +487,6 @@ public final class LocalPlayerGateway implements FocusGateway {
         }
     }
 
-    /**
-     * 视线水平方向，照原版 {@code Entity.getLookAngle()}：{@code (-sin(yaw), 0, cos(yaw))}。
-     * 罗盘是 yaw=0 面朝南（+Z）、yaw=90 面朝西（-X），所以 X 增大是东、Z 增大是南。
-     */
-    static double[] forwardOffset(double yawDegrees, double blocks) {
-        double radians = Math.toRadians(yawDegrees);
-        return new double[] {-Math.sin(radians) * blocks, Math.cos(radians) * blocks};
-    }
-
-    /**
-     * 右手方向：yaw 增大本身就是一记向右转，所以它是视线方向再 +90°，等于 {@code (-cos, -sin)}。
-     * 面朝南时右移是往西（-X）—— 这行要是写成 (cos, sin) 就会左右反了，界面上点「右移」人却往左走。
-     */
-    static double[] rightOffset(double yawDegrees, double blocks) {
-        double radians = Math.toRadians(yawDegrees + 90.0);
-        return new double[] {-Math.sin(radians) * blocks, Math.cos(radians) * blocks};
-    }
-
     private void move(PlaySession play, double dx, double dy, double dz) throws IOException {
         if (!play.hasAnchor()) {
             log("[焦点] 走动未发：" + play.positionLine());
@@ -522,15 +504,6 @@ public final class LocalPlayerGateway implements FocusGateway {
         }
         pending.add(new Job(intent, text, amount));
         return what + "已排给焦点玩家：" + text;
-    }
-
-    private static float wrapYaw(float yaw) {
-        float wrapped = yaw % 360.0F;
-        return wrapped > 180.0F ? wrapped - 360.0F : wrapped < -180.0F ? wrapped + 360.0F : wrapped;
-    }
-
-    private static float clampPitch(float pitch) {
-        return Math.max(-90.0F, Math.min(90.0F, pitch));
     }
 
     /**

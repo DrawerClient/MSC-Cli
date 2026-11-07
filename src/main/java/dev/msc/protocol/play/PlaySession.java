@@ -8,7 +8,9 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -81,6 +83,14 @@ public final class PlaySession implements AutoCloseable {
     private int looksSent;
     private long bytesSent;
     private boolean eof;
+    /**
+     * 客户端主动问的延迟：{@code minecraft:ping_request} 的号 → 发出时刻（纳秒）。
+     * 服务端答回来的是 {@code minecraft:pong_response}，两边同号才算一次往返；号对不上的答不计。
+     */
+    private final Map<Integer, Long> latencyProbes = new HashMap<>();
+    private int latencySent;
+    private int latencyResponses;
+    private long latencyMicros;
 
     public PlaySession(PacketChannel channel, PacketTables tables, Consumer<String> log) {
         this.channel = channel;
@@ -203,6 +213,19 @@ public final class PlaySession implements AutoCloseable {
                 disconnectReason = PlayWire.readDisconnectReason(body);
                 eof = true;
                 log.accept("   被踢，理由 = " + disconnectReason + "（剩余字节 " + body.readableBytes() + "）");
+            }
+            case "minecraft:pong_response" -> {
+                // 1.21.11 里客户端主动问的是 minecraft:ping_request，服务端答的是 minecraft:pong_response；
+                // 和上面那枚服务端先发起的 minecraft:ping（客户端回 pong）是两个方向，包号表里也是两行
+                int id = body.readInt();
+                Long sentAt = latencyProbes.remove(id);
+                if (sentAt == null) {
+                    log.accept("   pong_response id=" + id + " 对不上 MSC 问出去的任何一个号，不计入延迟");
+                } else {
+                    latencyMicros = Math.max(0, (System.nanoTime() - sentAt) / 1_000);
+                    latencyResponses++;
+                    log.accept("   往返延迟 = " + latencyMicros + " 微秒（id=" + id + "，从发出到收到）");
+                }
             }
             default -> {
                 // 命令表、计分板这些本轮用不上；第一遍把名字报出来，别把号猜成别的
@@ -364,6 +387,30 @@ public final class PlaySession implements AutoCloseable {
                 + ACTION_START_FALL_FLYING + "(START_FALL_FLYING)");
     }
 
+    /**
+     * 主动量一次往返延迟：发 {@code minecraft:ping_request}（自造一个 int），
+     * 服务端用 {@code minecraft:pong_response} 原号答回来，两个时刻之差就是延迟。
+     *
+     * 这一包只有 MSC 自己按了界面上的按钮才发 —— 远程机器不该被每帧问一次，
+     * 而且「不自行碰陌生主机」这条规矩对所有出站包都成立，不只 status。
+     */
+    public boolean sendLatencyProbe() throws IOException {
+        if (latencyProbes.size() >= 32) {
+            log.accept("   已有 " + latencyProbes.size() + " 个 ping_request 没等到答，清掉这批重问");
+            latencyProbes.clear();
+        }
+        int id = ThreadLocalRandom.current().nextInt();
+        PacketBuffer body = new PacketBuffer(8);
+        body.writeInt(id);
+        latencyProbes.put(id, System.nanoTime());
+        if (!send("ping_request", body, "id=" + id)) {
+            latencyProbes.remove(id);
+            return false;
+        }
+        latencySent++;
+        return true;
+    }
+
     private void claim(double x, double y, double z, float yRot, float xRot) {
         claimedX = x;
         claimedY = y;
@@ -509,6 +556,20 @@ public final class PlaySession implements AutoCloseable {
 
     public int looksSent() {
         return looksSent;
+    }
+
+    /**
+     * 延迟读数只有「按了按钮之后」才存在：没发过就说没测，发过没答就说到答为止，
+     * 绝不拿 status 那一趟的往返时间冒充 play 里的延迟。
+     */
+    public String latencyLine() {
+        if (latencyResponses == 0) {
+            return latencySent == 0
+                    ? "未测量 - 按「延迟探测」才发 ping_request"
+                    : "已发 " + latencySent + " 次探测，未等到 pong_response";
+        }
+        return String.format(Locale.ROOT, "最近一次往返 %d 微秒（%.1f 毫秒）- 探测 见%d/回%d",
+                latencyMicros, latencyMicros / 1000.0, latencySent, latencyResponses);
     }
 
     /** 一行把状态说完，探针和界面的状态行都用它。 */

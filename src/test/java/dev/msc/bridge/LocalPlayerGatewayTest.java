@@ -157,19 +157,29 @@ class LocalPlayerGatewayTest {
     /**
      * 罗盘钉子：yaw=0 面朝南（+Z），yaw=90 面朝西（-X），这是原版 {@code getLookAngle} 的水平分量。
      * 「右移」必须是视线方向再 +90°（yaw 增大就是向右转），符号反了界面上点右人往左走。
+     * 数学在 {@link PlayerMovement} 里，焦点与远程两半共用，所以钉子也只钉这一份。
      */
     @Test
     void movementFollowsTheVanillaCompass() {
-        assertNear(LocalPlayerGateway.forwardOffset(0, 1), 0.0, 1.0);
-        assertNear(LocalPlayerGateway.forwardOffset(90, 1), -1.0, 0.0);
-        assertNear(LocalPlayerGateway.forwardOffset(180, 1), 0.0, -1.0);
-        assertNear(LocalPlayerGateway.forwardOffset(270, 1), 1.0, 0.0);
+        assertNear(PlayerMovement.forwardOffset(0, 1), 0.0, 1.0);
+        assertNear(PlayerMovement.forwardOffset(90, 1), -1.0, 0.0);
+        assertNear(PlayerMovement.forwardOffset(180, 1), 0.0, -1.0);
+        assertNear(PlayerMovement.forwardOffset(270, 1), 1.0, 0.0);
         // 面朝南（yaw 0）时右手边是西 = -X
-        assertNear(LocalPlayerGateway.rightOffset(0, 1), -1.0, 0.0);
+        assertNear(PlayerMovement.rightOffset(0, 1), -1.0, 0.0);
         // 面朝西（yaw 90）时右手边是北 = -Z
-        assertNear(LocalPlayerGateway.rightOffset(90, 1), 0.0, -1.0);
+        assertNear(PlayerMovement.rightOffset(90, 1), 0.0, -1.0);
         // 负数就是反方向
-        assertNear(LocalPlayerGateway.forwardOffset(0, -2.5), 0.0, -2.5);
+        assertNear(PlayerMovement.forwardOffset(0, -2.5), 0.0, -2.5);
+    }
+
+    /** 界面上连点十次「右转」会累到 150° 以上：线上发的是折回 (-180, 180] 的角，俯仰则要夹在 ±90。 */
+    @Test
+    void anglesWrapAndClamp() {
+        assertEquals(-170.0F, PlayerMovement.wrapYaw(190.0F), 1.0E-6);
+        assertEquals(170.0F, PlayerMovement.wrapYaw(-190.0F), 1.0E-6);
+        assertEquals(90.0F, PlayerMovement.clampPitch(400.0F), 1.0E-6);
+        assertEquals(-90.0F, PlayerMovement.clampPitch(-400.0F), 1.0E-6);
     }
 
     private static void assertNear(double[] offset, double x, double z) {

@@ -12,7 +12,7 @@ import java.util.regex.Pattern;
 
 /** 从 Mojang 会话服务读取正版皮肤/披风纹理字节；只读公开档案，不需要 access token。 */
 public final class SkinFetcher {
-    public record Assets(byte[] skin, byte[] cape) {
+    public record Assets(byte[] skin, byte[] cape, boolean slim) {
     }
 
     private static final HttpClient HTTP = HttpClient.newBuilder()
@@ -22,6 +22,7 @@ public final class SkinFetcher {
 
     public static Assets fetch(String uuid) throws Exception {
         String profile = get("https://sessionserver.mojang.com/session/minecraft/profile/" + uuid);
+        boolean slim = Pattern.compile("\"model\"\\s*:\\s*\"slim\"").matcher(profile).find();
         Matcher value = Pattern.compile("\"value\"\\s*:\\s*\"([^\"]+)\"").matcher(profile);
         if (!value.find()) {
             throw new IllegalStateException("档案里没有 textures 属性");
@@ -35,7 +36,7 @@ public final class SkinFetcher {
         } catch (RuntimeException noCape) {
             // 很多账号没有披风，这不是失败
         }
-        return new Assets(skin, cape);
+        return new Assets(skin, cape, slim);
     }
 
     private static String urlFor(String json, String kind) {

@@ -9,6 +9,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import dev.msc.bridge.RemoteSessions;
+import dev.msc.config.GlobalSettings;
 import dev.msc.i18n.Lang;
 import dev.msc.protocol.MinecraftVersions;
 import dev.msc.protocol.ProtocolVersion;
@@ -156,7 +158,7 @@ public final class RemoteServerListScreen extends Screen {
 
     private void syncButtons() {
         boolean chosen = selected >= 0 && selected < entries.size();
-        joinButton.setEnabled(false);
+        joinButton.setEnabled(chosen);
         editButton.setEnabled(chosen);
         deleteButton.setEnabled(chosen);
         // 一拨查询没回来之前不让按第二下：叠两拨只会让同一台机器被问两次，读数还互相盖
@@ -244,8 +246,11 @@ public final class RemoteServerListScreen extends Screen {
     }
 
     private void join() {
-        // 连进去是 M1 的后半片（RemoteConnection + 遥测面）；现在这枚只把还差什么说清，不假装连上
-        noticeWarn(Lang.t("notice.remotelist.join"));
+        if (selected < 0 || selected >= entries.size()) {
+            noticeWarn(Lang.t("notice.remotelist.selectfirst"));
+            return;
+        }
+        joinEntry(entries.get(selected));
     }
 
     private void directConnect() {
@@ -257,9 +262,20 @@ public final class RemoteServerListScreen extends Screen {
         }));
     }
 
+    /**
+     * 「加入服务器」与「直连」共用的一条缝：先把画面切到遥测面，再把连接排给后台线程。
+     * 顺序是有讲究的 —— 问 status、握手、走到 play 要几秒，界面线程等它就成了冻住的画面；
+     * 遥测面读的是同一个 {@link RemoteSessions}，连到哪儿、卡在哪一步，它自己会一步步说。
+     */
     private void joinEntry(RemoteServerEntry entry) {
-        // 远程连接层还没接：先把「哪一条、什么地址」说清楚，不假装已经连上
-        noticeWarn("远程世界连接层尚未接入：" + entry.address());
+        RemoteSessions sessions = RemoteSessions.shared();
+        window.push(new RemoteTelemetryScreen(sessions));
+        if (sessions.connection().connected() || sessions.busy()) {
+            // 同一时刻只留一根连接：换目标要先在遥测面断开，这里不抢第二条
+            notice(Lang.t("notice.remotelist.reuse"));
+            return;
+        }
+        notice(sessions.connect(entry, readings.get(entry.id()), GlobalSettings.shared().offlineName()));
     }
 
     private void editSelected() {
@@ -679,7 +695,8 @@ public final class RemoteServerListScreen extends Screen {
     /** 灰着的按钮点了也要有话说：说清是「没选条目」还是「上一拨还没查完」。 */
     private boolean respondToDisabled(int mouseX, int mouseY, WidgetTip underCursor) {
         if ((editButton.contains(mouseX, mouseY) && !editButton.enabled())
-                || (deleteButton.contains(mouseX, mouseY) && !deleteButton.enabled())) {
+                || (deleteButton.contains(mouseX, mouseY) && !deleteButton.enabled())
+                || (joinButton.contains(mouseX, mouseY) && !joinButton.enabled())) {
             noticeWarn(Lang.t("notice.remotelist.selectfirst"));
             pokeTooltips(underCursor);
             return true;

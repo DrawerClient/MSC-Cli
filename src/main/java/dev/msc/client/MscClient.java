@@ -1,6 +1,7 @@
 package dev.msc.client;
 
 import dev.msc.bridge.LocalPlayerGateway;
+import dev.msc.bridge.RemoteSessions;
 import dev.msc.i18n.Lang;
 import dev.msc.protocol.MinecraftVersions;
 import dev.msc.protocol.ProtocolVersion;
@@ -33,6 +34,7 @@ import dev.msc.ui.screen.PlayScreen;
 import dev.msc.ui.screen.PluginScreen;
 import dev.msc.ui.screen.RemoteServerEditScreen;
 import dev.msc.ui.screen.RemoteServerListScreen;
+import dev.msc.ui.screen.RemoteTelemetryScreen;
 import dev.msc.ui.screen.ResourcePacksScreen;
 import dev.msc.ui.screen.SecuritySettingsScreen;
 import dev.msc.ui.screen.ServerEditScreen;
@@ -86,6 +88,8 @@ public final class MscClient {
             if (!Lang.misses().isEmpty()) {
                 System.out.println("[MSC] 缺词条 " + Lang.misses().size() + " 条: " + Lang.misses());
             }
+            // 远程连接是守护线程，但退出前关一次才说得上「MSC 走的时候把会话还给了服务端」
+            RemoteSessions.shared().disconnect();
             leaveServerQuietly(server);
         }
     }
@@ -109,7 +113,8 @@ public final class MscClient {
 
     /**
      * `-Dmsc.ui.screen=servers|edit|run|plugins|settings|language|video|access|keys|security|sound|client|music|skin|chat|paper|confirm`
-     * 直接进到指定界面；远程列表那两页是 `remote`（列表）与 `remoteedit`（加一条）。
+     * 直接进到指定界面；远程列表那几页是 `remote`（列表）、`remoteedit`（改一条）、`remoteadd`（加一条）
+     * 与 `telemetry`（远程遥测面，读的是同一条连接，没连过时满页都是「未连接」）。
      * 出图核对版面时不需要人手点进去，版面问题自己就能被复现和比对。
      */
     private static void openRequested(Window window, ServerInstance server) {
@@ -145,6 +150,7 @@ public final class MscClient {
             }
             case "remoteadd" -> window.push(new RemoteServerEditScreen(
                     dev.msc.remote.RemoteServerEntry.Store.open(), null));
+            case "telemetry" -> window.push(new RemoteTelemetryScreen(RemoteSessions.shared()));
             case "play" -> window.push(new PlayScreen(server));
             case "plugins" -> window.push(new PluginScreen(server));
             case "settings" -> window.push(new SettingsScreen());

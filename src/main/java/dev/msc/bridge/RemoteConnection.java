@@ -1,0 +1,482 @@
+package dev.msc.bridge;
+
+import dev.msc.protocol.MinecraftVersions;
+import dev.msc.protocol.PacketTableStore;
+import dev.msc.protocol.PacketTables;
+import dev.msc.protocol.ProtocolClient;
+import dev.msc.protocol.ProtocolVersion;
+import dev.msc.protocol.play.PlaySession;
+import dev.msc.remote.RemotePing;
+import dev.msc.remote.RemoteServerEntry;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.Consumer;
+
+/**
+ * 万用客户端的一根远程连接：把列表里的一条条目变成**别人开的**那台服务端里的一个真玩家。
+ *
+ * 和 {@link LocalPlayerGateway} 的分工要说清（两半分开是用户定的规矩，不是重复建设）：
+ * <ul>
+ *   <li>共用的是协议栈 —— {@link ProtocolClient} 走 handshake→login→configuration，
+ *       {@link PlaySession} 管心跳、认传送、收发聊天与移动包，包号一律查表；</li>
+ *   <li>本类**不碰 NMS**：远程机器上没有进程内的服务端对象，所以没有临时提权、没有接管改名、
+ *       没有 {@code ops.json} 那一套，也读不到服务端对象上的位置；</li>
+ *   <li>焦点条目带着提权语义，远程条目只是地址与端口（{@link RemoteServerEntry}），
+ *       两者的数据结构与权限逻辑都不共用。</li>
+ * </ul>
+ *
+ * 版本与包号的来源（这一条决定连得上的还是连不上，也是界面能说清的部分）：
+ * <ol>
+ *   <li>协议号问 {@code status}：列表页已经查过就用现成的读数，没查过就先问一次 status
+ *       —— 那只握手不登录，代价与「刷新」按钮一样；</li>
+ *   <li>协议号必须是 MSC 登记过的版本，没登记就拒（{@code handshake} 不猜号）；</li>
+ *   <li>包号表读盘上缓存 {@code <msc.home>/protocol/tables-<协议号>.tsv}：远程机器给不了
+ *       实时注册表，缓存没这张表就拒，并指出该在哪一页导。</li>
+ * </ol>
+ *
+ * 线程模型照焦点客户端那一套：{@link #join} 由调用方给的后台线程跑到「进 play」为止，
+ * 之后 {@code msc-remote-player} 线程独自泵包并**独自往 socket 写字节**；界面只往队列里放活儿。
+ * 走动与转视角的坐标基准是服务端 {@code player_position} 钉下来的那一份，数学与焦点客户端
+ * 共用 {@link PlayerMovement}，两边罗盘口径不会各走各的。
+ *
+ * 做不到就照实说：在线模式要求加密握手（MSC 还没有会话，见 M2）、协议号没登记、盘上没包号表、
+ * 服务端中途踢人 —— 这些原话都留在 {@link #describe()} 与日志环里，不假装玩家已经在里面了。
+ */
+public final class RemoteConnection {
+    /** 日志环容量：遥测页只显示最后这么多行，全量在 stdout。 */
+    private static final int RECENT_LINES = 240;
+    /** 泵线程一次等多久：心跳按秒来，200ms 跟得上，又留得出取队列的缝隙。 */
+    private static final int PUMP_WAIT_MS = 200;
+    /** 一次 status 查询的等待上限：远程机器不该让人白等。 */
+    private static final int STATUS_TIMEOUT_MS = 4_000;
+    /** 进 play 后等第一枚 {@code login} 包的时间上限：等不到状态行就只能说「未读到」。 */
+    private static final int LOGIN_WAIT_MS = 2_000;
+    /** 1.20.2 才引入 configuration 阶段；更早的版本连服状态机是另一条路，MSC 没覆盖。 */
+    static final int FIRST_CONFIGURATION_PROTOCOL = 764;
+    /** 报给服务端的品牌，和焦点客户端同一个词：远程机器上的日志才认得出是 MSC。 */
+    private static final String BRAND = "MSC";
+
+    /** 一件要在泵线程上做的事；走动类只带增量，坐标由泵线程按当前值算。 */
+    private enum Intent {
+        CHAT, COMMAND, FORWARD, STRAFE, RISE, YAW, PITCH, FLY, LATENCY
+    }
+
+    private record Job(Intent intent, String text, double amount) {
+    }
+
+    private final Consumer<String> out;
+    private final List<String> recent = new ArrayList<>();
+    private final Queue<Job> pending = new ConcurrentLinkedQueue<>();
+
+    private volatile ProtocolClient client;
+    private volatile PlaySession session;
+    private volatile Thread worker;
+    private volatile boolean running;
+    private volatile String state = "未连接";
+    /** 地址与协议那一行在 join 一开始就写下，失败的时候界面才知道刚才问的是哪台机器。 */
+    private volatile String targetLine = "未指定条目";
+    /** 会话结束时那一份计数；界面线程可能在泵线程收尾之前就来问，所以只让它补这一句。 */
+    private volatile String lastSummary = "";
+
+    public RemoteConnection(Consumer<String> out) {
+        this.out = out == null ? line -> {
+        } : out;
+    }
+
+    /**
+     * 连一台远程机器，同步跑到「进 play」为止；返回值是真话，不是「已排入」。
+     * 界面要把它放在后台线程上调（{@code RemoteSessions} 就是这么做的），socket 不该让画面等。
+     *
+     * @param reading    列表页已经查到的 status 读数；null 或没有协议号时本方法自己问一次
+     * @param playerName 进服昵称，由界面递进来（模型不认得设置类，方便单测喂字符串）
+     */
+    public String join(RemoteServerEntry entry, RemotePing reading, String playerName) {
+        if (entry == null || entry.host().isBlank()) {
+            state = "未连接";
+            return "远程客户端未连接：条目未填写地址，无可连接目标";
+        }
+        if (running) {
+            return "远程客户端已在运行（" + state + "），不重复连接；换目标请先断开";
+        }
+        String name = playerName == null || playerName.isBlank() ? "MSC" : playerName.trim();
+        targetLine = entry.displayName() + " - " + entry.address() + " - 昵称 " + name;
+        long startedAt = System.currentTimeMillis();
+        log("[远程] 目标 " + targetLine);
+        // 就算本机已经登了微软账号，M1 这一趟走的还是离线 UUID：正版会话在 M2 才接，
+        // 服务端一旦开着在线模式就会在这里停下（见 ProtocolClient 那句「要求加密」）
+        log("[远程] 会话 = 离线（不签名，M2 才接正版会话）");
+
+        RemotePing status = reading != null && reading.ok() && reading.protocol() != null
+                ? reading
+                : askStatus(entry);
+        if (status == null || !status.ok()) {
+            state = "未连接";
+            String reason = status == null ? "status 查询没有返回" : status.error();
+            targetLine = entry.displayName() + " - " + entry.address() + " - 协议号未取到";
+            return "远程客户端未连接：" + reason + "（连不进去时先用「刷新」看清这台机器的回话）";
+        }
+        Integer protocol = status.protocol();
+        ProtocolVersion version = registered(protocol);
+        if (version == null) {
+            state = "未连接";
+            targetLine = entry.displayName() + " - " + entry.address() + " - 协议 " + protocol
+                    + "（" + status.versionName() + "）未登记";
+            return "远程客户端未连接：服务端公布协议 " + protocol + "（版本 " + status.versionName()
+                    + " 自报），该版本的协议号 MSC 未登记，握手不猜号。已登记："
+                    + MinecraftVersions.ALL.stream().map(item -> item.id() + "=" + item.protocol()).toList();
+        }
+        if (protocol < FIRST_CONFIGURATION_PROTOCOL) {
+            state = "未连接";
+            targetLine = entry.displayName() + " - " + entry.address() + " - " + version.id() + "（协议 "
+                    + protocol + "）";
+            return "远程客户端未连接：服务端 " + version.id() + "（协议 " + protocol
+                    + "）没有 configuration 阶段，MSC 的 login→configuration→play 状态机未覆盖该版本";
+        }
+        targetLine = entry.displayName() + " - " + entry.address() + " - " + version.id() + "（协议 " + protocol
+                + "）- 服务端牌子上报 " + (status.software() == null ? "未公布" : status.software());
+        if (!MinecraftVersions.playLayoutVerified(version.id())) {
+            log("[远程] 警告：服务端 " + version.id() + "（协议 " + protocol
+                    + "）的 play 布局 MSC 尚未逐包核对（已核对: 1.21.11）；"
+                    + "按已登记的字段尽力解，解不出的字节会照实打日志");
+        }
+
+        PacketTables tables;
+        String tableSource;
+        try {
+            // 远程机器给不了实时注册表，这里只能读盘上那份缓存；loader 一律传 null
+            PacketTableStore.Outcome read = PacketTableStore.tablesFor(protocol, version.id(), null,
+                    line -> log("[远程-包号] " + line));
+            tables = read.tables();
+            tableSource = read.source();
+        } catch (Throwable unreadable) {
+            state = "未连接";
+            return "远程客户端未连接：读取包号表失败 " + unreadable.getClass().getSimpleName() + ": "
+                    + unreadable.getMessage();
+        }
+        if (tables.total() == 0) {
+            state = "未连接";
+            return "远程客户端未连接：协议 " + protocol + "（" + version.id()
+                    + "）在 " + PacketTableStore.dir() + " 下没有包号表 —— 包号一律查表，不猜。"
+                    + "先在「焦点服务端」列表页按「导出包号表（需起一次服务端）」导一份该版本的表";
+        }
+        log("[远程] 包号表来源 = " + tableSource);
+
+        ProtocolClient connected;
+        state = "连接中 " + entry.address();
+        try {
+            connected = ProtocolClient.connect(entry.host(), entry.port(), protocol, name, BRAND, tables,
+                    line -> log("[远程-连服] " + line));
+        } catch (IOException refused) {
+            state = "未连上";
+            return "远程客户端未连上 " + entry.address() + " —— " + refused.getClass().getSimpleName() + ": "
+                    + refused.getMessage();
+        }
+        if (!connected.inPlay()) {
+            String reason = connected.stopReason();
+            connected.close();
+            state = "未进入 play";
+            return "远程客户端未进入 play：" + reason;
+        }
+
+        PlaySession play = connected.toPlay(line -> log("[远程-play] " + line));
+        client = connected;
+        session = play;
+        running = true;
+        pending.clear();
+        Thread thread = new Thread(() -> pump(play), "msc-remote-player");
+        thread.setDaemon(true);
+        worker = thread;
+        thread.start();
+
+        long waitUntil = System.currentTimeMillis() + LOGIN_WAIT_MS;
+        while (play.login() == null && running && System.currentTimeMillis() < waitUntil) {
+            sleep(20);
+        }
+        state = "在 play - " + name + (play.login() == null
+                ? "（未读到 login 包）" : " entityId=" + play.login().playerId()
+                + " 本端端口=" + play.localPort() + " 维度=" + play.login().dimension());
+        return state + "，心跳由 msc-remote-player 线程回（进 play 耗时 "
+                + (System.currentTimeMillis() - startedAt) + "ms）";
+    }
+
+    /**
+     * 列表页没有现成读数时自己问一次 status：这一步只是握手读回原文，不发送登录、不占玩家位。
+     * 返回值可能为 null（异常都转成日志里的原话），调用方按「没读到」处理。
+     */
+    private RemotePing askStatus(RemoteServerEntry entry) {
+        log("[远程] 列表页没有这台的 status 读数，先问一次 status 取协议号 - 只握手，不登录");
+        RemotePing fetched = RemotePing.fetch(entry, MinecraftVersions.DEFAULT.protocol(), STATUS_TIMEOUT_MS);
+        if (!fetched.ok()) {
+            log("[远程] status 未取到协议号：" + fetched.error());
+            return fetched;
+        }
+        log("[远程] status 回：版本 " + fetched.versionName() + " 协议 " + fetched.protocol()
+                + " 牌子 " + (fetched.software() == null ? "未公布" : fetched.software()));
+        return fetched;
+    }
+
+    /** 断开：先让泵线程退出，再关连接。没连上过也要能安全返回。 */
+    public String disconnect() {
+        if (!running && client == null) {
+            return "远程客户端未连接";
+        }
+        String last = state;
+        running = false;
+        Thread thread = worker;
+        if (thread != null) {
+            try {
+                thread.join(3_000);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            if (thread.isAlive()) {
+                log("[远程] 泵线程 3 秒内未退出（它是守护线程，进程退出不会被它拖住）");
+            }
+        }
+        ProtocolClient current = client;
+        if (current != null) {
+            current.close();
+        }
+        client = null;
+        session = null;
+        worker = null;
+        state = "已断开";
+        return "远程客户端已断开（断开前：" + last + "）";
+    }
+
+    public boolean connected() {
+        return running;
+    }
+
+    /** 一行状态；会话结束后把计数补在后面，界面顶部那句读的就是它。 */
+    public String describe() {
+        String summary = lastSummary;
+        return summary.isBlank() ? state : state + " - " + summary;
+    }
+
+    /** 连的是哪台、协议号与牌子从哪来的那一行。 */
+    public String targetLine() {
+        return targetLine;
+    }
+
+    /** 最近若干行原始日志的副本 —— 泵线程一直在写，所以这里必须拷。 */
+    public List<String> recentLog() {
+        synchronized (recent) {
+            return List.copyOf(recent);
+        }
+    }
+
+    // ------------------------------------------------------------------ 读数
+
+    /** 服务端钉的锚点与客户端报到的位置；没连上就说没连上，不摆 0,0,0。 */
+    public String positionLine() {
+        PlaySession play = session;
+        if (!running || play == null) {
+            return "未连接，无坐标读数";
+        }
+        return play.positionLine();
+    }
+
+    /** 上一次客户端主动问的往返延迟；没测过就说「未测量」，测量本身是界面上那枚按钮按下去才发生的。 */
+    public String latencyLine() {
+        PlaySession play = session;
+        if (!running || play == null) {
+            return "未连接，无延迟读数";
+        }
+        return play.latencyLine();
+    }
+
+    /** 会话账一行：包数、心跳、传送、收发。 */
+    public String sessionLine() {
+        PlaySession play = session;
+        if (play == null) {
+            return "未连接，无会话账";
+        }
+        return running ? play.describeState() : lastSummary.isBlank() ? "无" : lastSummary;
+    }
+
+    /**
+     * 收到的包按名字计数，从多到少取前 {@code limit} 行。
+     * 计数相同就按名字排 —— 不然每刷新一次顺序都在跳，界面读不出名堂。
+     */
+    public List<String> packetCountLines(int limit) {
+        PlaySession play = session;
+        if (play == null) {
+            return List.of("未连接，无包计数");
+        }
+        return play.seenByName().entrySet().stream()
+                .sorted(Comparator.<Map.Entry<String, Integer>>comparingInt(Map.Entry::getValue).reversed()
+                        .thenComparing(Map.Entry::getKey))
+                .limit(limit)
+                .map(entry -> entry.getKey() + " " + entry.getValue())
+                .toList();
+    }
+
+    /**
+     * 实体只有计数，没有位置：{@code add_entity} 那一包 MSC 还没解（远程世界渲染属 M4，明确没排期）。
+     * 界面上这一行就是这句实话，不拿计数编出「附近有几个人」。
+     */
+    public String entityLine() {
+        PlaySession play = session;
+        if (!running || play == null) {
+            return "未连接，无实体计数";
+        }
+        Map<String, Integer> counts = play.seenByName();
+        return "服务端发来的实体包计数：出现 " + counts.getOrDefault("minecraft:add_entity", 0)
+                + " - 移除 " + counts.getOrDefault("minecraft:remove_entities", 0)
+                + " - 移动 " + (counts.getOrDefault("minecraft:move_entity_pos", 0)
+                + counts.getOrDefault("minecraft:move_entity_pos_rot", 0))
+                + "；实体类型与坐标未解析（远程世界渲染属 M4，未排期）";
+    }
+
+    // ------------------------------------------------------------------ 动作
+
+    /** 以这个玩家的身份发一条命令（不带前导斜杠）。返回的是「排没排上」，不是「服务端认不认」。 */
+    public String sendCommand(String command) {
+        return queue("命令", Intent.COMMAND, command, 0);
+    }
+
+    /** 以这个玩家的身份发一条聊天（无签名；服务端开着强制签名就会被拒，那原话由它给）。 */
+    public String sendChat(String message) {
+        return queue("聊天", Intent.CHAT, message, 0);
+    }
+
+    /** 向前走这么多格（负数后退）：沿当前视角的水平方向，坐标由泵线程按服务端认的那份算。 */
+    public String moveForward(double blocks) {
+        return queue("走动", Intent.FORWARD, String.format("%.3f 格", blocks), blocks);
+    }
+
+    /** 横向平移这么多格（正数向右）。 */
+    public String strafe(double blocks) {
+        return queue("侧移", Intent.STRAFE, String.format("%.3f 格", blocks), blocks);
+    }
+
+    /** 竖直移动这么多格（正数上升）：服务端会按它自己的物理纠正落点，读数里能看到。 */
+    public String rise(double blocks) {
+        return queue("升降", Intent.RISE, String.format("%.3f 格", blocks), blocks);
+    }
+
+    /** 转视角：第一个数是水平角（yaw），第二个是俯仰角（pitch），都是增量。 */
+    public String turn(double yawDegrees, double pitchDegrees) {
+        String yaw = queue("转向", Intent.YAW, String.format("%+.1f°", yawDegrees), yawDegrees);
+        String pitch = queue("转俯仰", Intent.PITCH, String.format("%+.1f°", pitchDegrees), pitchDegrees);
+        return yaw + "；" + pitch;
+    }
+
+    /** 请求起飞（{@code player_command} 的 START_FALL_FLYING）：远程服务端不给飞行权限时就是一句实话。 */
+    public String startFlying() {
+        return queue("起飞", Intent.FLY, "", 0);
+    }
+
+    /** 主动量一次往返延迟：发 ping_request，等服务端回 pong_response。 */
+    public String pingLatency() {
+        return queue("延迟探测", Intent.LATENCY, "", 0);
+    }
+
+    private String queue(String what, Intent intent, String text, double amount) {
+        if (!running || session == null) {
+            return "远程客户端未连接，" + what + "无法发送：" + state;
+        }
+        if ((intent == Intent.CHAT || intent == Intent.COMMAND) && (text == null || text.isBlank())) {
+            return what + "为空，未排队";
+        }
+        pending.add(new Job(intent, text, amount));
+        return what + "已排给远程客户端：" + text;
+    }
+
+    /** 只有这条线程往 socket 写字节；界面那边只往 {@link #pending} 里放活儿。 */
+    private void pump(PlaySession play) {
+        try {
+            play.sendClientInformation("zh-cn");
+            while (running && play.isConnected()) {
+                Job job = pending.poll();
+                if (job != null) {
+                    try {
+                        apply(play, job);
+                    } catch (Throwable failure) {
+                        log("[远程] 发出错：" + failure.getClass().getSimpleName() + ": " + failure.getMessage());
+                    }
+                }
+                play.pumpOne(PUMP_WAIT_MS);
+            }
+            if (!play.isConnected() && play.disconnectReason() != null) {
+                log("[远程] 连接断了：" + play.disconnectReason());
+            }
+        } catch (Throwable failure) {
+            log("[远程] 泵线程出事：" + failure.getClass().getSimpleName() + ": " + failure.getMessage());
+            state = "泵线程中断（" + failure.getClass().getSimpleName() + "）";
+        } finally {
+            lastSummary = play.describeState();
+            log("[远程] 会话结束 = " + lastSummary);
+            // 循环自己退出的（被踢、断线、服务端关了）不是 disconnect 叫的，那一趟没人改 state，
+            // 于是 describe() 会一直停在「在 play」——那是句假话。状态跟着连接一起改口。
+            if (running) {
+                String reason = play.disconnectReason();
+                state = "已断开（" + (reason == null || reason.isBlank() ? "连接断了" : reason) + "）";
+                running = false;
+            }
+        }
+    }
+
+    private void apply(PlaySession play, Job job) throws IOException {
+        switch (job.intent()) {
+            case CHAT -> play.sendChat(job.text());
+            case COMMAND -> play.sendCommand(job.text());
+            case FORWARD -> {
+                double[] offset = PlayerMovement.forwardOffset(play.claimedYRot(), job.amount());
+                move(play, offset[0], 0, offset[1]);
+            }
+            case STRAFE -> {
+                double[] offset = PlayerMovement.rightOffset(play.claimedYRot(), job.amount());
+                move(play, offset[0], 0, offset[1]);
+            }
+            case RISE -> move(play, 0, job.amount(), 0);
+            case YAW -> play.look(PlayerMovement.wrapYaw(play.claimedYRot() + (float) job.amount()),
+                    play.claimedXRot());
+            case PITCH -> play.look(play.claimedYRot(),
+                    PlayerMovement.clampPitch(play.claimedXRot() + (float) job.amount()));
+            case FLY -> play.startFlying();
+            case LATENCY -> play.sendLatencyProbe();
+        }
+    }
+
+    private void move(PlaySession play, double dx, double dy, double dz) throws IOException {
+        if (!play.hasAnchor()) {
+            log("[远程] 走动未发：" + play.positionLine());
+            return;
+        }
+        play.moveTo(play.claimedX() + dx, play.claimedY() + dy, play.claimedZ() + dz);
+    }
+
+    /** 协议号 → 登记过的版本；对不上返回 null，让 {@link #join} 把「未登记」这句说全。 */
+    private static ProtocolVersion registered(int protocol) {
+        return MinecraftVersions.ALL.stream()
+                .filter(version -> version.protocol() == protocol)
+                .findFirst()
+                .orElse(null);
+    }
+
+    private void log(String line) {
+        synchronized (recent) {
+            recent.add(line);
+            if (recent.size() > RECENT_LINES) {
+                recent.subList(0, recent.size() - RECENT_LINES).clear();
+            }
+        }
+        out.accept(line);
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}
