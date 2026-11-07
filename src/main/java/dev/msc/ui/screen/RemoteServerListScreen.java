@@ -104,8 +104,8 @@ public final class RemoteServerListScreen extends Screen {
         addButton = rowButton(left + (column + BUTTON_GAP) * 2, top, column, "remotelist.add",
                 () -> window.push(new RemoteServerEditScreen(store, null)), "remotelist.tip.add");
         channelButton = rowButton(left + (column + BUTTON_GAP) * 3, top, column, "remotelist.channel",
-                () -> window.push(new NotWiredScreen("channel.title", "channel.note",
-                        "notice.notwired.channel")), "remotelist.tip.channel");
+                null, "remotelist.tip.channel");
+        channelButton.setEnabled(false);
         int second = top + 22;
         editButton = rowButton(left, second, column, "remotelist.edit", this::editSelected,
                 "remotelist.tip.edit");
@@ -156,7 +156,7 @@ public final class RemoteServerListScreen extends Screen {
 
     private void syncButtons() {
         boolean chosen = selected >= 0 && selected < entries.size();
-        joinButton.setEnabled(chosen);
+        joinButton.setEnabled(false);
         editButton.setEnabled(chosen);
         deleteButton.setEnabled(chosen);
         // 一拨查询没回来之前不让按第二下：叠两拨只会让同一台机器被问两次，读数还互相盖
@@ -677,8 +677,7 @@ public final class RemoteServerListScreen extends Screen {
 
     /** 灰着的按钮点了也要有话说：说清是「没选条目」还是「上一拨还没查完」。 */
     private boolean respondToDisabled(int mouseX, int mouseY, WidgetTip underCursor) {
-        if ((joinButton.contains(mouseX, mouseY) && !joinButton.enabled())
-                || (editButton.contains(mouseX, mouseY) && !editButton.enabled())
+        if ((editButton.contains(mouseX, mouseY) && !editButton.enabled())
                 || (deleteButton.contains(mouseX, mouseY) && !deleteButton.enabled())) {
             noticeWarn(Lang.t("notice.remotelist.selectfirst"));
             pokeTooltips(underCursor);

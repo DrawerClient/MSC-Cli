@@ -130,8 +130,6 @@ public final class PauseScreen extends Screen {
                     && mouseY >= candidate.y() && mouseY < candidate.y() + BUTTON_HEIGHT) {
                 if (candidate.enabled()) {
                     candidate.action().run();
-                } else {
-                    notice(Lang.t("pause.notWired"));
                 }
                 return true;
             }

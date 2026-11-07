@@ -19,9 +19,9 @@ public final class SettingsScreen extends SettingsPageScreen {
                         .setTooltip(Lang.t("settings.tip.resourcePacks")),
                 option(Lang.t("settings.storage"), () -> window.push(new StorageScreen()))
                         .setTooltip(Lang.t("settings.tip.storage")));
-        addPair(option(Lang.t("settings.skin"),
-                        () -> window.push(new NotWiredScreen("skin.title", "skin.note", "notice.notwired.skin")))
-                        .setTooltip(Lang.t("skin.note")),
+        var skin = option(Lang.t("settings.skin"), null);
+        skin.setEnabled(false);
+        addPair(skin,
                 option(Lang.t("settings.sound"), () -> window.push(new MenuMusicSettingsScreen()))
                         .setTooltip(Lang.t("settings.tip.sound")));
         addPair(option(Lang.t("settings.video"), () -> window.push(new VideoSettingsScreen()))
@@ -29,12 +29,12 @@ public final class SettingsScreen extends SettingsPageScreen {
                 option(Lang.t("settings.controls"), () -> window.push(new ControlsScreen()))
                         .setTooltip(Lang.t("settings.tip.controls")));
         // 语言按钮上的字看不出当前是哪一种，所以把读数挂在它的 tips 上：这一页唯一看不出状态的项就是它
+        var chat = option(Lang.t("settings.chat"), null);
+        chat.setEnabled(false);
         addPair(option(Lang.t("settings.language"), () -> window.push(new LanguageScreen()))
                         .setTooltip(Lang.t("settings.language.now",
                                 Lang.displayName(GlobalSettings.shared().language()))),
-                option(Lang.t("settings.chat"),
-                        () -> window.push(new NotWiredScreen("chat.title", "chat.note", "notice.notwired.chat")))
-                        .setTooltip(Lang.t("chat.note")));
+                chat);
         addPair(option(Lang.t("settings.client"), () -> window.push(new ClientSettingsScreen()))
                         .setTooltip(Lang.t("settings.tip.client")),
                 option(Lang.t("settings.security"), () -> window.push(new SecuritySettingsScreen()))

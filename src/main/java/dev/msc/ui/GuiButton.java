@@ -82,7 +82,7 @@ public class GuiButton implements RowWidget {
 
     @Override
     public WidgetTip tipAt(int mouseX, int mouseY) {
-        return tooltip == null || tooltip.isEmpty() || !contains(mouseX, mouseY)
+        return !enabled || tooltip == null || tooltip.isEmpty() || !contains(mouseX, mouseY)
                 ? null
                 : new WidgetTip(this, tooltip, mouseX, mouseY, tooltipDanger);
     }

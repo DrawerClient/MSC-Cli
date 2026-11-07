@@ -138,8 +138,10 @@ public final class EditWorldScreen extends Screen {
         int y = 96;
         for (String key : new String[]{"resetIcon", "openFolder", "backup", "openBackup",
                 "optimize"}) {
-            GuiButton button = new GuiButton(fieldLeft, y, 300, Lang.t("editworld." + key), () -> {
-            });
+            boolean wired = key.equals("openFolder") || key.equals("backup")
+                    || key.equals("openBackup");
+            GuiButton button = new GuiButton(fieldLeft, y, 300, Lang.t("editworld." + key), null);
+            button.setEnabled(wired);
             button.render(graphics, mouseX, mouseY);
             y += 32;
         }
@@ -159,11 +161,11 @@ public final class EditWorldScreen extends Screen {
             if (mouseX >= fieldLeft && mouseX < fieldLeft + 300 && mouseY >= y
                     && mouseY < y + 20) {
                 switch (index) {
-                    case 0 -> noticeWarn(Lang.t("editworld.notWired"));
                     case 1 -> openWorldFolder();
                     case 2 -> backup();
                     case 3 -> openBackupFolder();
-                    default -> noticeWarn(Lang.t("editworld.notWired"));
+                    default -> {
+                    }
                 }
                 return true;
             }

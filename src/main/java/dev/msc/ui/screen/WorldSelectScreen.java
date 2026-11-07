@@ -69,6 +69,8 @@ public final class WorldSelectScreen extends Screen {
                 Lang.t("worldselect.rebuild"), this::rebuild);
         backButton = new GuiButton(left + half + gap + buttonWidth + gap, row, buttonWidth,
                 Lang.t("worldselect.back"), () -> window.pop());
+        deleteButton.setEnabled(false);
+        rebuildButton.setEnabled(false);
         reload();
     }
 
@@ -131,8 +133,6 @@ public final class WorldSelectScreen extends Screen {
         boolean chosen = selected >= 0 && selected < visible.size();
         joinButton.setEnabled(chosen);
         editButton.setEnabled(chosen);
-        deleteButton.setEnabled(chosen);
-        rebuildButton.setEnabled(chosen);
     }
 
     private ServerProfile profileFor(Save save) {

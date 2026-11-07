@@ -112,10 +112,10 @@ public final class MainMenuScreen extends Screen {
         buttons.add(new GuiButton(left, startY + BUTTON_SPACING * 3,
                 GuiButton.HALF_WIDTH, Lang.t("brand.plugin"), () -> window.push(new PluginScreen(server)))
                         .setTooltip(Lang.t("menu.tip.plugin")));
-        buttons.add(new GuiButton(centerX + 2, startY + BUTTON_SPACING * 3,
-                GuiButton.HALF_WIDTH, Lang.t("brand.realms"),
-                () -> open(Lang.t("brand.realms"), Lang.t("menu.realms.note")))
-                        .setTooltip(Lang.t("menu.realms.note")));
+        GuiButton realms = new GuiButton(centerX + 2, startY + BUTTON_SPACING * 3,
+                GuiButton.HALF_WIDTH, Lang.t("brand.realms"), null);
+        realms.setEnabled(false);
+        buttons.add(realms);
         // 原版这一行是「语言小方块 + 选项...」：方块 20x20，剩下的宽度都给选项，整行仍然对齐上面那几行的 200
         buttons.add(new GuiButton(left, startY + BUTTON_SPACING * 4, LANGUAGE_WIDTH,
                 Lang.t("menu.language"), () -> window.push(new LanguageScreen()))

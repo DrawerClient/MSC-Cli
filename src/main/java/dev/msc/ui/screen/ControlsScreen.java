@@ -88,8 +88,7 @@ public final class ControlsScreen extends SettingsPageScreen {
                     Lang.t("controls.reset"), () -> listen(action), () -> confirmReset(resetKey)));
         }
         addLabel(Lang.t("controls.debug"), UiColors.HINT);
-        for (String action : DEBUG_ACTIONS) {
-            boolean waiting = action.equals(listening);
+        for (String action : DEBUG_ACTIONS) {            boolean waiting = action.equals(listening);
             Runnable resetKey = () -> {
                 settings.resetKey(action);
                 init();

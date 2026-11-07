@@ -63,8 +63,6 @@ public final class CreateWorldScreen extends Screen {
         difficultyButton = new GuiButton(fieldLeft, 122, 300, "", this::cycleDifficulty);
         commandButton = new GuiButton(fieldLeft, 148, 300, "", () -> allowCommands = !allowCommands);
         int half = (300 - 2) / 2;
-        new GuiButton(fieldLeft, 78, half, "", () -> {
-        });
         structuresButton = new GuiButton(fieldLeft + 150, 176, 96, "", () -> structures = !structures);
         bonusButton = new GuiButton(fieldLeft + 150, 202, 96, "", () -> bonusChest = !bonusChest);
         int bottom = height - 50;
@@ -167,10 +165,10 @@ public final class CreateWorldScreen extends Screen {
     private void drawWorldTab(GuiGraphics graphics) {
         int fieldLeft = width / 2 - 150;
         GuiButton type = new GuiButton(fieldLeft, 66, 150, Lang.t("create.worldType") + ": "
-                + Lang.t("create.worldType.default"), () -> {
-                });
-        GuiButton custom = new GuiButton(fieldLeft + 152, 66, 148, Lang.t("create.custom"), () -> {
-        });
+                + Lang.t("create.worldType.default"), null);
+        type.setEnabled(false);
+        GuiButton custom = new GuiButton(fieldLeft + 152, 66, 148, Lang.t("create.custom"), null);
+        custom.setEnabled(false);
         type.render(graphics, 0, 0);
         custom.render(graphics, 0, 0);
         graphics.textShadow(Lang.t("create.seed"), fieldLeft, 94, UiColors.WHITE);
@@ -185,12 +183,17 @@ public final class CreateWorldScreen extends Screen {
 
     private void drawMoreTab(GuiGraphics graphics) {
         int fieldLeft = width / 2 - 150;
-        new GuiButton(fieldLeft, 66, 300, Lang.t("create.rules"), () ->
-                noticeWarn(Lang.t("create.notWired"))).render(graphics, 0, 0);
-        new GuiButton(fieldLeft, 94, 300, Lang.t("create.experimental"), () ->
-                noticeWarn(Lang.t("create.notWired"))).render(graphics, 0, 0);
-        new GuiButton(fieldLeft, 122, 300, Lang.t("create.datapacks"), () ->
-                noticeWarn(Lang.t("create.notWired"))).render(graphics, 0, 0);
+        GuiButton rules = new GuiButton(fieldLeft, 66, 300, Lang.t("create.rules"), null);
+        rules.setEnabled(false);
+        GuiButton experimental = new GuiButton(fieldLeft, 94, 300,
+                Lang.t("create.experimental"), null);
+        experimental.setEnabled(false);
+        GuiButton datapacks = new GuiButton(fieldLeft, 122, 300,
+                Lang.t("create.datapacks"), null);
+        datapacks.setEnabled(false);
+        rules.render(graphics, 0, 0);
+        experimental.render(graphics, 0, 0);
+        datapacks.render(graphics, 0, 0);
     }
 
     @Override
