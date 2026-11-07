@@ -53,7 +53,7 @@ public final class PlayerSkinRenderer {
         GL11.glRotatef(headYaw, 0, 1, 0);
         GL11.glRotatef(headPitch, 1, 0, 0);
         GL11.glTranslatef(0, -28, 0);
-        box(-4, 24, -4, 4, 32, 4, 0, 0, false, 64, texH);
+        boxUv(-4, 24, -4, 4, 32, 4, 0, 0, 8, 8, 8, false, true, 64, texH);
         GL11.glEnable(GL11.GL_POLYGON_OFFSET_FILL);
         GL11.glPolygonOffset(-1f, -1f);
         boxUv(-4.5f, 23.5f, -4.5f, 4.5f, 32.5f, 4.5f, 32, 0, 8, 8, 8, false, true,

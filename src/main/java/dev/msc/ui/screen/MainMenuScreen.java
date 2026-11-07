@@ -454,6 +454,7 @@ public final class MainMenuScreen extends Screen {
             float headPitch = Math.max(-20f, Math.min(20f, (mouseY - 80) * 0.25f));
             PlayerSkinRenderer.render(8, 36, 96, 170, skinTexture, capeTexture, slimSkin,
                     skinYaw, headYaw, headPitch, width, height);
+            drawSkinNameplate(graphics);
         }
         drawTitle(graphics);
         for (GuiButton button : buttons) {
@@ -471,6 +472,20 @@ public final class MainMenuScreen extends Screen {
             tip = processes.tipAt(mouseX, mouseY);
         }
         renderTooltips(graphics, tip, seconds);
+    }
+
+    private void drawSkinNameplate(GuiGraphics graphics) {
+        var account = Account.current();
+        if (account == null || account.name() == null || account.name().isBlank()) {
+            return;
+        }
+        String name = account.name();
+        int textWidth = graphics.textWidth(name);
+        int centerX = 56;
+        int left = centerX - textWidth / 2 - 2;
+        int top = 64;
+        graphics.fill(left, top, textWidth + 4, 10, 0x80000000);
+        graphics.textCentered(name, centerX, top + 1, 8, 0xFFFFFFFF, true);
     }
 
     /** 有成套贴图就转天空盒；四壁凑不齐就退回静态一张（等比铺满、裁掉多余）。 */
