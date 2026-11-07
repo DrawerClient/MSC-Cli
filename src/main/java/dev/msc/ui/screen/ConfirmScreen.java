@@ -63,7 +63,15 @@ public final class ConfirmScreen extends Screen {
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, double seconds) {
         renderDirtBackground(graphics);
-        graphics.textCentered(title, width / 2, 24, 8, danger ? UiColors.WARNING : UiColors.WHITE, true);
+        int titleColor = danger ? UiColors.GOLD : UiColors.WHITE;
+        int titleWidth = graphics.textWidth(title);
+        int titleX = width / 2 - titleWidth / 2;
+        graphics.textShadow(title, titleX, 24, titleColor);
+        if (danger) {
+            // 一像素偏移叠一次，模拟粗体；下方再加黄色下划线
+            graphics.text(title, titleX + 1, 24, titleColor);
+            graphics.fill(titleX, 35, titleWidth, 1, UiColors.GOLD);
+        }
         graphics.fill(panelLeft(), height / 2 - 20, panelWidth(), 58, UiColors.PANEL);
         graphics.outline(panelLeft(), height / 2 - 20, panelWidth(), 58, UiColors.EDGE);
         // 确认页的字是拦人的警告，走 §c 红，不再是那片蓝

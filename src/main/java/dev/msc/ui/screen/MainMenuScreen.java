@@ -1,8 +1,13 @@
 package dev.msc.ui.screen;
 
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+
+import javax.imageio.ImageIO;
+
+import org.lwjgl.BufferUtils;
 
 import dev.msc.auth.Account;
 import dev.msc.config.GlobalSettings;
@@ -19,6 +24,7 @@ import dev.msc.ui.MinecraftAssets;
 import dev.msc.ui.Panorama;
 import dev.msc.ui.ProcessPanel;
 import dev.msc.ui.Screen;
+import dev.msc.ui.PlayerSkinRenderer;
 import dev.msc.ui.Sprite;
 import dev.msc.ui.TextureLoader;
 import dev.msc.ui.UiTextures;
@@ -76,6 +82,12 @@ public final class MainMenuScreen extends Screen {
     private int skinIndexAtBuild;
     private int carouselIndex;
     private long lastCarouselSwap;
+    private Sprite skinTexture;
+    private Sprite capeTexture;
+    private volatile dev.msc.auth.SkinFetcher.Assets fetchedSkin;
+    private String skinUuid = "";
+    private boolean skinRequested;
+    private volatile String skinError = "";
     private GuiButton skinButton;
     private static final String[] SKIN_ICONS = {
             "textures/gui/skin_customization.png",
@@ -157,17 +169,76 @@ public final class MainMenuScreen extends Screen {
                     this::openSkin)
                     .setIcon(SKIN_ICONS[carouselIndex]);
             buttons.add(skinButton);
+            requestSkin(Account.current().uuid());
             buttons.add(new GuiButton(48, 4, GuiButton.HEIGHT, GuiButton.HEIGHT, "",
-                    () -> {
+                    () -> window.push(ConfirmScreen.danger(() -> {
                         Account.clear();
                         init();
-                    }).setIcon("textures/gui/import.png"));
+                    }))).setIcon("textures/gui/import.png"));
         }
         builtLocale = Lang.locale();
     }
 
-    private void openSkin() {
-        GlobalSettings settings = GlobalSettings.shared();
+    private void requestSkin(String uuid) {
+        if (uuid == null || uuid.isBlank() || skinRequested && uuid.equals(skinUuid)) {
+            return;
+        }
+        skinUuid = uuid;
+        skinRequested = true;
+        skinTexture = null;
+        capeTexture = null;
+        skinError = "";
+        Thread worker = new Thread(() -> {
+            try {
+                fetchedSkin = dev.msc.auth.SkinFetcher.fetch(uuid);
+            } catch (Throwable failure) {
+                skinError = failure.getMessage();
+            }
+        }, "MSC 皮肤加载");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private void applyFetchedSkin() {
+        var assets = fetchedSkin;
+        if (assets == null) {
+            return;
+        }
+        fetchedSkin = null;
+        try {
+            if (skinTexture == null) {
+                skinTexture = pngSprite(assets.skin());
+            }
+            if (capeTexture == null && assets.cape() != null) {
+                capeTexture = pngSprite(assets.cape());
+            }
+        } catch (Throwable failure) {
+            skinError = failure.getMessage();
+        }
+    }
+
+    private static Sprite pngSprite(byte[] png) throws Exception {
+        var image = ImageIO.read(new java.io.ByteArrayInputStream(png));
+        if (image == null) {
+            throw new IllegalStateException("皮肤不是有效 PNG");
+        }
+        int w = image.getWidth();
+        int h = image.getHeight();
+        ByteBuffer pixels = BufferUtils.createByteBuffer(w * h * 4);
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int argb = image.getRGB(x, y);
+                pixels.put((byte) (argb >> 16));
+                pixels.put((byte) (argb >> 8));
+                pixels.put((byte) argb);
+                pixels.put((byte) (argb >> 24));
+            }
+        }
+        pixels.flip();
+        return Sprite.rgba(pixels, w, h);
+    }
+
+    private void openSkin() {        GlobalSettings settings = GlobalSettings.shared();
         settings.setSkinIndex((settings.skinIndex() + 1) % SKIN_ICONS.length);
         if (skinButton != null) {
             skinButton.setIcon(SKIN_ICONS[settings.skinIndex()]);
@@ -338,6 +409,7 @@ public final class MainMenuScreen extends Screen {
     @Override
     public void tick() {
         processes.update(server);
+        applyFetchedSkin();
         if (skinButton != null && System.currentTimeMillis() - lastCarouselSwap > 2_200) {
             carouselIndex = (carouselIndex + 1) % SKIN_ICONS.length;
             skinButton.setIcon(SKIN_ICONS[carouselIndex]);
@@ -349,6 +421,10 @@ public final class MainMenuScreen extends Screen {
     public void render(GuiGraphics graphics, int mouseX, int mouseY, double seconds) {
         drawBackground(graphics, seconds);
         graphics.fill(0, 0, width, height, 0x66000000);
+        if (skinTexture != null) {
+            PlayerSkinRenderer.render(8, 26, 110, 200, skinTexture, capeTexture,
+                    (float) ((seconds * 22) % 360), width, height);
+        }
         drawTitle(graphics);
         for (GuiButton button : buttons) {
             button.render(graphics, mouseX, mouseY);
