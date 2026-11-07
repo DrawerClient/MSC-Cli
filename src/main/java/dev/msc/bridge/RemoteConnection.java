@@ -292,11 +292,11 @@ public final class RemoteConnection {
         return play.latencyLine();
     }
 
-    /** 会话账一行：包数、心跳、传送、收发。 */
+    /** 会话计数一行：包数、心跳、传送、收发。 */
     public String sessionLine() {
         PlaySession play = session;
         if (play == null) {
-            return "未连接，无会话账";
+            return "未连接，无会话计数";
         }
         return running ? play.describeState() : lastSummary.isBlank() ? "无" : lastSummary;
     }

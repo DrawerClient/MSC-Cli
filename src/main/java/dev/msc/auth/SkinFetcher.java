@@ -5,6 +5,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.regex.Matcher;
@@ -21,14 +23,66 @@ public final class SkinFetcher {
             .build();
 
     public static Assets fetch(String uuid) throws Exception {
+        Exception last = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                Assets assets = fetchOnce(uuid);
+                saveCache(uuid, assets);
+                return assets;
+            } catch (Exception failure) {
+                last = failure;
+                Thread.sleep(400L * (attempt + 1));
+            }
+        }
+        throw last == null ? new IllegalStateException("皮肤加载失败") : last;
+    }
+
+    /** 本地缓存：网络抖一下时模型不消失。 */
+    public static Assets loadCached(String uuid) {
+        try {
+            Path skin = cacheDir().resolve(uuid + ".png");
+            if (!Files.isRegularFile(skin)) {
+                return null;
+            }
+            Path cape = cacheDir().resolve(uuid + ".cape.png");
+            boolean slim = Files.isRegularFile(cacheDir().resolve(uuid + ".slim"));
+            return new Assets(Files.readAllBytes(skin),
+                    Files.isRegularFile(cape) ? Files.readAllBytes(cape) : null, slim);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static void saveCache(String uuid, Assets assets) {
+        try {
+            Path dir = cacheDir();
+            Files.createDirectories(dir);
+            Files.write(dir.resolve(uuid + ".png"), assets.skin());
+            if (assets.cape() != null) {
+                Files.write(dir.resolve(uuid + ".cape.png"), assets.cape());
+            }
+            if (assets.slim()) {
+                Files.writeString(dir.resolve(uuid + ".slim"), "1");
+            }
+        } catch (Exception ignored) {
+            // 缓存只是加速/兜底，写不进去不影响登录
+        }
+    }
+
+    private static Path cacheDir() {
+        return Path.of(System.getProperty("msc.home",
+                System.getProperty("user.home") + "/.msc"), "skin-cache");
+    }
+
+    private static Assets fetchOnce(String uuid) throws Exception {
         String profile = get("https://sessionserver.mojang.com/session/minecraft/profile/" + uuid);
-        boolean slim = Pattern.compile("\"model\"\\s*:\\s*\"slim\"").matcher(profile).find();
         Matcher value = Pattern.compile("\"value\"\\s*:\\s*\"([^\"]+)\"").matcher(profile);
         if (!value.find()) {
             throw new IllegalStateException("档案里没有 textures 属性");
         }
         String decoded = new String(Base64.getDecoder().decode(value.group(1)),
                 StandardCharsets.UTF_8);
+        boolean slim = Pattern.compile("\"model\"\\s*:\\s*\"slim\"").matcher(decoded).find();
         byte[] skin = download(urlFor(decoded, "SKIN"));
         byte[] cape = null;
         try {

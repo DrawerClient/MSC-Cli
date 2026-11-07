@@ -192,11 +192,16 @@ public final class MainMenuScreen extends Screen {
         skinTexture = null;
         capeTexture = null;
         skinError = "";
+        var cached = dev.msc.auth.SkinFetcher.loadCached(uuid);
+        if (cached != null) {
+            fetchedSkin = cached;
+        }
         Thread worker = new Thread(() -> {
             try {
                 fetchedSkin = dev.msc.auth.SkinFetcher.fetch(uuid);
             } catch (Throwable failure) {
                 skinError = failure.getMessage();
+                System.err.println("[MSC] 皮肤加载失败: " + failure);
             }
         }, "MSC 皮肤加载");
         worker.setDaemon(true);
@@ -217,8 +222,11 @@ public final class MainMenuScreen extends Screen {
             if (capeTexture == null && assets.cape() != null) {
                 capeTexture = pngSprite(assets.cape());
             }
+            System.err.println("[MSC] 皮肤已加载 " + skinTexture.width() + "x"
+                    + skinTexture.height() + " slim=" + slimSkin);
         } catch (Throwable failure) {
             skinError = failure.getMessage();
+            System.err.println("[MSC] 皮肤纹理上传失败: " + failure);
         }
     }
 
