@@ -350,6 +350,7 @@ public final class ServerInstance {
     }
 
     private void avatarLoop() {        int feedbackTick = 0;
+        int syncTick = 0;
         while (avatarEnabled) {
             try {
                 FocusGateway gateway = focusGateway;
@@ -402,6 +403,13 @@ public final class ServerInstance {
                             avatarBot.moveTo(pos[0], pos[1], pos[2], (float) pos[3],
                                     (float) pos[4]);
                             avatarSyncRequested = false;
+                            if (avatarControl != null && syncTick++ % 2 == 0) {
+                                String synced = avatarControl.teleport(avatarBotName,
+                                        pos[0], pos[1], pos[2], (float) pos[3], (float) pos[4]);
+                                if (synced.startsWith("同步失败")) {
+                                    log("Avatar 位置同步: " + synced);
+                                }
+                            }
                         }
                         if (avatarControl != null && !avatarBotName.isBlank()
                                 && feedbackTick++ % 4 == 0) {

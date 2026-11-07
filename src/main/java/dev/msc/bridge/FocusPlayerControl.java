@@ -193,6 +193,58 @@ public final class FocusPlayerControl {
         return null;
     }
 
+    // ------------------------------------------------------------------ 位置同步
+
+    /**
+     * 直接改服务端这边的代理玩家位置。只发客户端移动包时，服务端碰撞/纠偏会把代理留在原地，
+     * 观感就是 AVT 和 MSC 玩家各站一处；这里在 tick 线程上把代理真正传送到焦点坐标。
+     */
+    public String teleport(String playerName, double x, double y, double z, float yaw, float pitch) {
+        return onTick("同步 " + playerName, () -> {
+            View view = findByName(playerName);
+            if (view == null) {
+                return "服务端没有 " + playerName;
+            }
+            try {
+                Object player = playerByIndex(view);
+                if (player == null) {
+                    return "服务端玩家对象已不在线";
+                }
+                Class<?> type = player.getClass();
+                Object level = null;
+                for (String name : new String[]{"level", "serverLevel", "getLevel"}) {
+                    try {
+                        level = type.getMethod(name).invoke(player);
+                        break;
+                    } catch (NoSuchMethodException ignored) {
+                        // 换下一个候选
+                    }
+                }
+                if (level != null) {
+                    for (Method method : type.getMethods()) {
+                        if (!method.getName().equals("teleportTo")) {
+                            continue;
+                        }
+                        Class<?>[] types = method.getParameterTypes();
+                        if (types.length == 6 && types[1] == double.class
+                                && types[2] == double.class && types[3] == double.class
+                                && types[4] == float.class && types[5] == float.class) {
+                            method.invoke(player, level, x, y, z, yaw, pitch);
+                            return String.format("服务端传送 (%.2f, %.2f, %.2f)", x, y, z);
+                        }
+                    }
+                }
+                type.getMethod("setPos", double.class, double.class, double.class)
+                        .invoke(player, x, y, z);
+                type.getMethod("setYRot", float.class).invoke(player, yaw);
+                type.getMethod("setXRot", float.class).invoke(player, pitch);
+                return String.format("只改坐标 (%.2f, %.2f, %.2f)", x, y, z);
+            } catch (Throwable failure) {
+                return "同步失败：" + root(failure);
+            }
+        });
+    }
+
     // ------------------------------------------------------------------ 临时提权
 
     /**
