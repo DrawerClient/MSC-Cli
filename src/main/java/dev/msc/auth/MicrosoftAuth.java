@@ -60,6 +60,23 @@ public final class MicrosoftAuth {
         return exchange(accessToken, refreshToken, status);
     }
 
+    /** 用 refresh_token 续期，避免一小时后正版登录悄悄失效。 */
+    public static Profile refresh(String refreshToken, Consumer<String> status) throws Exception {
+        if (refreshToken == null || refreshToken.isBlank()) {
+            throw new IllegalStateException("没有 refresh_token，无法刷新");
+        }
+        status.accept("正在刷新 Microsoft 登录令牌…");
+        String body = postForm(TOKEN, "client_id=" + CLIENT_ID
+                + "&refresh_token=" + encode(refreshToken)
+                + "&grant_type=refresh_token&redirect_uri=" + encode(REDIRECT));
+        String accessToken = field(body, "access_token");
+        if (accessToken == null) {
+            throw new IllegalStateException("刷新失败：" + preview(body));
+        }
+        String nextRefresh = field(body, "refresh_token");
+        return exchange(accessToken, nextRefresh == null ? refreshToken : nextRefresh, status);
+    }
+
     /** 走 XBL → XSTS → Minecraft → 档案。 */
     private static Profile exchange(String accessToken, String refreshToken, Consumer<String> status)
             throws Exception {

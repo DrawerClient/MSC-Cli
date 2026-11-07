@@ -63,6 +63,7 @@ public final class LoginOptionsScreen extends Screen {
             onlineConfirmed = true;
             authName = saved.name();
             authStatus = Lang.t("login.auth.done", saved.name());
+            Account.refreshIfNeeded(text -> authStatus = text, null);
         }
         verifyButton = modeButton(Lang.t("login.verify"), "verify");
         offlineButton = modeButton(Lang.t("login.offline"), "offline");
@@ -89,8 +90,8 @@ public final class LoginOptionsScreen extends Screen {
     }
 
     private void buildVerify() {
-        authButton = addWide(Lang.t(onlineConfirmed ? "login.loggedIn" : "login.openPage"),
-                this::openLoginPage);
+        authButton = addWide(Lang.t(onlineConfirmed ? "login.refresh" : "login.openPage"),
+                onlineConfirmed ? this::refreshLogin : this::openLoginPage);
         GuiTextField token = new GuiTextField(0, 0, 0, "");
         submitButton = new GuiButton(0, 0, 80, Lang.t("login.submit"), this::submitCode);
         rows.full(new InputRow(token, submitButton));
@@ -114,6 +115,10 @@ public final class LoginOptionsScreen extends Screen {
     }
 
     // ------------------------------------------------------------------ 正版
+
+    private void refreshLogin() {
+        Account.refreshNow(text -> authStatus = text, null);
+    }
 
     private void openLoginPage() {
         try {
@@ -261,7 +266,7 @@ public final class LoginOptionsScreen extends Screen {
         paint(skinButton, false);
         paint(localButton, false);
         if (authButton != null) {
-            authButton.setLabel(Lang.t(onlineConfirmed ? "login.loggedIn" : "login.openPage"));
+            authButton.setLabel(Lang.t(onlineConfirmed ? "login.refresh" : "login.openPage"));
             paint(authButton, onlineConfirmed);
         }
         if (logoutButton != null) {
