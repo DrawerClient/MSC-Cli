@@ -7,7 +7,8 @@ public final class PlayerSkinRenderer {
     private static final int TEX = 64;
 
     public static void render(int x, int y, int width, int height, Sprite skin, Sprite cape,
-                              float yaw, int screenWidth, int screenHeight) {
+                              float yaw, float headYaw, float headPitch,
+                              int screenWidth, int screenHeight) {
         if (skin == null) {
             return;
         }
@@ -44,10 +45,16 @@ public final class PlayerSkinRenderer {
         }
 
         skin.bind();
-        // 头
+        // 头：单独绕脖子转，跟随鼠标
+        GL11.glPushMatrix();
+        GL11.glTranslatef(0, 28, 0);
+        GL11.glRotatef(headYaw, 0, 1, 0);
+        GL11.glRotatef(headPitch, 1, 0, 0);
+        GL11.glTranslatef(0, -28, 0);
         box(-4, 24, -4, 4, 32, 4, new int[][]{
                 {8, 8, 8, 8}, {24, 8, 8, 8}, {0, 8, 8, 8}, {16, 8, 8, 8},
                 {8, 0, 8, 8}, {16, 0, 8, 8}});
+        GL11.glPopMatrix();
         // 身体
         box(-4, 12, -2, 4, 24, 2, bodyUv());
         // 右臂、左臂

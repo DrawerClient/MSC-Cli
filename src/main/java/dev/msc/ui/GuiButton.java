@@ -145,7 +145,7 @@ public class GuiButton implements RowWidget {
         if (icon.isPresent()) {
             // 图标统一留 4px 内边距，并按原始宽高比缩放；不同像素尺寸的图标不会一个撑满、一个缩成一团
             Sprite sprite = icon.get();
-            int box = Math.max(8, Math.min(width, height) - 8);
+            int box = Math.max(8, Math.min(width, height) - 4);
             int drawWidth = box;
             int drawHeight = box;
             if (sprite.width() > sprite.height()) {

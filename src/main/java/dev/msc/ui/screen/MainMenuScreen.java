@@ -88,6 +88,9 @@ public final class MainMenuScreen extends Screen {
     private String skinUuid = "";
     private boolean skinRequested;
     private volatile String skinError = "";
+    private float skinYaw;
+    private boolean draggingSkin;
+    private int lastSkinMouseX;
     private GuiButton skinButton;
     private static final String[] SKIN_ICONS = {
             "textures/gui/skin_customization.png",
@@ -407,6 +410,22 @@ public final class MainMenuScreen extends Screen {
     }
 
     @Override
+    public boolean mouseDragged(int mouseX, int mouseY, int button) {
+        if (draggingSkin) {
+            skinYaw += (mouseX - lastSkinMouseX) * 1.4f;
+            skinYaw = Math.max(-180f, Math.min(180f, skinYaw));
+            lastSkinMouseX = mouseX;
+            return true;
+        }
+        return super.mouseDragged(mouseX, mouseY, button);
+    }
+
+    @Override
+    public boolean mouseReleased(int mouseX, int mouseY, int button) {
+        draggingSkin = false;
+        return super.mouseReleased(mouseX, mouseY, button);
+    }
+
     public void tick() {
         processes.update(server);
         applyFetchedSkin();
@@ -422,8 +441,10 @@ public final class MainMenuScreen extends Screen {
         drawBackground(graphics, seconds);
         graphics.fill(0, 0, width, height, 0x66000000);
         if (skinTexture != null) {
-            PlayerSkinRenderer.render(8, 26, 110, 200, skinTexture, capeTexture,
-                    (float) ((seconds * 22) % 360), width, height);
+            float headYaw = Math.max(-35f, Math.min(35f, (mouseX - 56) * 0.35f));
+            float headPitch = Math.max(-20f, Math.min(20f, (mouseY - 80) * 0.25f));
+            PlayerSkinRenderer.render(8, 36, 96, 170, skinTexture, capeTexture,
+                    skinYaw, headYaw, headPitch, width, height);
         }
         drawTitle(graphics);
         for (GuiButton button : buttons) {
@@ -504,6 +525,12 @@ public final class MainMenuScreen extends Screen {
 
     @Override
     public boolean mouseClicked(int mouseX, int mouseY, int button) {
+        if (skinTexture != null && button == 0 && mouseX >= 4 && mouseX < 108
+                && mouseY >= 32 && mouseY < 210) {
+            draggingSkin = true;
+            lastSkinMouseX = mouseX;
+            return true;
+        }
         String processAction = processes.actionAt(mouseX, mouseY);
         if ("server".equals(processAction)) {
             window.push(new FocusRunScreen(server));
