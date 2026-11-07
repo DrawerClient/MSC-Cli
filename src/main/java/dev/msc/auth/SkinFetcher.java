@@ -99,7 +99,8 @@ public final class SkinFetcher {
         if (!matcher.find()) {
             throw new IllegalStateException("没有 " + kind);
         }
-        return matcher.group(1).replace("\\/", "/");
+        String url = matcher.group(1).replace("\\/", "/");
+        return url.replace("http://textures.minecraft.net", "https://textures.minecraft.net");
     }
 
     private static byte[] download(String url) {
