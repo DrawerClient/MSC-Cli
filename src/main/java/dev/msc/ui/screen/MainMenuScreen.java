@@ -88,7 +88,7 @@ public final class MainMenuScreen extends Screen {
     private String skinUuid = "";
     private boolean skinRequested;
     private volatile String skinError = "";
-    private float skinYaw;
+    private float skinYaw = -20f;
     private boolean draggingSkin;
     private int lastSkinMouseX;
     private GuiButton skinButton;
@@ -413,7 +413,6 @@ public final class MainMenuScreen extends Screen {
     public boolean mouseDragged(int mouseX, int mouseY, int button) {
         if (draggingSkin) {
             skinYaw += (mouseX - lastSkinMouseX) * 1.4f;
-            skinYaw = Math.max(-180f, Math.min(180f, skinYaw));
             lastSkinMouseX = mouseX;
             return true;
         }
@@ -442,7 +441,7 @@ public final class MainMenuScreen extends Screen {
         graphics.fill(0, 0, width, height, 0x66000000);
         if (skinTexture != null) {
             float headYaw = Math.max(-35f, Math.min(35f, (mouseX - 56) * 0.35f));
-            float headPitch = Math.max(-20f, Math.min(20f, (mouseY - 80) * 0.25f));
+            float headPitch = Math.max(-20f, Math.min(20f, -(mouseY - 80) * 0.25f));
             PlayerSkinRenderer.render(8, 36, 96, 170, skinTexture, capeTexture,
                     skinYaw, headYaw, headPitch, width, height);
         }
