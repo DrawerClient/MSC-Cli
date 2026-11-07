@@ -130,7 +130,7 @@ public final class ControlsScreen extends SettingsPageScreen {
             this.y = y;
             int fieldWidth = 96;
             field.setBounds(x + width - fieldWidth - 46 - 6, y, fieldWidth);
-            reset.setBounds(x + width - 44, y, 44);
+            reset.setBounds(x + width - 46, y, 46);
         }
 
         @Override

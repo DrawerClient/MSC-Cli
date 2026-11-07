@@ -224,6 +224,8 @@ public final class RowBlock {
     }
 
     public void render(GuiGraphics graphics, int mouseX, int mouseY) {
+        // 内容比面板高时，最后一行只露一半也不能画到「完成」按钮上
+        graphics.scissor(x, y, width, height);
         for (int index = visibleFrom(); index < visibleTo(); index++) {
             Row row = rows.get(index);
             row.left.render(graphics, mouseX, mouseY);
@@ -232,6 +234,7 @@ public final class RowBlock {
             }
         }
         scroll.render(graphics, mouseX, mouseY);
+        graphics.endScissor();
     }
 
     /** 看得见的那段行号：滑出框外的行没被 layout 归位，坐标是陈的，既不该画也不该点。 */
