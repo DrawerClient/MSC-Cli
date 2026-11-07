@@ -60,6 +60,8 @@ import dev.msc.ui.screen.VideoSettingsScreen;
  */
 public final class MscClient {
     public static void main(String[] args) {
+        // 部分网络到 textures.minecraft.net 的 IPv6 不可达，Java 不会自动回退 IPv4
+        System.setProperty("java.net.preferIPv4Stack", "true");
         String versionId = System.getProperty("msc.version");
         ProtocolVersion target = versionId != null
                 ? MinecraftVersions.byId(versionId)
