@@ -149,7 +149,12 @@ public final class RowBlock {
             return true;
         }
         // 按下标走而不是迭代视图：动作里可能当场重排（换语言就 rebuild），视图会立刻失效
+        int first = scroll.first();
         for (int index = visibleFrom(); index < visibleTo(); index++) {
+            int rowTop = y + (index - first) * PITCH;
+            if (rowTop < y || rowTop + PITCH > y + height) {
+                continue;
+            }
             Row row = rows.get(index);
             if (row.left.click(mouseX, mouseY) || row.right != null && row.right.click(mouseX, mouseY)) {
                 return true;
@@ -226,7 +231,12 @@ public final class RowBlock {
     public void render(GuiGraphics graphics, int mouseX, int mouseY) {
         // 内容比面板高时，最后一行只露一半也不能画到「完成」按钮上
         graphics.scissor(x, y, width, height);
+        int first = scroll.first();
         for (int index = visibleFrom(); index < visibleTo(); index++) {
+            int rowTop = y + (index - first) * PITCH;
+            if (rowTop < y || rowTop + PITCH > y + height) {
+                continue;
+            }
             Row row = rows.get(index);
             row.left.render(graphics, mouseX, mouseY);
             if (row.right != null) {
