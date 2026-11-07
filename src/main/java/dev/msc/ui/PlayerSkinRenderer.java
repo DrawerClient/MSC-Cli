@@ -41,8 +41,8 @@ public final class PlayerSkinRenderer {
 
         if (cape != null) {
             cape.bind();
-            // geometry.cape: origin [-5,8,3], size [10,16,1], uv [0,0]
-            box(-5, 8, 3, 5, 24, 4, 0, 0, false, 64, 32);
+            // 披风在背面（-Z）；skinview3d 的 cape 也挂在 z=-2 附近
+            box(-5, 8, -3, 5, 24, -2, 0, 0, false, 64, 32);
         }
 
         skin.bind();
@@ -61,12 +61,12 @@ public final class PlayerSkinRenderer {
         // rightArm uv [40,16]（slim 手臂宽度 3）
         float armEdge = slim ? 7 : 8;
         box(-armEdge, 12, -2, -4, 24, 2, 40, 16, false, 64, texH);
-        // leftArm mirror
-        box(4, 12, -2, armEdge, 24, 2, 40, 16, true, 64, texH);
+        // leftArm：skinview3d 用独立的左侧 UV [32,48]，不是右侧 mirror
+        box(4, 12, -2, armEdge, 24, 2, 32, 48, false, 64, texH);
         // rightLeg uv [0,16]
         box(-3.9f, 0, -2, 0.1f, 12, 2, 0, 16, false, 64, texH);
-        // leftLeg mirror
-        box(-0.1f, 0, -2, 3.9f, 12, 2, 0, 16, true, 64, texH);
+        // leftLeg：skinview3d 用 [16,48]
+        box(-0.1f, 0, -2, 3.9f, 12, 2, 16, 48, false, 64, texH);
 
         GL11.glDisable(GL11.GL_ALPHA_TEST);
         GL11.glDisable(GL11.GL_DEPTH_TEST);
@@ -82,11 +82,7 @@ public final class PlayerSkinRenderer {
         float w = x1 - x0;
         float h = y1 - y0;
         float d = z1 - z0;
-        // 标准 box 展开：右、前、左、后、上、下
-        face(x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0,
-                u + d, v + d, w, h, mirror, texW, texH);
-        face(x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1,
-                u + d + w + d, v + d, w, h, mirror, texW, texH);
+        // 标准 box 展开：左、右、上、下、前(+Z)、后(-Z)
         face(x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0,
                 u, v + d, d, h, mirror, texW, texH);
         face(x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1,
@@ -95,6 +91,10 @@ public final class PlayerSkinRenderer {
                 u + d, v, w, d, mirror, texW, texH);
         face(x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1,
                 u + d + w, v, w, d, mirror, texW, texH);
+        face(x1, y0, z1, x0, y0, z1, x0, y1, z1, x1, y1, z1,
+                u + d, v + d, w, h, mirror, texW, texH);
+        face(x0, y0, z0, x1, y0, z0, x1, y1, z0, x0, y1, z0,
+                u + d + w + d, v + d, w, h, mirror, texW, texH);
     }
 
     private static void face(float x0, float y0, float z0, float x1, float y1, float z1,
