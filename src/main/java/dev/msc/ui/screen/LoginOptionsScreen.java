@@ -38,6 +38,7 @@ public final class LoginOptionsScreen extends Screen {
     private GuiButton skinButton;
     private GuiButton localButton;
     private GuiButton authButton;
+    private GuiButton copyCodeButton;
     private GuiButton logoutButton;
     private GuiButton submitButton;
     private GuiButton offlineConfirm;
@@ -48,6 +49,7 @@ public final class LoginOptionsScreen extends Screen {
     private volatile boolean onlineConfirmed;
     private volatile String authStatus = "";
     private volatile String authName = "";
+    private volatile String deviceCode = "";
     private Thread authThread;
     private Thread deviceThread;
 
@@ -93,6 +95,7 @@ public final class LoginOptionsScreen extends Screen {
     private void buildVerify() {
         authButton = addWide(Lang.t(onlineConfirmed ? "login.refresh" : "login.openPage"),
                 onlineConfirmed ? this::refreshLogin : this::openLoginPage);
+        copyCodeButton = addWide(Lang.t("login.copyCode"), this::copyDeviceCode);
         GuiTextField token = new GuiTextField(0, 0, 0, "");
         submitButton = new GuiButton(0, 0, 80, Lang.t("login.submit"), this::submitCode);
         rows.full(new InputRow(token, submitButton));
@@ -121,6 +124,21 @@ public final class LoginOptionsScreen extends Screen {
         Account.refreshNow(text -> authStatus = text, null);
     }
 
+    private void copyDeviceCode() {
+        String code = deviceCode;
+        if (code == null || code.isBlank()) {
+            noticeWarn(Lang.t("login.copy.empty"));
+            return;
+        }
+        try {
+            java.awt.Toolkit.getDefaultToolkit().getSystemClipboard()
+                    .setContents(new java.awt.datatransfer.StringSelection(code), null);
+            notice(Lang.t("login.copy.done", code));
+        } catch (Throwable unavailable) {
+            noticeWarn(Lang.t("login.copy.failed"));
+        }
+    }
+
     private void openLoginPage() {
         if (deviceThread != null && deviceThread.isAlive()) {
             return;
@@ -130,6 +148,7 @@ public final class LoginOptionsScreen extends Screen {
             try {
                 MicrosoftAuth.DeviceCode code = MicrosoftAuth.startDeviceCode(
                         text -> authStatus = text);
+                deviceCode = code.userCode();
                 authStatus = "在浏览器输入代码 " + code.userCode() + "（" + code.verificationUri() + "）";
                 try {
                     Desktop.getDesktop().browse(URI.create(code.verificationUri()));
@@ -289,6 +308,9 @@ public final class LoginOptionsScreen extends Screen {
         if (authButton != null) {
             authButton.setLabel(Lang.t(onlineConfirmed ? "login.refresh" : "login.openPage"));
             paint(authButton, onlineConfirmed);
+        }
+        if (copyCodeButton != null) {
+            copyCodeButton.setEnabled(deviceCode != null && !deviceCode.isBlank());
         }
         if (logoutButton != null) {
             logoutButton.setEnabled(onlineConfirmed);
