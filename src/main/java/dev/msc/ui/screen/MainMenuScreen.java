@@ -514,9 +514,12 @@ public final class MainMenuScreen extends Screen {
     /** 底部栏：左边两行（上「已更改」下原版版权声明），右边客户端与目标版本，全是最小字号。素材出处走左下角小提示。 */
     private void drawFooter(GuiGraphics graphics) {
         // 这行的长度跟着语言变（英文更短），窗口小就截断，不能爬出画面
-        graphics.textShadow(graphics.fit(Lang.t("footer.modified"), width - 4), 2, height - 22, 0xFFB0B0B0);
-        String left = Lang.t("footer.copyright");
-        graphics.textShadow(left, 2, height - 12, 0xFFFFFFFF);
+        graphics.textShadow(graphics.fit(
+                "Copyright Mojang AB: Assets owned by Mojang/Microsoft.", width - 4),
+                2, height - 22, 0xFFFFFFFF);
+        graphics.textShadow(graphics.fit(
+                "Built by MSC(GPL-3.0). *Not official, Do not bundle with Minecraft game files.",
+                width - 4), 2, height - 12, 0xFFFFFFFF);
         var target = MinecraftVersions.DEFAULT;
         String right = Lang.t("footer.version", Lang.t("brand.msc"), BuildInfo.VERSION,
                 target.id(), target.protocol());
