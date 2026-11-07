@@ -10,7 +10,7 @@ public final class PaperDollRenderer {
     public static void render(int x, int y, int width, int height, Sprite skin, Sprite cape,
                               boolean slim, float yaw, float headYaw, float headPitch,
                               float armSwing, float rightLift, float leftLift,
-                              float sway, float bob,
+                              float sway, float bob, float bodyPitch, float legSpread,
                               int screenWidth, int screenHeight) {
         if (skin == null) {
             return;
@@ -45,13 +45,22 @@ public final class PaperDollRenderer {
         GL11.glColor4f(1f, 1f, 1f, 1f);
 
         if (cape != null) {
+            GL11.glPushMatrix();
+            upperTransform(bodyPitch);
             cape.bind();
             // 披风在背面（-Z）；skinview3d 的 cape 也挂在 z=-2 附近
             box(-5, 8, -3, 5, 24, -2, 0, 0, false, 64, 32);
+            GL11.glPopMatrix();
         }
 
         skin.bind();
         int texH = skin.height();
+        float armEdge = slim ? 7 : 8;
+
+        // 上半身（头、躯干、手臂）可以绕腰部前倾；腿保持站立
+        GL11.glPushMatrix();
+        upperTransform(bodyPitch);
+
         // head: origin [-4,24,-4], size 8³, uv [0,0]
         GL11.glPushMatrix();
         GL11.glTranslatef(0, 28, 0);
@@ -69,7 +78,6 @@ public final class PaperDollRenderer {
         // body: origin [-4,12,-2], size [8,12,4], uv [16,16]
         box(-4, 12, -2, 4, 24, 2, 16, 16, false, 64, texH);
         // rightArm uv [40,16]（slim 手臂宽度 3）
-        float armEdge = slim ? 7 : 8;
         GL11.glPushMatrix();
         armTransform(-5, armSwing, rightLift);
         box(-armEdge, 12, -2, -4, 24, 2, 40, 16, false, 64, texH);
@@ -79,12 +87,8 @@ public final class PaperDollRenderer {
         armTransform(5, -armSwing, leftLift);
         box(4, 12, -2, armEdge, 24, 2, 32, 48, false, 64, texH);
         GL11.glPopMatrix();
-        // rightLeg uv [0,16]
-        box(-3.9f, 0, -2, 0.1f, 12, 2, 0, 16, false, 64, texH);
-        // leftLeg：skinview3d 用 [16,48]
-        box(-0.1f, 0, -2, 3.9f, 12, 2, 16, 48, false, 64, texH);
 
-        // 外套层（帽子/夹克/袖子/裤腿）：同一套立方体，polygon offset 往前拉一点避免与内层打架
+        // 外套上半身
         GL11.glEnable(GL11.GL_POLYGON_OFFSET_FILL);
         GL11.glPolygonOffset(-1f, -1f);
         boxUv(-4.25f, 11.75f, -2.25f, 4.25f, 24.25f, 2.25f, 16, 32, 8, 12, 4,
@@ -103,10 +107,32 @@ public final class PaperDollRenderer {
         boxUv(leftCenter - armOuter / 2f, 11.75f, -2.25f, leftCenter + armOuter / 2f,
                 24.25f, 2.25f, 48, 48, armBaseWidth, 12, 4, false, 64, texH);
         GL11.glPopMatrix();
+        GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
+        GL11.glPopMatrix();
+
+        // 双腿绕髋部稍微分开
+        GL11.glPushMatrix();
+        legTransform(-1.9f, -legSpread);
+        box(-3.9f, 0, -2, 0.1f, 12, 2, 0, 16, false, 64, texH);
+        GL11.glPopMatrix();
+        GL11.glPushMatrix();
+        legTransform(1.9f, legSpread);
+        box(-0.1f, 0, -2, 3.9f, 12, 2, 16, 48, false, 64, texH);
+        GL11.glPopMatrix();
+
+        // 外套裤腿
+        GL11.glEnable(GL11.GL_POLYGON_OFFSET_FILL);
+        GL11.glPolygonOffset(-1f, -1f);
+        GL11.glPushMatrix();
+        legTransform(-1.9f, -legSpread);
         boxUv(-4.15f, -0.25f, -2.25f, 0.35f, 12.25f, 2.25f, 0, 32, 4, 12, 4,
                 false, 64, texH);
+        GL11.glPopMatrix();
+        GL11.glPushMatrix();
+        legTransform(1.9f, legSpread);
         boxUv(-0.35f, -0.25f, -2.25f, 4.15f, 12.25f, 2.25f, 0, 48, 4, 12, 4,
                 false, 64, texH);
+        GL11.glPopMatrix();
         GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
 
         GL11.glDisable(GL11.GL_ALPHA_TEST);
@@ -116,6 +142,18 @@ public final class PaperDollRenderer {
         GL11.glPopMatrix();
         GL11.glMatrixMode(GL11.GL_PROJECTION);
         GL11.glPopMatrix();
+    }
+
+    private static void upperTransform(float pitch) {
+        GL11.glTranslatef(0, 12, 0);
+        GL11.glRotatef(pitch, 1, 0, 0);
+        GL11.glTranslatef(0, -12, 0);
+    }
+
+    private static void legTransform(float pivotX, float spread) {
+        GL11.glTranslatef(pivotX, 12, 0);
+        GL11.glRotatef(spread, 0, 0, 1);
+        GL11.glTranslatef(-pivotX, -12, 0);
     }
 
     private static void armTransform(float pivotX, float swing, float lift) {

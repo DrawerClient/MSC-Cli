@@ -209,7 +209,7 @@ public final class MainMenuScreen extends Screen {
         } else if (paperDollNextIdleAt == 0L) {
             paperDollNextIdleAt = now + 8_000L + (long) (Math.random() * 10_000L);
         } else if (now >= paperDollNextIdleAt) {
-            paperDollIdleKind = (int) (Math.random() * 5);
+            paperDollIdleKind = (int) (Math.random() * 6);
             paperDollIdleActive = true;
             paperDollIdleStart = now;
             paperDollIdleDuration = 2_600L + (long) (Math.random() * 1_800L);
@@ -507,6 +507,8 @@ public final class MainMenuScreen extends Screen {
             float leftLift = 0;
             float sway = 0;
             float bob = 0;
+            float bodyPitch = 0;
+            float legSpread = 0;
             if (paperDollIdleActive) {
                 double elapsed = (now - paperDollIdleStart) / 1000.0;
                 float progress = Math.max(0f, Math.min(1f,
@@ -524,18 +526,26 @@ public final class MainMenuScreen extends Screen {
                         armSwing = (float) Math.sin(elapsed * 2.0) * 3f * envelope;
                         bob = (float) Math.sin(elapsed * 2.0) * 0.8f * envelope;
                     }
-                    default -> {
+                    case 4 -> {
                         // 伸懒腰：双臂向两侧上方举起，身体轻微后仰
                         rightLift = -155f * envelope;
                         leftLift = 155f * envelope;
                         sway = (float) Math.sin(elapsed * 1.2) * 2f * envelope;
                         bob = 0.6f * envelope;
                     }
+                    default -> {
+                        // 双腿微分开、身体前倾，双臂垂在身侧随风轻摆
+                        bodyPitch = 12f * envelope;
+                        legSpread = 7f * envelope;
+                        armSwing = (float) Math.sin(elapsed * 1.8) * 6f * envelope;
+                        rightLift = (float) Math.sin(elapsed * 1.3) * -2f * envelope;
+                        leftLift = (float) Math.sin(elapsed * 1.3) * 2f * envelope;
+                    }
                 }
             }
             PaperDollRenderer.render(8, 36, 96, 170, paperDollTexture, paperDollCape,
                     paperDollSlim, paperDollYaw, headYaw, headPitch, armSwing, rightLift,
-                    leftLift, sway, bob, width, height);
+                    leftLift, sway, bob, bodyPitch, legSpread, width, height);
             drawPaperDollNameplate(graphics);
         }
         drawTitle(graphics);
