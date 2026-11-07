@@ -31,6 +31,14 @@ public class GuiButton implements RowWidget {
     private final Runnable action;
     private boolean enabled = true;
     private boolean visible = true;
+    /** 只有字、没有按钮贴图：原版语言列表那种行（选中靠一圈细边，悬停铺一层淡白）。 */
+    private boolean textOnly;
+    /** 列表里的选中行。 */
+    private boolean selected;
+    /** 互斥选项里「当前按下」的那一枚：套一圈白边，和选中态区分。 */
+    private boolean pressed;
+    /** 字后面跟一张小图标（例如确认后的对号）。 */
+    private String suffixPath;
 
     public GuiButton(int x, int y, int width, String label, Runnable action) {
         this(x, y, width, HEIGHT, label, action);
@@ -100,10 +108,22 @@ public class GuiButton implements RowWidget {
             return;
         }
         boolean hovered = enabled && contains(mouseX, mouseY);
+        if (textOnly) {
+            renderTextOnly(graphics, hovered);
+            return;
+        }
         Optional<Sprite> face = UiTextures.texture(hovered ? UiTextures.BUTTON_HOVER
                 : enabled ? UiTextures.BUTTON_LIGHT : UiTextures.BUTTON_DARK);
+        if (pressed && enabled) {
+            // 按下的方式按钮：仍用 light 那张纹理，压暗到 light 与 dark 之间，再套白边
+            face = UiTextures.texture(UiTextures.BUTTON_LIGHT);
+        }
         if (face.isPresent()) {
-            graphics.sliced(face.get(), x, y, width, height, CAP);
+            if (pressed && enabled) {
+                graphics.sliced(face.get(), x, y, width, height, CAP, 0xFF8A8A8A);
+            } else {
+                graphics.sliced(face.get(), x, y, width, height, CAP);
+            }
         } else {
             // 贴图没带上的机器照样要能跑，退回程序化画一张灰按钮
             int shade = enabled ? (hovered ? 0xFFD0D0D0 : 0xFFC6C6C6) : 0xFF585858;
@@ -117,6 +137,9 @@ public class GuiButton implements RowWidget {
             if (hovered) {
                 graphics.fill(x + 1, y + 1, width - 2, height - 2, 0x28FFFFFF);
             }
+        }
+        if (pressed) {
+            graphics.outline(x, y, width, height, 0xFFFFFFFF);
         }
         Optional<Sprite> icon = iconPath == null ? Optional.empty() : UiTextures.texture(iconPath);
         if (icon.isPresent()) {
@@ -138,6 +161,30 @@ public class GuiButton implements RowWidget {
         String shown = graphics.fit(label, width - 8);
         graphics.textShadow(shown, x + width / 2 - graphics.textWidth(shown) / 2,
                 y + height / 2 - 4, textColor);
+        if (suffixPath != null) {
+            UiTextures.texture(suffixPath).ifPresent(sprite -> {
+                int textWidth = graphics.textWidth(shown);
+                int suffixX = x + width / 2 + textWidth / 2 + 2;
+                graphics.sprite(sprite, suffixX, y + (height - sprite.height()) / 2,
+                        sprite.width(), sprite.height());
+            });
+        }
+    }
+
+    /**
+     * 原版语言列表那一行：没有按钮面，只有居中的字。悬停铺一层很淡的白，
+     * 选中的那一行套一圈 §7 细边 —— 和原版列表的选中框一个意思，不额外画底板。
+     */
+    private void renderTextOnly(GuiGraphics graphics, boolean hovered) {
+        if (selected) {
+            graphics.fill(x, y, width, height, 0x40000000);
+            graphics.outline(x, y, width, height, UiColors.DIM);
+        } else if (hovered) {
+            graphics.fill(x, y, width, height, 0x33FFFFFF);
+        }
+        int textColor = enabled ? UiColors.WHITE : UiColors.DIM;
+        String shown = graphics.fit(label, width - 8);
+        graphics.textCentered(shown, x + width / 2, y + height / 2 - 4, 8, textColor, false);
     }
 
     public int height() {
@@ -154,6 +201,30 @@ public class GuiButton implements RowWidget {
 
     public void setLabel(String label) {
         this.label = label;
+    }
+
+    /** 切成「只有字」的行：语言列表那种没有贴图的按钮。 */
+    public GuiButton setTextOnly(boolean textOnly) {
+        this.textOnly = textOnly;
+        return this;
+    }
+
+    /** 列表选中态：只有字时才画得出来，普通按钮忽略它。 */
+    public GuiButton setSelected(boolean selected) {
+        this.selected = selected;
+        return this;
+    }
+
+    /** 互斥选项的按下态：普通按钮画一圈白边。 */
+    public GuiButton setPressed(boolean pressed) {
+        this.pressed = pressed;
+        return this;
+    }
+
+    /** 字后面紧跟一张贴图（对号之类），贴图缺了就不画。 */
+    public GuiButton setSuffix(String logicalTexturePath) {
+        this.suffixPath = logicalTexturePath;
+        return this;
     }
 
     public String label() {

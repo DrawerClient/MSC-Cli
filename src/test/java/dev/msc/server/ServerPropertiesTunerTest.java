@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * server.properties 与 eula.txt 的写侧。
  * 焦点玩家的权限不在这里 —— 那是焦点客户端连上之后往服务端内存里临时加的，ops.json 全程不写，
- * 所以这里也要盯着：起服流程不许凭空造出一个 ops.json 来。
+ * 所以这里也要盯着：开服流程不许凭空造出一个 ops.json 来。
  */
 class ServerPropertiesTunerTest {
     @TempDir
@@ -82,7 +82,7 @@ class ServerPropertiesTunerTest {
         assertFalse(Files.exists(dir.resolve("ops.json")), "临时提权不该落下磁盘文件");
     }
 
-    /** 没这个文件、文件读坏、写的是 false，三种都算没同意 —— 起服前 MSC 只看真值。 */
+    /** 没这个文件、文件读坏、写的是 false，三种都算没同意 —— 开服前 MSC 只看真值。 */
     @Test
     void eulaIsOnlyTrueWhenTheFileSaysSo() throws IOException {
         assertFalse(ServerPropertiesTuner.eulaAccepted(dir));
@@ -104,7 +104,7 @@ class ServerPropertiesTunerTest {
         assertTrue(Files.readString(dir.resolve("eula.txt"), StandardCharsets.UTF_8).contains("eula=true"));
     }
 
-    /** 目录还没建（第一次起服就是这样）时也要能写下去，且只写 properties 这一个文件。 */
+    /** 目录还没建（第一次开服就是这样）时也要能写下去，且只写 properties 这一个文件。 */
     @Test
     void createsTheServerDirectoryWhenItIsMissing() throws IOException {
         Path deeper = dir.resolve("profiles/deep/server");

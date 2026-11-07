@@ -56,7 +56,7 @@ public final class ServerPropertiesTuner {
     }
 
     /**
-     * eula.txt 的真值。服务端自己也会读这个文件，但 MSC 必须在起服前先看一眼：
+     * eula.txt 的真值。服务端自己也会读这个文件，但 MSC 必须在开服前先看一眼：
      * 界面没勾过就不能替用户写 true，这是产品底线，不是防呆。
      */
     public static boolean eulaAccepted(Path serverDir) {

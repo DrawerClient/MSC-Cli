@@ -7,20 +7,26 @@ import dev.msc.server.FocusTarget;
 import dev.msc.server.ServerInstance;
 import dev.msc.server.ServerProfile;
 
+import java.io.IOException;
 import java.io.PrintStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * 协议层端到端探针：内嵌起一台服务端，然后用**自研协议栈**（不是 Bukkit 对象通道）连回去。
  *
  * 分五段，每段都把原始字节打出来，不写总结：
  * <ol>
- *   <li>包号表 —— 让服务端自己把每个状态的 (包号, 包名, 方向) 报出来（{@code *Protocols} 注册表）；</li>
+ *   <li>包号表离线化 —— 让服务端自己把每个状态的 (包号, 包名, 方向) 报出来（{@code *Protocols} 注册表），
+ *       落一份到 {@code <msc.home>/protocol/tables-<协议号>.tsv}，再在**手上没有 loader** 的情况下读回来：
+ *       逐包对照、把 MSC 要发的包逐个查号，最后用读回来那张表去连服（缓存好不好用由连接说话，不由文件说话）；</li>
  *   <li>status 握手 —— 用自研栈跑一遍 status + ping；</li>
  *   <li>连服 —— 走 {@link ProtocolClient}（和焦点客户端同一条码）：login_start → 压缩 →
  *       login_finished → login_acknowledged → configuration 的 brand 与已知数据包 →
@@ -37,11 +43,15 @@ public final class ProtocolProbe {
     private static final int IO_TIMEOUT_MS = 5_000;
     /** play 段最多待多久：心跳在服务端默认 15 秒没回就踢，留出两轮心跳的时间。 */
     private static final int PLAY_WINDOW_MS = 14_000;
-    /** 起服之后 System.out 已经是服务端的 tee，探针的话走这根开服前抓住的管子。 */
+    /** 开服之后 System.out 已经是服务端的 tee，探针的话走这根开服前抓住的管子。 */
     private static final PrintStream OUT = System.out;
 
     public static void main(String[] args) throws Exception {
         int protocol = MinecraftVersions.DEFAULT.protocol();
+        // 包号缓存落在 <msc.home>/protocol/；探针的 msc.home 由构建脚本指到 build/msc-home，
+        // 不碰用户主目录那份（真缓存由焦点客户端的生产路径写，看 runLocalPlayerProbe 的「缓存已写」那行）
+        OUT.println("[协议探针] msc.home = " + System.getProperty("msc.home")
+                + " → 包号缓存目录 = " + PacketTableStore.dir().toAbsolutePath().normalize());
         OUT.println("[协议探针] 目标协议号 = " + protocol + "（" + MinecraftVersions.DEFAULT.id() + "）");
 
         ServerInstance instance = new ServerInstance();
@@ -52,7 +62,7 @@ public final class ProtocolProbe {
 
         ServerInstance.Status status = awaitPhase(instance, List.of(ServerInstance.Phase.READY,
                 ServerInstance.Phase.FAILED), BOOT_TIMEOUT_MS);
-        OUT.println("[协议探针] 服务器启动结束 phase = " + status.phase().label() + " · " + status.headline());
+        OUT.println("[协议探针] 服务器启动结束 phase = " + status.phase().label() + " - " + status.headline());
         if (status.phase() != ServerInstance.Phase.READY) {
             OUT.println("[协议探针] 服务端未就绪，协议探针到此为止（不去连一个未监听的端口）");
             instance.stopAndWait(60_000);
@@ -62,9 +72,9 @@ public final class ProtocolProbe {
         FocusTarget target = instance.focusTarget();
         OUT.println("[协议探针] 连接目标 = " + target.describe());
 
-        PacketTables tables = PacketIdRegistry.read(instance.serverLoader(),
-                line -> OUT.println("[协议探针][包号表] " + line));
-        PacketIdRegistry.writeTable(tables, Path.of(System.getProperty("msc.probe.iddump", "protocol-ids.txt")),
+        PacketTables tables = cacheRoundTrip(protocol, MinecraftVersions.DEFAULT.id(), instance.serverLoader());
+        PacketTableStore.writeTo(Path.of(System.getProperty("msc.probe.iddump", "protocol-ids.txt")),
+                protocol, MinecraftVersions.DEFAULT.id(), tables,
                 line -> OUT.println("[协议探针][包号表] " + line));
 
         statusRound(target, protocol);
@@ -81,6 +91,157 @@ public final class ProtocolProbe {
         finish(0);
     }
 
+    /**
+     * 包号表离线化这一段的全部结论，按「权威 → 盘上 → 拿盘上当权威用」的顺序打原话。
+     *
+     * 交给连服那一段用的是**最后从盘上读回来的那份**（而且读的时候手上没有服务端 loader，
+     * 正是 M1 连别人服务端时的情形），所以缓存管不管用不靠「字节数对得上」这种说法，
+     * 靠的是同一个服务端被这条协议栈连进去、走完 login→configuration→play。
+     */
+    private static PacketTables cacheRoundTrip(int protocol, String versionId, ClassLoader loader) {
+        Consumer<String> say = line -> OUT.println("[协议探针][包号表] " + line);
+        PacketTableStore.Outcome live = PacketTableStore.tablesFor(protocol, versionId, loader, say);
+        say.accept("有 loader 时 tablesFor：来源 = " + live.source() + " 用缓存吗 = " + live.fromCache()
+                + " 总包号 = " + live.tables().total() + " 分状态 = " + PacketTableStore.counts(live.tables()));
+        say.accept("缓存文件 = " + PacketTableStore.fileFor(protocol).toAbsolutePath().normalize());
+
+        PacketTables cold = PacketTableStore.load(protocol,
+                line -> OUT.println("[协议探针][冷读缓存] " + line));
+        OUT.println("[协议探针][逐包对照] 实时表 vs 盘上表 = " + diffTables(live.tables(), cold));
+
+        // 焦点客户端和协议栈真正会发的那几包，逐个从盘上那张表要号；要不到就是这张表不能拿去连服
+        StringBuilder lookups = new StringBuilder();
+        for (String[] pair : SENT_PACKETS) {
+            Integer id = cold.serverboundId(pair[0], pair[1]);
+            if (!lookups.isEmpty()) {
+                lookups.append(" | ");
+            }
+            lookups.append(pair[0]).append(':').append(pair[1].replace("minecraft:", "")).append('=')
+                    .append(id == null ? "表中无" : "0x" + Integer.toHexString(id));
+        }
+        OUT.println("[协议探针][发侧查号] 用盘上那张表查 MSC 要发的包 = " + lookups);
+
+        // 没有 loader 的那条路（M1 的情形）：表只可能来自盘上
+        PacketTableStore.Outcome offline = PacketTableStore.tablesFor(protocol, versionId, null,
+                line -> OUT.println("[协议探针][无 loader] " + line));
+        OUT.println("[协议探针][无 loader] 来源 = " + offline.source() + " 用缓存吗 = " + offline.fromCache()
+                + " 总包号 = " + offline.tables().total());
+
+        // 未命中：没导过的协议号要说「不存在，还没导过」，不能含糊地回一张空表就完事
+        PacketTableStore.tablesFor(protocol + 1, versionId, null,
+                line -> OUT.println("[协议探针][缓存未命中] " + line));
+        brokenCacheEvidence(protocol);
+        // 拿去连服的是「手上没有 loader」那条路读回来的表 —— 正是 M1 连别人的服务端时的取表方式
+        return offline.tables();
+    }
+
+    /** 坏文件的三条分支：首行协议号对不上、字段不足、包号不是数字 —— 都要照实喊出来而不是静默跳过。 */
+    private static void brokenCacheEvidence(int protocol) {
+        Consumer<String> say = line -> OUT.println("[协议探针][坏缓存] " + line);
+        try {
+            Path wrongHeader = PacketTableStore.fileFor(protocol + 2);
+            Files.writeString(wrongHeader, "#msc-packet-tables protocol=" + (protocol + 3)
+                    + " version=假表\nlogin\tCLIENTBOUND\t0x00\t0\tminecraft:fake\n", StandardCharsets.UTF_8);
+            OUT.println("[协议探针][坏缓存] 首行 protocol 与文件名不符的那份，load() 结果 = 总数 "
+                    + PacketTableStore.load(protocol + 2, say).total());
+            Path junk = PacketTableStore.fileFor(protocol + 3);
+            Files.writeString(junk, "#msc-packet-tables protocol=" + (protocol + 3) + " version=假表\n"
+                    + "只有三个字段\t啊\t哈\n"
+                    + "login\tCLIENTBOUND\t0xzz\t不是数字\tminecraft:x\n"
+                    + "login\tSERVERBOUND\t0x00\t0\tminecraft:hello\n"
+                    + "login\tUNKNOWN\t0x01\t1\tminecraft:hello\n"
+                    + "game\tCLIENTBOUND\t0x0f\t16\tminecraft:liar\n", StandardCharsets.UTF_8);
+            PacketTables half = PacketTableStore.load(protocol + 3, say);
+            OUT.println("[协议探针][坏缓存] 混着坏行的那份：读回来 " + half.total() + " 个，分状态 = "
+                    + PacketTableStore.counts(half) + "；补零的 0x00/id=0 不该喊，自相矛盾的 0x0f/id=16 该喊并按 id 取"
+                    + "：game 16 号 = " + half.clientboundName("game", 16)
+                    + "，方向不认识的 login 1 号 = " + half.clientboundName("login", 1));
+            Files.deleteIfExists(wrongHeader);
+            Files.deleteIfExists(junk);
+            OUT.println("[协议探针][坏缓存] 两个假文件已删除，缓存目录剩下 = " + cacheDirListing());
+        } catch (IOException failure) {
+            say.accept("假缓存文件写不出去 = " + failure.getMessage() + "（这三条分支本轮未取到）");
+        }
+    }
+
+    private static String cacheDirListing() {
+        try (var files = Files.list(PacketTableStore.dir())) {
+            return files.map(path -> path.getFileName() + "(" + path.toFile().length() + " 字节)")
+                    .sorted().toList().toString();
+        } catch (IOException unreadable) {
+            return "列不出来：" + unreadable.getMessage();
+        }
+    }
+
+    /** 两张表逐包比：先比每个状态每一侧的个数，再把对不上的 (状态/方向/包号) 列出来。 */
+    private static String diffTables(PacketTables a, PacketTables b) {
+        StringBuilder text = new StringBuilder();
+        for (Map.Entry<String, Map<Integer, String>> side : sides(a)) {
+            String state = side.getKey();
+            String flow = state.endsWith("#CLIENTBOUND") ? "CLIENTBOUND" : "SERVERBOUND";
+            String bare = state.substring(0, state.length() - flow.length() - 1);
+            Map<Integer, String> other = flow.equals("CLIENTBOUND")
+                    ? b.clientbound().get(bare) : b.serverbound().get(bare);
+            Map<Integer, String> mine = side.getValue();
+            int otherSize = other == null ? 0 : other.size();
+            if (mine.size() != otherSize) {
+                text.append(bare).append('/').append(flow).append(" 个数 ").append(mine.size())
+                        .append(" vs ").append(otherSize).append("；");
+            }
+            if (other == null) {
+                text.append(bare).append('/').append(flow).append(" 盘上整侧缺失；");
+                continue;
+            }
+            for (Map.Entry<Integer, String> entry : mine.entrySet()) {
+                String back = other.get(entry.getKey());
+                if (back == null) {
+                    text.append(bare).append('/').append(flow).append(" 0x")
+                            .append(Integer.toHexString(entry.getKey())).append(" 盘上无此号；");
+                } else if (!back.equals(entry.getValue())) {
+                    text.append(bare).append('/').append(flow).append(" 0x")
+                            .append(Integer.toHexString(entry.getKey())).append(" 实时=")
+                            .append(entry.getValue()).append(" 盘上=").append(back).append('；');
+                }
+            }
+        }
+        return text.isEmpty() ? "每个状态的个数、每个包号对应的名字全部一致（共 " + a.total() + " 个包号）"
+                : "有出入：" + text;
+    }
+
+    /** 把两张方向的表拉成 {@code 状态#方向 -> 包号表}，好一次比完。 */
+    private static List<Map.Entry<String, Map<Integer, String>>> sides(PacketTables tables) {
+        List<Map.Entry<String, Map<Integer, String>>> all = new java.util.ArrayList<>();
+        tables.clientbound().forEach((state, ids) -> all.add(Map.entry(state + "#CLIENTBOUND", ids)));
+        tables.serverbound().forEach((state, ids) -> all.add(Map.entry(state + "#SERVERBOUND", ids)));
+        return all;
+    }
+
+    /**
+     * MSC 真正会发出去的那几包（{@code ProtocolClient} 与 {@code PlaySession} 里查的号）。
+     * 缓存里少任意一条，离线连服就会在半路停下来说「表中无」，所以这几条必须逐个点名。
+     */
+    private static final List<String[]> SENT_PACKETS = List.of(
+            new String[] {"login", "minecraft:hello"},
+            new String[] {"login", "minecraft:login_acknowledged"},
+            new String[] {"login", "minecraft:custom_query_answer"},
+            new String[] {"configuration", "minecraft:keep_alive"},
+            new String[] {"configuration", "minecraft:pong"},
+            new String[] {"configuration", "minecraft:custom_payload"},
+            new String[] {"configuration", "minecraft:select_known_packs"},
+            new String[] {"configuration", "minecraft:finish_configuration"},
+            new String[] {"game", "minecraft:keep_alive"},
+            new String[] {"game", "minecraft:accept_teleportation"},
+            new String[] {"game", "minecraft:chat"},
+            new String[] {"game", "minecraft:chat_command"},
+            new String[] {"game", "minecraft:chat_ack"},
+            new String[] {"game", "minecraft:client_information"},
+            new String[] {"game", "minecraft:chunk_batch_received"},
+            new String[] {"game", "minecraft:move_player_pos"},
+            new String[] {"game", "minecraft:move_player_pos_rot"},
+            new String[] {"game", "minecraft:move_player_rot"},
+            new String[] {"game", "minecraft:move_player_status_only"},
+            new String[] {"game", "minecraft:player_command"});
+
     /** 内存里的探针条目：端口、离线模式、不自动加入都是自己钉的，不受用户已有条目影响。 */
     private static ServerProfile probeProfile() {
         ServerProfile profile = new ServerProfile();
@@ -90,8 +251,8 @@ public final class ProtocolProbe {
         profile.setHeapMb(1024);
         profile.setFocusPlayer("MscProbePlayer");
         profile.setAutoJoinFocusPlayer(false);
-        // 探针玩家要 OP：非 OP 的玩家连 /list、/say 都会被分发器藏掉（实测回 command.unknown.command），
-        // 那样测不出「命令真的执行了」这条结论
+        // 探针玩家要 OP：/list、/say 这类命令发给非 OP 时服务端按「没这条命令」处理，看不到执行结果。
+        // 下面 play 段故意发一条真不存在的命令当对照组，两边一起看才分得清「无权限」和「真不存在」。
         profile.setFocusPlayerOp(true);
         // 探针玩家没有 Mojang 会话，也不签聊天：这两项开着的话服务端一定踢人，测的就不是协议栈了
         profile.setOnlineMode(false);
@@ -138,15 +299,14 @@ public final class ProtocolProbe {
      * 命令与聊天的回话都从服务端来，所以每条都打原文，不替它总结。
      */
     private static void playRound(PlaySession session) {
-        OUT.println("[协议探针][play] 进 play：包号一律查注册表，MSC 不猜");
+        OUT.println("[协议探针][play] 进 play：包号一律查表 —— 本轮这张表是从盘上缓存读回来的，MSC 不猜");
         long open = System.currentTimeMillis();
         try {
             session.sendClientInformation("zh-cn");
             session.pumpUntil(open + 2_500, 200);
             OUT.println("[协议探针][play] 站定 = " + session.describeState());
 
-            // 四条命令各测一条路径：普通玩家能跑的、会走 disguised_chat 的、
-            // 需要权限而被分发器藏起来的（探针玩家不是 OP）、服务端根本不认的
+            // 四条命令各测一条路径：要服务端回名单的、走 disguised_chat 的、会广播给全服的、服务端根本不认的
             session.sendCommand("list");
             session.pumpUntil(System.currentTimeMillis() + 800, 100);
             session.sendCommand("me 探针举了举手");

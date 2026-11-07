@@ -18,6 +18,8 @@ public final class ClientSettingsScreen extends SettingsPageScreen {
 
     @Override
     protected void build() {
+        addButton(Lang.t("client.onlineLogin"), () -> window.push(new LoginOptionsScreen()));
+        addButton(Lang.t("client.resourcePacks"), () -> window.push(new ResourcePacksScreen(true)));
         addPair(option(Lang.t("client.music"), () -> window.push(new SoundSettingsScreen()))
                         .setTooltip(Lang.t("client.tip.music")),
                 option(Lang.t("client.accessibility"), () -> window.push(new AccessibilitySettingsScreen()))
@@ -26,7 +28,11 @@ public final class ClientSettingsScreen extends SettingsPageScreen {
             GlobalSettings shared = GlobalSettings.shared();
             shared.setTooltips(!shared.tooltips());
         });
-        addHalf(tooltipButton.setTooltip(Lang.t("client.tip.tooltips")));
+        addPair(option(Lang.t("client.controls"), () -> window.push(new ControlsScreen()))
+                        .setTooltip(Lang.t("client.tip.controls")),
+                tooltipButton.setTooltip(Lang.t("client.tip.tooltips")));
+        addHalf(option(Lang.t("client.video"), () -> window.push(new ClientVideoSettingsScreen()))
+                .setTooltip(Lang.t("client.tip.video")));
     }
 
     @Override

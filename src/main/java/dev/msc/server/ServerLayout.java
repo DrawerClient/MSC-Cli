@@ -30,7 +30,8 @@ public record ServerLayout(Path serverDir, Path bundleJar, String origin) {
                     configuredJar.isAbsolute() ? configuredJar : serverDir.resolve(configuredJar), origin);
         }
         origin = configuredDir == null ? "默认服务端目录（-Dmsc.server.dir 可改）" : "-Dmsc.server.dir 指定";
-        return new ServerLayout(serverDir, newestBundle(serverDir), origin + "；bundle 取 downloads/ 里最新的一个");
+        return new ServerLayout(serverDir, newestBundle(serverDir),
+                origin + "；bundle 按条目版本从 downloads/ 选 paper-<版本>-*.jar");
     }
 
     /**
@@ -67,6 +68,47 @@ public record ServerLayout(Path serverDir, Path bundleJar, String origin) {
             return Files.getLastModifiedTime(path).toMillis();
         } catch (IOException gone) {
             return 0L;
+        }
+    }
+
+    /**
+     * 条目写的那一版对应的 bundle：{@code downloads/paper-<version>-*.jar}，同版本多份取最新。
+     * 找不到就返回 null —— 不拿别的版本硬顶，版本号必须和真正起的那份 jar 对得上。
+     * {@code -Dmsc.server.jar} 显式指定时一律用指定那份（探针/调试需要绕过版本匹配）。
+     */
+    public Path bundleForVersion(String version) {
+        if (System.getProperty("msc.server.jar") != null) {
+            return bundleJar;
+        }
+        Path downloads = serverDir.resolve("downloads");
+        if (version == null || version.isBlank() || !Files.isDirectory(downloads)) {
+            return null;
+        }
+        String prefix = "paper-" + version + "-";
+        try (Stream<Path> jars = Files.list(downloads)) {
+            return jars.filter(path -> path.getFileName().toString().endsWith(".jar"))
+                    .filter(path -> path.getFileName().toString().startsWith(prefix))
+                    .max(Comparator.comparingLong(ServerLayout::lastModified))
+                    .orElse(null);
+        } catch (IOException unreadable) {
+            System.err.println("[MSC] downloads/ 读不动: " + unreadable);
+            return null;
+        }
+    }
+
+    /** downloads/ 里现有哪些 bundle，开服失败时原样念给用户听。 */
+    public List<String> availableBundles() {
+        Path downloads = serverDir.resolve("downloads");
+        if (!Files.isDirectory(downloads)) {
+            return List.of();
+        }
+        try (Stream<Path> jars = Files.list(downloads)) {
+            return jars.filter(path -> path.getFileName().toString().endsWith(".jar"))
+                    .map(path -> path.getFileName().toString())
+                    .sorted()
+                    .toList();
+        } catch (IOException unreadable) {
+            return List.of();
         }
     }
 

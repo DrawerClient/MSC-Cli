@@ -67,6 +67,22 @@ public final class ServerRunMain {
             abort(host, probe, 1);
         }
 
+        // 焦点服务端对外公布的牌子：改掉之后 status 回包里 version.name 以 PaperFocus 开头，
+        // 远程列表 ping 到本机时能认出这是 MSC 自己起的这台，不是又一台普通 Paper。
+        OUT.println("[MSC] " + host.publishFocusBrand());
+        // 这一行跟 ServerInstance 开服时打的那句同格式：MSC 自己这一版 + 服务端报的构建 + 协议号
+        OUT.println("[MSC] MSCFocus 版本 " + dev.msc.util.BuildInfo.VERSION + " - 内嵌服务端 "
+                + (host.publishedBuild() == null ? "未取到" : host.publishedBuild())
+                + " - 协议 " + dev.msc.protocol.MinecraftVersions.DEFAULT.protocol());
+        dev.msc.remote.RemotePing pinged = dev.msc.remote.RemotePing.fetch(
+                new dev.msc.remote.RemoteServerEntry("MSC 焦点服务端", "127.0.0.1", port),
+                dev.msc.protocol.MinecraftVersions.DEFAULT.protocol(), 5000);
+        OUT.println("[MSC] status 回包原话 = " + pinged.json());
+        OUT.println("[MSC] 读出来的牌子 = " + pinged.software()
+                + " | version.name = " + pinged.versionName()
+                + " | 人数 = " + pinged.online() + "/" + pinged.max()
+                + " | 失败 = " + pinged.error());
+
         host.sendConsoleCommand("version");
         Thread.sleep(3000);
         OUT.println("[MSC] 控制台转发正常，现在改走 API 停止服务器");

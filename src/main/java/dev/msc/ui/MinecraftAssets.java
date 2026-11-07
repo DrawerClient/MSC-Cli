@@ -251,8 +251,15 @@ public final class MinecraftAssets {
     /** MSC 自己打包的那一份；成套的贴图（panorama）只认这个来源，不能一半 1.12 一半 1.18。 */
     public Optional<Blob> bundled(String logicalPath) {
         try (InputStream in = MinecraftAssets.class.getResourceAsStream(BUNDLE_PREFIX + logicalPath)) {
+            if (in != null) {
+                return Optional.of(new Blob("MSC 内置 msc/" + logicalPath, in.readAllBytes()));
+            }
+        } catch (IOException unreadable) {
+            // 再试打包的 1.18 assets
+        }
+        try (InputStream in = MinecraftAssets.class.getResourceAsStream("/msc/assets/" + logicalPath)) {
             return in == null ? Optional.empty()
-                    : Optional.of(new Blob("MSC 内置 msc/" + logicalPath, in.readAllBytes()));
+                    : Optional.of(new Blob("MSC 内置 assets/" + logicalPath, in.readAllBytes()));
         } catch (IOException unreadable) {
             return Optional.empty();
         }
@@ -294,10 +301,11 @@ public final class MinecraftAssets {
         }
     }
 
-    /** 自己带的字体：微软雅黑（含中文）→ 文黑 → 宋体，本机装什么系统就用什么，不随 MSC 分发。 */
+    /** 自己带的字体：MS Gothic（中文/日文兜底）→ 微软雅黑 → 文黑 → 宋体，本机装什么就用什么。 */
     public static Optional<Path> discoverCjkFont() {
         String windows = System.getenv("WINDIR") != null ? System.getenv("WINDIR") : "C:/Windows";
-        for (String name : new String[] {"msyh.ttc", "simhei.ttf", "simsun.ttc", "NotoSansSC-VF.ttf"}) {
+        for (String name : new String[] {"msgothic.ttc", "YuGothM.ttc", "msyh.ttc", "simhei.ttf",
+                "simsun.ttc", "NotoSansSC-VF.ttf"}) {
             Path candidate = Path.of(windows, "Fonts", name);
             if (Files.isRegularFile(candidate)) {
                 return Optional.of(candidate);

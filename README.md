@@ -11,7 +11,7 @@ Fabric / Forge Mod。
 **服务端控制台**与**焦点视角**之间切，界面明文全在语言文件里；设置分**全局**与**服务端（Paper）**两面；
 协议层的编解码与状态机已实测**穿过 play 入口并跑满一轮**：探针玩家靠 MSC 自己写的 VarInt 帧一路走到
 `MscProbePlayer joined the game`，之后心跳 13/13、认领传送、`/list`·`/me`·`/say` 和无签名聊天都被服务端
-认账（见「协议层实测」）。同一条码现在接进了**生产路径**：条目勾了「自动加入」，起服的最后一步就把
+认账（见「协议层实测」）。同一条码现在接进了**生产路径**：条目勾了「自动加入」，开服的最后一步就把
 焦点玩家送进世界里站着（`phase=READY` 含这一步），运行台的「焦点视角」那一面摆的是它自己的状态与
 原始日志（见「焦点客户端接入实测」）。
 
@@ -31,27 +31,27 @@ cd /f/MSC
 export JAVA_HOME="C:/Users/Keri.KERINIA/.jdks/ms-21.0.10"
 
 ./gradlew.bat build                      # 编译 + 测试
-./gradlew.bat run                        # 默认 1.21.11；工作目录是 server/，内嵌起服所需的 JVM 参数已配好
+./gradlew.bat run                        # 默认 1.21.11；工作目录是 server/，内嵌开服所需的 JVM 参数已配好
 ./gradlew.bat run -Dmsc.version=1.20.1   # 切换目标版本
 ./gradlew.bat test
 # 无窗口自检：离屏渲染第 2 帧并导出 PNG，逐像素核对字体与按钮贴图
 # run 的工作目录是服务端目录，导出路径一律写绝对路径，否则会落进 server/
 ./gradlew.bat run -Dmsc.ui.hidden=true -Dmsc.ui.screen=main -Dmsc.ui.dump=F:/MSC/build/ui-main.png
-#   screen = main | servers | edit | run | plugins | settings | video | keys | security | paper | confirm | progress
+#   screen = main | servers | edit | run | plugins | settings | language | video | access | keys | security | sound | client | music | skin | chat | paper | confirm | progress
 #   -Dmsc.ui.focus.view=true 让运行台直接开在「焦点视角」那一面；-Dmsc.home 指到临时目录就不碰真实 ~/.msc
-# 焦点服务端 + 插件模块的端到端探针（不起界面，起服 → 载入 MscProbe → 热载入 MscProbeHot → 启停 → 停服 → 读卸载）
+# 焦点服务端 + 插件模块的端到端探针（不起界面，开服 → 载入 MscProbe → 热载入 MscProbeHot → 启停 → 停服 → 读卸载）
 ./gradlew.bat runFocusProbe
 # 探针插件本身（runFocusProbe 会自动带上；手动打也行）
 ./gradlew.bat probeMscProbeJar probeMscProbeHotJar
-#   MscProbe.jar → server/plugins/（起服时被 Paper 自动扫走）
+#   MscProbe.jar → server/plugins/（开服时被 Paper 自动扫走）
 #   MscProbeHot.jar → build/probe/（plugins/ 里没有，只有界面点「载入并启用」才能让它跑起来）
-# 自研协议栈的端到端探针：内嵌起服 → 抄服务端包号表 → status → 用自己的帧把探针玩家送进 play
+# 自研协议栈的端到端探针：内嵌开服 → 抄服务端包号表 → status → 用自己的帧把探针玩家送进 play
 # → 在 play 里站 14 秒：回心跳、认传送、发 4 条命令和 1 条聊天，最后拿服务端自己的编解码器双向对照
 ./gradlew.bat runProtocolProbe
 #   界面窗口开着时 jar 被 javaagent 钉住，加 -x jar 复用现成的 jar，别去杀用户窗口
 #   全量包号表几百行进 build/protocol-ids.txt，原始字节全进 build/protocol-probe.log
 #   -Dmsc.probe.port=25577 换端口（默认不碰 25565）
-# 焦点客户端端到端探针：走生产路径起服（条目勾了自动加入）→ LocalPlayerGateway 接入 →
+# 焦点客户端端到端探针：走生产路径开服（条目勾了自动加入）→ LocalPlayerGateway 接入 →
 # 从「界面那一侧」代玩家发命令与聊天，最后打服务端那边的回话做对照
 ./gradlew.bat runLocalPlayerProbe  # 日志建议重定向到 build/local-player-probe.log；默认端口 25578
 ```
@@ -89,7 +89,7 @@ src/main/java/dev/msc/protocol/   协议层（版本常量在这里）
 src/main/resources/
     msc-version.properties        构建时展开真实版本号
 src/main/java/dev/msc/server/     「焦点服务端」模块
-    ServerRunMain.java            驱动入口尖峰：起服 → 停服 → 收线程 → 测量 → halt
+    ServerRunMain.java            驱动入口尖峰：开服 → 停服 → 收线程 → 测量 → halt
     ServerInstance.java           运行门面：状态机 + 单线程 worker + 日志环 + 焦点客户端接入缝
     ServerModuleProbe.java        端到端探针（runFocusProbe），不带界面复现每一步
     ServerLayout.java             服务端目录与 bundle 的出处记账
@@ -105,7 +105,7 @@ src/main/java/dev/msc/server/     「焦点服务端」模块
     FocusGateway.java             焦点客户端的接入缝，未接入时如实报告
 src/main/java/dev/msc/bridge/     焦点客户端（「服务器运行」的另一半）
     LocalPlayerGateway.java       实现 FocusGateway：协议登录进 play + 后台线程泵包，命令与聊天走队列只在泵线程发
-    LocalPlayerProbe.java         端到端探针（runLocalPlayerProbe）：生产路径起服自动接入，再代玩家发命令与聊天
+    LocalPlayerProbe.java         端到端探针（runLocalPlayerProbe）：生产路径开服自动接入，再代玩家发命令与聊天
 src/main/java/dev/msc/agent/
     ExitPatch.java                ASM transformer：消掉 DedicatedServer.onServerExit 的 System.exit
 src/main/java/dev/msc/config/
@@ -119,14 +119,16 @@ src/main/java/dev/msc/ui/         界面层（GLFW 窗口 + 立即模式画布�
     GuiGraphics.java              画布原语：三段拉伸按钮、平铺、老版绿进度条、按纹理分批的字串、fit 截断
     MscFont.java                  拉丁像素字体 + MC 位图汉字 + 系统字体兜底，共用一条基线
     MinecraftAssets.java          素材出处记账：内置 → 本机 .minecraft → 程序化兜底
+    ProcessPanel.java             主界面右上角进程面板：服务端/焦点客户端、状态、进度、警告与变化轮播
     Panorama.java                 主界面天空盒：六面缺哪面用镜像补，补不出就退回静态图
     Notices.java                  左下角英文 log 式小提示，5 秒后淡出
     GuiButton.java                按钮面：字比面宽就截断，图标按钮按贴图原尺寸画
     screen/MainMenuScreen.java    旧 Forge 排布的主界面（设置那一行右边是退出游戏）
+    screen/LanguageScreen.java    语言选择：可滚的语言列表（只有字，没有按钮贴图）+ 强制 Unicode 字体 / 完成
     screen/ServerListScreen.java  焦点服务端列表（骨架照原版多人游戏服务器列表）
     screen/ServerEditScreen.java  新建 / 编辑服务端（骨架照原版创建 / 编辑世界）
     screen/FocusRunScreen.java    运行台：状态、进度、日志、控制台转发；右上角图标切控制台 / 焦点视角
-    screen/PluginScreen.java      插件页：磁盘与运行时两张表并一张，启停经 tick 线程
+    screen/PluginScreen.java      插件页：磁盘与运行时两张表并一张，启停经 tick 线程；页头报加载器状态，动作后自动回读、运行中每秒轮询
     screen/SettingsScreen.java    全局设置首页（两列半宽 + 整宽完成，排布照原版设置页）
     screen/VideoSettingsScreen.java  全景开关 + GUI 缩放（改完立刻重算窗口）
     screen/KeysSettingsScreen.java   当前真正生效的按键，改键未接线就照实说
@@ -135,9 +137,9 @@ src/main/java/dev/msc/ui/         界面层（GLFW 窗口 + 立即模式画布�
     screen/ConfirmScreen.java     退出游戏确认
     screen/PlaceholderScreen.java 进度条样式预览
 src/main/resources/msc/           打包的原版素材与字体（见「界面素材与字体」）
-src/main/resources/msc/lang/      界面词条：global.properties + zh_CN.properties（见「界面文字与语言」）
+src/main/resources/msc/lang/      界面词条：global.properties + <locale>.properties + languages 清单（见「界面文字与语言」）
 src/probe/java/dev/msc/probe/     探针插件（独立 source set，只靠本机 server/libraries 里的 paper-api 编译）
-    MscProbePlugin.java           进 plugins/，起服时被 Paper 自动扫走的那个
+    MscProbePlugin.java           进 plugins/，开服时被 Paper 自动扫走的那个
     MscProbeHotPlugin.java        jar 留在 build/probe/，只有「载入并启用」能让它运行
 src/test/java/dev/msc/            LangTest（词条读写与缺词条）、TimesTest（进位）、MinecraftVersionsTest、
                                   server/PluginJarParseTest（plugin.yml 平面解析的条数对照）、
@@ -201,13 +203,21 @@ src/test/java/dev/msc/            LangTest（词条读写与缺词条）、Times
 
 | 文件 | 装什么 |
 | --- | --- |
-| `global.properties` | 与语言无关的令牌：品牌字（`brand.*`）、原版版权声明与右侧版本行（`footer.copyright` / `footer.version`）、进度条角标（`progress.*`）、语言自己的名字（`lang.name.*`） |
-| `zh_CN.properties` | 所有界面文字（`menu.* / serverlist.* / edit.* / paper.* / run.* / phase.* / plugin.* / settings.* / video.* / keys.* / security.* / confirm.* / common.*`）、左下角小提示 `notice.*`、以及「已更改」那行 `footer.modified` |
+| `languages` | 语言清单：一行一个语言文件名（可带 `.properties`，`#` 开头是注释）。语言选择页只列这里点过名的语言；清单里有、磁盘上没有的会在左下角报 `language file missing: <代码>` |
+| `global.properties` | 与语言无关的令牌：品牌字（`brand.*`）、原版版权声明与右侧版本行（`footer.copyright` / `footer.version`）、进度条角标（`progress.*`） |
+| `<locale>.properties` | 一门语言的界面文字（`menu.* / serverlist.* / ...`）、左下角小提示 `notice.*`、「已更改」那行 `footer.modified`，以及**它自己的显示名** `language.display`（如 `简体中文 (中国大陆)` / `English (US)`） |
 
 查词顺序是 **当前语言 → global → 原样返回 key**。缺词条**不藏**：界面直接把 key 摆出来，同时 stderr 打
 `[MSC] 缺词条: ...`，进程退出时汇总成一行 `缺词条 N 条`，所以翻漏了什么一眼可见（`Lang.misses()`）。
-加一门语言 = 丢一个 `msc/lang/<locale>.properties`，`Lang.available()` 立刻多一项，设置页的语言按钮
-从「只有一种时拒绝切换并说明要做什么」变成能循环。
+加一门语言 = 放一个 `msc/lang/<locale>.properties`（里面写 `language.display`），再往 `languages` 加一行；
+`Lang.available()` 立刻多一项，语言选择页下次打开就有它。
+
+主界面那个地球图标和「设置 - 语言...」现在都进 **语言选择页**（不再点击直接循环切换）：
+版面照原版 —— 页头「语言...」、中间可滚的列表、列表下沿一句「翻译不一定 100% 准确」、
+底部「强制使用Unicode字体」与「完成」。列表里每行**只有字、没有按钮贴图**，悬停铺一层淡白、
+选中行套一圈细边；点一行立刻生效（原版也是选中即生效，不是选完再按完成），只有语言名保持母语写法。
+底部那个 Unicode 开关落在 `settings.properties` 的 `forceUnicode`：开了之后拉丁字符也走 MC 位图字库
+（`MscFont` 里现读，按一下下一帧就换字形），这就是原版「Force Unicode Font」的行为。
 
 两条刻意的例外：
 
@@ -248,10 +258,10 @@ Mojang 官方制品，素材与代码都动过。版权声明管「不许分发�
   上升、下降 / 左转、右转、抬头、低头、起飞），步距与转角各一枚滑条 —— 参数只在界面上调，代码里不留常数。
   **世界渲染还没开工**，所以这一面不画第一人称画面，只显示协议层确实看得见的东西。
 
-状态头那几行的规矩：**进度条只在有终点的活儿期间存在**（准备 / 起服 / 停服），跑完就撤，
+状态头那几行的规矩：**进度条只在有终点的活儿期间存在**（准备 / 开服 / 停服），跑完就撤，
 下一次有进度才回来；撤掉之后那一行换成「最近: 最后一次动作」，带着真实耗时。就绪或停了之后挂着
 一条 100% 的条子只是装饰。时长走 `Times.human`，超过 1000ms 就往前进位（`ms → s → min → h → d → m → y`），
-并且**在停服那一刻冻结**，下次起服从 0 走。
+并且**在停服那一刻冻结**，下次开服从 0 走。
 
 ## 已验证事实（2026-11-03 尖峰，Paper 1.21.11 build 132）
 
@@ -273,22 +283,22 @@ Mojang 官方制品，素材与代码都动过。版权声明管「不许分发�
 
 ## 插件载入实测（2026-11-03，`./gradlew runFocusProbe`，日志 `build/focus-probe2.log`）
 
-- **Paper 起服时就扫了 `plugins/`**，并把运行中的那份重映射进 `plugins/.paper-remapped/MscProbe.jar`。
+- **Paper 开服时就扫了 `plugins/`**，并把运行中的那份重映射进 `plugins/.paper-remapped/MscProbe.jar`。
   对同一个 jar 再调 `PluginManager.loadPlugin(File)` 只会得到
   `InvalidPluginException: Plugin didn't load any plugin providers?`。所以「载入并启用」先按 plugin.yml 的
   `name` 问过 `getPlugin(String)` 再决定做什么，实话是：
-  `MscProbe 服务端里已经装着并在运行，不需要「载入」——Paper 起服时就扫过 plugins/`。
+  `MscProbe 服务端里已经装着并在运行，不需要「载入」——Paper 开服时就扫过 plugins/`。
 - **`plugins/` 之外的 jar 能在运行中载入**：`build/probe/MscProbeHot.jar` → `已载入并启用 MscProbeHot`，
   插件列表从 1 个变 2 个，跑起来的那份落在 `plugins/.paper-remapped/unknown-origin/MscProbeHot-1793720117831.jar`。
   界面显示的 jar 路径因此可能不是用户丢进去的那个文件，列表里原样显示重映射后的路径。
 - **没有 reload API**：「停用再启用」只重跑 disable+enable，类还是老的；换了 jar 要生效只能停服再起。
-- 探针这一轮的计时：起服 26.5s（`Done (25.842s)!`），停服到 `phase=已停止` 约 40s，
+- 探针这一轮的计时：开服 26.5s（`Done (25.842s)!`），停服到 `phase=已停止` 约 40s，
   `等待 Server thread（tick 线程） 结束 = true`、`定点收线程 = 5 条`、log4j 后端关闭成功；
   `仍被钉住的 loader = [server]` 是内嵌的既有代价，见下一节。
 
 ## 内嵌生命周期与泄漏实测（2026-11-03，`./gradlew runServer`，日志 `spike_direct7/8.log`）
 
-首次跑通同进程「起服 → 停服 → 进程继续活着 → 测量」闭环。原始读数：
+首次跑通同进程「开服 → 停服 → 进程继续活着 → 测量」闭环。原始读数：
 
 | 阶段 | metaspace | loaded 类数 | 存活线程 |
 | --- | --- | --- | --- |
@@ -338,7 +348,7 @@ Mojang 官方制品，素材与代码都动过。版权声明管「不许分发�
   `ProtocolInfo$DetailsProvider`）里。
 - 枚举方式：`provider.details()` → `Details.listPackets(PacketVisitor)`，visitor 用动态代理接
   `accept(PacketType, int)`；`PacketType` 是 `record (PacketFlow flow, Identifier id)`，flow 反过来校验方向。
-- **MSC 因此不硬编码包号**：探针起服后先从服务端加载器把表抄下来，251 个号落
+- **MSC 因此不硬编码包号**：探针开服后先从服务端加载器把表抄下来，251 个号落
   `build/protocol-ids.txt`（`state  flow  hex  十进制  名字`）。表里没有的号只打不猜，回包直接不发。
 - 分布：handshake 1（`0x0 minecraft:intention`）｜status 2+2｜login 6+5｜configuration 20+10｜game 139+66。
 - login CLIENTBOUND `0x0 login_disconnect / 0x1 hello / 0x2 login_finished / 0x3 login_compression /
@@ -411,7 +421,7 @@ Mojang 官方制品，素材与代码都动过。版权声明管「不许分发�
   纯文本的直接出人话：`MSC 探针说话`、`探针举了举手`。**丑但真**，接语言表是后面的事。
 - **焦点玩家没权限时命令是「查无此令」**：非 OP 时 `/list`、`/say` 一律回
   `[translate:command.unknown.command]…[translate:command.context.here]`（Brigadier 把玩家看不见的命令藏掉），
-  只有 `/me` 能跑。MSC 因此起服前写 `ops.json`（`level=4`，只动焦点玩家那一行，别人的条目原样留着；
+  只有 `/me` 能跑。MSC 因此开服前写 `ops.json`（`level=4`，只动焦点玩家那一行，别人的条目原样留着；
   在线模式下拿不到真 UUID 就照实说不写）。界面上这条是服务端编辑页的「焦点玩家 OP 权限」开关。
 - **一轮的量级**：`收到 13483 个包`，其中区块/实体流式包占绝大多数（`level_chunk_with_light=401`、
   `entity_position_sync=467`、`rotate_head`、`block_update=124`…）。这些包**只计数不处理**，
@@ -479,7 +489,7 @@ Mojang 官方制品，素材与代码都动过。版权声明管「不许分发�
 ## 焦点客户端接入实测（2026-11-04，`./gradlew runLocalPlayerProbe`，原始日志 `build/local-player-probe.log`）
 
 这一节和上一节的区别是**谁在开车**：协议探针自己 new 协议栈；这里探针只造 `ServerInstance` +
-`LocalPlayerGateway`，其余全走生产路径 —— 条目勾了「自动加入」，attach 由起服线程做，命令与聊天从
+`LocalPlayerGateway`，其余全走生产路径 —— 条目勾了「自动加入」，attach 由开服线程做，命令与聊天从
 「界面那一侧」的方法（`sendCommand` / `sendChat`）交进去。服务端是 Paper 1.21.11 build 132，
 端口 25578，焦点玩家 `MscFocusPlayer`。
 
@@ -488,9 +498,9 @@ Mojang 官方制品，素材与代码都动过。版权声明管「不许分发�
   `MscFocusPlayer joined the game`、
   `MscFocusPlayer[/127.0.0.1:56065] logged in with entity id 114 at ([world]55.5, 72.0, 10.5)`；
   attach 的返回值 `在 play · MscFocusPlayer entityId=114，心跳由 msc-focus-player 线程回（进 play 耗时 3104ms）`，
-  整个起服 `服务端就绪，耗时 26s`。
+  整个开服 `服务端就绪，耗时 26s`。
 - **READY 现在含这一步**：原先 `phase = READY` 在 attach 之前，探针读到的是
-  `attached() = false` / `describe() = 还没接入` —— 那是同一个起服线程随后还要花几秒才填真的位置
+  `attached() = false` / `describe() = 还没接入` —— 那是同一个开服线程随后还要花几秒才填真的位置
   （这一次是 3104ms），状态栏亮一句假话。现在 attach 挪进 READY 之前（进度条那一段真在忙，
   「等服务端把世界加载完」后面接「焦点玩家进服中」），同一行读数是 `attached() = true`、
   `describe() = 在 play · MscFocusPlayer entityId=114`。
@@ -551,10 +561,10 @@ Mojang 官方制品，素材与代码都动过。版权声明管「不许分发�
   `[焦点·提权] …（等级 OWNERS=4、无视人数上限；内存里的表由服务端在 add 时自己落了一次盘，MSC 已按
   改动前那份原样写回 - 已按改动前 271 字节原样写回）`；改之后同一趟 `ops.json 就绪后 = 字节 271`，
   内容里没有焦点玩家那条。`[焦点·收回]` 那句同样带写回。
-- **起服时 ops.json 的修改时间本来就会变 —— 不是 MSC 干的**：`-Dmsc.probe.op=false` 那趟 MSC 一次都没碰
+- **开服时 ops.json 的修改时间本来就会变 —— 不是 MSC 干的**：`-Dmsc.probe.op=false` 那趟 MSC 一次都没碰
   ops 表（日志原话 `条目未勾「焦点玩家临时提权」，服务端内存与 ops.json 都不动`），文件照样从
   `09:47:16Z` 变成 `09:51:18Z`，字节数 271、内容与开服前逐字节相同 —— 写它的是 Paper 自己：
-  `DedicatedPlayerList.loadAndSaveFiles()` 起服时把每份表 load 一遍再 save 一遍。
+  `DedicatedPlayerList.loadAndSaveFiles()` 开服时把每份表 load 一遍再 save 一遍。
   所以探针的判词改成按**内容**判、不按时间判：`这一趟盘上的内容变了吗 = 没变 - 焦点玩家那条只在服务端
   内存里，服务端 add/remove 时各落一次盘，MSC 都按改动前那份写回`，另起一行
   `修改时间 = 动了（写回的就是同一份字节，见上一行）`。
@@ -570,17 +580,283 @@ Mojang 官方制品，素材与代码都动过。版权声明管「不许分发�
   顺手修掉一处假话：被踢之后那个网关的 `describe()` 原先一直停在「在 play」，现在跟着连接一起改口 ——
   `已断开（该名字由 MSC 焦点客户端临时接管 - 存档未改动，可稍后重新连接） · 收到 2137 个包 …`。
 
+## 万用客户端路线（2026-11-05 与用户逐条确认）
+
+定位仍然是**两半分开**：焦点服务端（内嵌 Paper + 焦点玩家）已经成形，这一节讲另一半 ——
+能连别人开的服务器的万用客户端。第一刀要的「能用」定为**遥测档**：连得上、发得出、看得见真实读数，
+**不渲染远程世界**。
+
+### 先讲卡在哪
+
+不是「客户端没写」，是**包号来源绑死在内嵌服务端上**：`PacketIdRegistry.read(serverLoader)` 反射的是
+**进程里正在跑的那台服务端**的 `<State>Protocols` 模板，`serverLoader == null` 时 `LocalPlayerGateway`
+直接拒连。这一条不解决，远程连接无从谈起。
+
+### M0 包号表离线化（运行时 oracle + 磁盘缓存）—— 半自动，EULA 与下载一律手动
+
+- `protocol/PacketTableStore.tablesFor(protocol, versionId, serverLoader, log)`：有 loader 就问服务端自己
+  （权威）并顺手更新盘上那份；没有 loader 就读 `<msc.home>/protocol/tables-<协议号>.tsv`；两条都空手
+  回一句「一张表都没有」并**不发任何包**。文件格式与探针导出的那份完全一样（首行元信息 + 每包一行
+  `state / flow / hex / id / name`，UTF-8），所以手改一份丢进缓存目录也能用。
+- 盘上没这张表要导：**本机已有该版本制品且 `eula.txt` 已经是 true** 才允许起一次内嵌 Paper 导表
+  （`server/PacketTableOracle.autoBootBlocker` 就是这道门，两条都不动盘上的东西：不下载、不写 eula.txt）；
+  门过了也不悄悄开服 —— 焦点服务端列表页最后一行那枚「导出包号表（需启动一次服务器）」点下去先弹确认页，
+  用户再点一次「开服并导表」才真的起。门没过就只把缺的那一条原话写进左下角浮条，什么都不做。
+- **版权与协议上 MSC 不当旁观者**（用户原话，这条不改）：导表这一步本质是开服务端，因此
+  EULA 必须用户亲手同意、制品下载不偷偷发生；界面把「要开服、要等多久、下多大的东西」写在按钮气泡里。
+- 焦点服务端在跑时走快路：阶段是 READY 就不起新服，直接用现成 `serverLoader` 就地抄表进缓存。
+- 验收：`ProtocolProbe` 的「实时表 vs 盘上表逐包对照」+ 用「手上没有 loader」那条路读回来的表真连一次服，
+  原话日志包括缓存命中否、导表耗时、导出包数、坏文件的三条分支。
+  跑法 `./gradlew runProtocolProbe`；门框与真导表另跑 `./gradlew runPacketTableOracleProbe`
+  （这条任务**不设** `-Dmsc.server.jar`，否则「downloads/ 里有没有这一版」这道门永远测不到）。
+
+**已做到（2026-11-05，`./gradlew runProtocolProbe runLocalPlayerProbe`）**：
+`dev.msc.protocol.PacketTableStore` 落地，取表只有 `tablesFor` 一个入口。这一趟的原话：实时读数 251 个包号
+（读表 211 毫秒，缓存写了 13067 字节），冷读回来 251 个，**逐包对照 = 每个状态的个数、每个包号对应的名字
+全部一致**；MSC 要发的 20 条包（login 3、configuration 5、game 12）在盘上那张表里逐个查得到号；然后用
+「手上没有 loader」那条路读回来的那张表连服，login→configuration→play 全走完（收到 14972 个包、
+心跳见 13 回 13、认传送 1、发命令 4、发聊天 1，服务端回话原样在日志里）。缓存不可用的三种说法也都跑了：
+没导过的协议号说「不存在（还没导过）」；首行协议号与文件名对不上说「按无表处理」并返回 0 个；混着坏行的
+那份「跳过 3 行读不懂的」只收 1 个 —— 方向不认识的那条丢掉，`0x00` 对 id=0 只是补零不喊，
+自相矛盾的 `0x0f` 对 id=16 会喊出来并按 id 列取。焦点客户端那条生产路径同步改了：`serverLoader == null`
+不再是拒连的理由，日志多一行「包号表来源 = 实时注册表（…）/ 缓存 …」，这一趟真跑的是 251 个包号 +
+在 play + 命令与走动照旧，`ops.json` 盘上内容依旧没变。单测三份：`PacketTableStoreTest`（往返 / 未命中 /
+坏首行 / 坏行 / 无 loader 落回缓存）、`PacketTableOracleTest`（门框三条分支，且拒绝那一步不许写 eula.txt）、
+`MinecraftVersionsTest`（服务端自报的版本串认不准就返回 null，不顶默认版本）。
+
+界面这一半同日也落了：焦点服务端列表页底部多一行铺满的「导出包号表（需启动一次服务器）」，
+三条路各说一句原话 —— 服务端在跑就当场抄（不重启），没跑且两道门都过就先弹确认页再开服抄停，
+门没过只报缺的那一条并什么都不做。活儿在后台线程上跑（开服抄停几十秒，界面线程不能等），
+跑的时候按钮禁着、字样换成「导出包号表中」，结果那句由 `tick()` 取回后进浮条，原话同时进日志环。
+`./gradlew runPacketTableOracleProbe` 那三扇门的全部门框原话 + 真导一次：251 个包号、读表 259 毫秒、
+缓存 13067 字节、整趟 73 秒，跑完无 loader 读回来 `move_player_pos = 0x1d`、`player_command = 0x29`、
+`hello = 0x0`。顺带修了构建脚本里的一处旧账：探针的 `msc.home`/idump/hotjar/scratch 还写死在 `build/` 下，
+而 `build/` 早就换成 `build-out/`（F: 是 exFAT，那个目录卡在删除待处理状态，建子目录一律拒绝访问），
+现在这些路径统一跟着 `layout.buildDirectory` 走。
+
+### M1 远程服务器列表与遥测连接
+
+- 数据结构**另起一份** `RemoteServerEntry`（host / port / 别名），**不塞进 `ServerProfile`**（用户确认）：
+  焦点条目带着临时提权与接管逻辑，不能和远程条目串味。
+- `bridge/RemoteConnection`：不碰 NMS，只复用 `ProtocolClient` + `PlaySession`。
+- 界面：主界面「多人客户端」→ 列表页（`server_selection` 骨架贴图已有）摆地址、版本、延迟、MOTD、favicon；
+  解析不出来的字段照实写「未解析」。
+- 列表页布局照搬原版多人游戏页，三处差别都有话说：**上排四枚而不是三枚**（多出最右的「MSC通道连接」，
+  备用，点进去是一页空白土块底，写着这里将来做什么）；**读数不自动发**（原版一开页就 ping，MSC 不自行碰
+  陌生主机，要问就按「刷新」，问出去的也只是 status 那一次握手，不登录）；**读不出的字段照实写「未解析」**，
+  连不上的那一行写服务端/系统给的原话。
+- 连上之后是遥测面（照 FocusRunScreen 排布）：自己坐标与视角、附近实体位置与计数、收到的聊天、
+  发命令与发聊天、会话账；页面上明写「本面不渲染远程世界」。
+- 验收：连一台**不是焦点服务端**的机器（本机另起一台换端口，或局域网真机），拿服务端侧原话。
+
+**已做到（2026-11-06，M1 前半：列表页与 status 读数）**：
+`protocol/Json`（自己写的严格 JSON 读手，读不懂就抛，不返回半截结构）、`remote/RemoteServerEntry`（+`Store`，
+一条一个 `.properties` 落在 `<msc.home>/remote-servers/`）、`remote/RemotePing`（把 status 回包摊成读数，
+字段读不出留 null）、`ui/screen/RemoteServerListScreen` 与 `RemoteServerEditScreen` 落地，主界面「多人客户端」
+那枚按钮改接 `openRemoteList()`。离屏出图逐张读过（1280x720、GUI 自动档 = 逻辑 640x360）：
+四条条目（含一条故意写长的中文名、一条空别名、一条没填地址）开页全是「未解析 - 按「刷新」才发 status 查询」+
+灰延迟条；按「刷新」后三行变红字 `连不上（端口没在听或被拒）- Connection refused: getsockopt`、延迟格变红叉，
+没填地址那行是 `条目没填地址，没东西可问`，空列表页则是「没有远程条目 - 按「添加服务器」加一条」+
+「刷新」灰着但点了有话说。「加入服务器 / 直接连接」这枚现在只喊
+`remote join not wired yet - the telemetry screen is the next slice`，不假装连上；「MSC通道连接」那页写着
+「未接线 - 专门的快捷联机通道，将来在这里不填条目也能连一台机器」。
+顺手改了两处：左下角英文浮条原先压在底部第一排按钮上，现在由界面报一个 `noticeFloor()`（远程列表页报
+按钮块上沿）；远程条目的 id 散列带上地址，别名相同的两台服不再互相顶掉文件。
+单测新增三份：`JsonTest`（嵌套/转义/空容器/坏输入逐条抛、报错带字符位置）、
+`RemotePingTest`（原版形状、组件树与 `contents`、`translate` 解不出时照实带 key、缺字段是 null 不是 0、
+数字写成字符串不接、favicon 三种坏法都不画假图、空地址不发一个包、`127.0.0.1:25599` 真拒接那句话）、
+`RemoteServerEntryTest`（往返、同名两条各占一个文件、按显示名排序、坏文件只跳这一条、端口拆法与
+`[::1]:25565`）。`./gradlew test` = 128 条全过。
+
+**已做到（2026-11-06，M1 前半补：编辑页按原版重排 + 两条输入规矩）**：
+拿 MSC 的编辑页和原版 1.21.4 的「编辑服务器信息」并排看过之后，这页改成：
+- **宽度收窄**成原版那一列（输入框和按钮都用 `GuiButton.FULL_WIDTH = 200`，逻辑像素），行距 31，
+  整块按屏高垂直居中，不再顶在一起；「完成 / 取消」保持并排各半宽。
+- **按钮名同步原版**：这页用 `common.done`（完成）与 `common.cancel`（取消）；焦点服务端那页的 `edit.save`
+  也从「保存」改成「完成」，以后所有界面统一用这套叫法。
+- **地址与端口拆成两栏**，端口栏存在时默认填 `25565`。
+- **两栏坚决不吃全角标点**（`GuiTextField.rejectsFullWidth()`）：全角字符在 `charTyped` 那一步就丢掉，
+  粘贴走 `insert` 同样逐字过滤，所以打字和粘贴都拦得住；丢过就在左下角英文浮条说
+  `full-width punctuation dropped - host and port take half-width only`，不闷着不管。端口栏另加 `onlyDigits()`，
+  只接数字。
+- **地址里出现英文冒号就把端口栏收起来**：那一格原地换成绿色的「端口已录入」（`§a` 分节符，MC 字体符系统已做完），
+  冒号删掉就恢复成输入框；冒号后面没有能读的端口时换成红色的「端口读不出 - 冒号后面要有 1-65535 的数字」。
+  判定按最后一个冒号拆，`[::1]:25565` 这种带括号的 IPv6 不会被拆坏。
+- **「完成」默认是暗的无效态**，三项都过了才亮：名称空 → 气泡写「先把服务器名称填上」，地址空 →
+  「先把服务器地址填上」，端口有问题 → 「端口没填，或不是 1-65535 的数字」/「服务器地址里有空格 - 地址不该带空格」。点了暗着的那枚不会没反应，
+  左下角给一句 `done stays dark until name, address and port all check out - see the tooltip on Done`。
+  门控逻辑抽成静态的 `missingField(...)` 与 `combined(...)`，因为离屏自检没法真往输入框里打字，
+  这两份逻辑得有单测直接喂字符串。
+离屏出图读过三张：空条目（三栏全空、端口预填 25565、「完成」暗 + 名称气泡）、地址栏填了
+`mc.example.org:25600`（端口栏收起、绿色「端口已录入」、「完成」亮）、只有名称填了（「完成」暗 +
+地址气泡）。单测再加一份 `RemoteServerEditScreenTest`（门控、冒号优先、全角打字与粘贴、端口只吃数字），
+`./gradlew test` = 133 条全过。
+
+**已做到（2026-11-06，M1 前半补二：用语书面化 + 默认名 + 原版延迟贴图）**：
+- **用语库书面化、官方化**（已记入长期记忆，之后所有界面文字按这条走）：远程列表页与编辑页的 tooltips
+  和明文全部改写成正式表达，用词照原版术语（`先把…填上` → `服务器名称未填写`、`只吃半角字符` →
+  `仅接受半角字符，全角标点将被忽略`、`按得动` → `方可提交`、`这一栏收起` → `本栏隐藏`）。
+  **网络与系统给的原话不翻译**（`Connection refused: getsockopt`、`connection timed out` 照实贴），
+  左下角英文 log 条不受这条影响。zh_CN / en_US / en_UK 三份同步改了 25 条。
+- **新建条目的服务器名称预填 `Minecraft Server`**（`remoteedit.default.name`，语言无关，放 `global.properties`）：
+  这个名字已被占用就依次试 `Minecraft Server (1)`、`(2)`，取第一个没被占的，由
+  `RemoteServerEntry.uniqueDisplayName(base, existing)` 算；比的是原样字符串，只差大小写算两个名字。
+  出图两张为证：空目录 → `Minecraft Server`；目录里已有同名条目 → `Minecraft Server (1)`。
+- **延迟格改用原版贴图**，不再自己画柱子：`ping_1..ping_5.png`（各 10x8）、`ping_unknown.png`、
+  `pinging.png`（10x39 = 五帧竖排，每帧占 8 行、第 8 行是帧间那一条近透明的分隔，最后一帧只剩 7 行，
+  取源矩形时按纹理高度夹住）。分档门槛照原版（&lt;40ms 五格、&lt;80 四格、&lt;120 三格、&lt;160 两格、其余一格），
+  档位号直接当 `ping_N` 的下标。状态：没查过 / 连不上 = `ping_unknown`（原版就是这么处理未知延迟的，
+  这两种情况第二行本来就长得不一样——一句「未解析」，一句服务端原话）；这一条的查询还在后台跑 =
+  `pinging` 逐帧动画（一秒一轮），同时第二行写「查询中」。
+  出图两张为证：开页未查 = 两行 `ping_unknown` + 「未解析」；按「刷新」后 = 没人听的端口那行已回到 `ping_unknown`
+  + 红色原话，只接话不回的端口那行还在转 `pinging` + 「查询中」。
+  顺手清掉一处谎话：`refreshPending` 那行注释写着「按钮字样换成查询中」，代码其实没做，现在改成说明真实行为。
+  单测加 `RemoteServerListScreenTest`（原版门槛逐档、档位号对应哪张贴图、五帧轮播不读到纹理外）与
+  `RemoteServerEntryTest` 两条默认名用例，`./gradlew test` = 133 条全过。
+  **未做到**：`ping_1..ping_5` 那几张当时只在单测里核对过下标，还没对着一台真会回 status 的机器画出来过；
+  这一条已经补上，见下面「M1 前半补三」。
+
+**已做到（2026-11-06，M1 前半补三：公布数据气泡 + 服务端名 + 双击单条刷新 + 不可回退弹窗 + 全程序书面化）**：
+- **鼠标指向延迟格那一侧，气泡摊开服务端公布的原始数据**（`published(...)`）：版本、公布的服务端软件、
+  公布的协议版本号、公布的人数、公布的玩家名（最多列 8 个，多了省略）、往返延迟、公布的描述；没查过写
+  「未解析 - 点击「刷新」后发送 status 查询」，查失败写服务端/系统给的原话。一行两格各管各的：左半截仍是
+  条目自身的说明，右半截（`STATUS_ZONE`）才是读数，两个气泡不会互相顶。
+- **ping 成功的人在人数底下那一行看到服务端名**（`softwareLine(...)`，画在延迟条左边）：`服务端 Paper`；
+  回包没公布就是 `服务端未公布`，不猜。认品牌的表在 `RemotePing.KNOWN_BRANDS`，优先读 `metadata` 里的
+  `software`/`brand`，其次看 `version.name` 前缀，裸版本号判为 `Vanilla`，认不出来留空 —— 只照实报服务端
+  自己公布的那一个词，不做延伸推测。
+- **双击条目只重问这一条**，点「刷新」仍是全表重问。`Window` 只派发 `GLFW_PRESS`，没有双击事件，
+  所以判定在界面里做（`isDoubleClick(...)`：同一行、400 毫秒内第二次按下）；`refreshOne` 只清这一条的读数、
+  只把这一条摆成查询中、只起一个后台线程，左下角英文条说 `status query sent for %s - only this entry is
+  re-queried`。
+- **不可回退的操作统一走红色「警告!」弹窗**（`ConfirmScreen.danger(...)`）：标题「警告!」红字，内容「此操作
+  不可逆，是否继续?」红字，底下「取消」「继续」并排（危险态下「继续」在右，常规确认态仍在左，两种态的按钮
+  各占半宽）。接上的地方：远程列表删条目、焦点服务端列表删条目、登出、按键页六枚单键恢复与「全部恢复」、
+  Paper 设置页清存储、存储页「全部重置」与每一行的重置。顺带修了两处：确认页点「继续」后界面没弹出去
+  （现在由 `continuePressed()` 统一 `window.pop()` 再回调，存储页导出回调里那枚重复的 pop 一并删掉）；
+  `remotelist.protocol.unknown` 代码里在引用、三份语言文件都没有这条（缺词条），补齐。
+- **全程序口语化明文与词条书面化**：语言文件改 15 条、Java 内联字面量改 28 处。`开服` → `启动服务器`、
+  `没在跑` → `未运行`、`抄` → `读取/导出`、`不摆` → `不显示`、`照实` → `如实`、`没东西可问` →
+  `无可查询内容`、`顶掉` → `覆盖` 等；**网络与系统给的原话不翻译**（`connection timed out`、
+  `Connection refused: getsockopt` 照实在「 - 」后面贴出），左下角英文 log 条不受这条影响。
+- **修了一处界面撒谎**（读图读出，不是测出来的）：`Tooltips` 遇到被压住的气泡会直接 return，于是点击那一行
+  之后气泡的文字冻在旧话上（还写着「未解析」），而那一行本身已经变成拒接原话。现在压住的只是这一枚的计时，
+  内容照样跟着读数换。
+- **核对方式**：本机起了一个一次性的 node status 应答端（`127.0.0.1:25591`，按原版 framing 回 Paper 形状的
+  status 包），造三条目（公布数据的 / 端口没人听的 / 未填地址的）离屏出图七张逐张读过 —— `服务端 Paper` 挂在
+  `7/100` 底下、五格绿延迟条、公布数据气泡（版本 `Paper 1.21.4-1000`、协议 774、玩家名 Steve、Alex、Notch、
+  往返延迟 0 毫秒、描述照贴）、双击只让 B 行转「查询中」而 A/C 仍是「未解析」、红色「警告!」弹窗、
+  选中 → 删除 → 继续 三步只干掉那一条且左下角回 `deleted B 没人听的端口`。**`ping_1..ping_5` 至此才算真画出来过**。
+  `./gradlew test` = 137 条全过（新增 `TooltipsTest` 两条、`RemotePingTest` 两条）。
+
+**已做到（2026-11-06，M1 前半补四：焦点服务端对外公布 PaperFocus）**：
+- 目的：远程列表 ping 到本机时，那一行要能和外面随便一台 Paper 分开。服务端公布的牌子从 `Paper` 改成
+  **`PaperFocus`**，`version.name` 于是变成 `PaperFocus 1.21.11`。
+- 这条路只有一处可改，而且是实测出来的：status 里那行名字是 Paper 现场拼的
+  （`PaperServerListPingEventImpl` 构造 = `getServerModName() + " " + getServerVersion()`，javap 确认），
+  前一半只读 `io.papermc.paper.ServerBuildInfo.brandName()`，那个实例又被
+  `ServerBuildInfo$1Holder.INSTANCE` 这个 `static final Optional` 缓存着。三条更体面的路都堵死：
+  记录分量反射写不进去（实测 `IllegalAccessException: Can not set final ... field`）、
+  `java.util` 没开给反射（实测 `InaccessibleObjectException`，动不了 Optional 里面那一格）、
+  改 jar 里的 manifest 等于动别人下载的成品。剩下的只有 `EmbeddedPaperHost.publishFocusBrand()`：
+  按 `getRecordComponents()` 原样重建一份实现，只把 brandName 换成 `PaperFocus`，再用 Unsafe 越过
+  `final` 写回那个静态字段。`brandId` 与其余分量原样 —— Paper 内部认自己还是 Paper，变的只有对外那个词。
+  改不动就照实说没改成，不假装生效。调用点在 `ServerInstance` 就绪之后那一串日志里，同一进程起第二台时
+  不重复改，日志会写「已是 PaperFocus」。
+- 客户端这一侧跟着改了两处：`RemotePing.KNOWN_BRANDS` 认 `PaperFocus`，并且**牌子匹配改成取最长的那个**
+  —— 原来是命中前缀就返回，`PaperFocus 1.21.11` 会被 `Paper` 抢先认走，那样区分等于没做
+  （顺带 `Leaves` 不再被 `Leaf` 顶掉）。
+- 实测读数（`./gradlew runServer`，Java 21；原始日志 `build-out/brand-run.log` 第 72-74 行）：
+  `服务端公布的牌子: Paper -> PaperFocus（实例 io.papermc.paper.ServerBuildInfoImpl，缓存字段 Holder.INSTANCE）`、
+  status 回包原话
+  `{"description":"MSC 服务器运行模式","players":{"max":20,"online":0},"version":{"name":"PaperFocus 1.21.11","protocol":774}}`、
+  MSC 自己读出来 `读出来的牌子 = PaperFocus | version.name = PaperFocus 1.21.11 | 人数 = 0/20 | 失败 = null`。
+  **说清边界**：改的只有对外公布的那个词。控制台 `/version` 仍报 Paper 自己的构建行
+  （`This server is running Paper version 1.21.11-132-ver/1.21.11@c5eb079`），`Bukkit.getVersion()` 也没变 ——
+  那两处是构建信息，不是「服务端名称显示」，跟着改就是撒谎。
+- 单测在 `RemotePingTest.readsOnlyTheSoftwareTheServerPublished` 里加了四条：`PaperFocus 1.21.11` → `PaperFocus`、
+  `Paper 1.21.11` → `Paper`、`Leaves 1.21.4` → `Leaves`。`./gradlew test` = 138 条全过。
+- 顺手补了上一轮书面化漏掉的中文分隔点：`src/main/java` 里还有 29 个 `·`（探针日志、焦点玩家的状态行、
+  `[焦点·接管]` 那类标签、`ProcessPanel` 与 `PluginJar` 的行），全部换成半角 `-`；
+  `LocalPlayerProbe` 里按 `焦点·接管` 匹配日志的那处跟着一起改。
+  守卫也补了一条：`LangTest.noChineseBulletSeparatorInSource` 扫源码，`·` 再出现就红。
+
+**已做到（2026-11-06，M1 前半补五：MSC 自己的界面与日志加一行 MSCFocus 版本）**：
+
+- 先量功能占比，用它决定要不要改名（用户 2026-11-06：「查看 paper 的功能占比，如果极高则是 PaperFocus，
+  如果不太高则是 MSCFocus」）。跑起来的服务端加载 9,983 个类（`net/minecraft` 7,213、`org/bukkit` 935、
+  `ca/spottedleaf` 870、`io/papermc` 835、`com/destroystokyo` 66、`org/spigotmc` 11），
+  MSC 自有 111 个类 / 22,550 行，其中玩法逻辑 0 行；MSC 对服务端运行时的改动只有三处 ——
+  内嵌宿主（类加载与生命周期）、`ServerBuildInfo` 那一个静态字段、`ExitPatch` 只替换 `System.exit`。
+  约 1:90，按上面那条判据算「极高」，所以对外公布的牌子**保持 `PaperFocus`，不改叫 MSCFocus**。
+- 普通客户端 F3 那一行的来源也确认了：那一行读的就是服务端在 configuration 阶段原样发过去的字符串，
+  实测发出去的是 `0a 5061706572466f637573` → `PaperFocus`（`build-out/visible-run3.log` 第 104 行），
+  所以它从补四起就已经跟着变了。**边界**：原版 F3 那一行只装得下服务端自报的一个字符串，服务端加不了第二行；
+  `/version` 与 `Bukkit.getVersion()` 是 Paper 的构建信息，改它要动第三方 jar，没动。
+- MSC 这一侧新增的一行是 `MSCFocus 版本 <MSC 版本> - 内嵌服务端 <牌子 版本 构建号> - 协议 <号>`，三段各有来源：
+  MSC 版本读 `msc-version.properties`（`dev.msc.util.BuildInfo`，这一轮从 `dev.msc.client` 挪过来 ——
+  服务端模块要读它，不能让 `server` 反向依赖 `client`）；服务端那三段由 `EmbeddedPaperHost.publishedBuild()`
+  从 `ServerBuildInfo` 的 `brandName` / `minecraftVersionName` / `buildNumber` 三格读，
+  不从 `Bukkit.getVersion()` 那种整串里猜；协议号取 `MinecraftVersions.DEFAULT`。
+  读不到就写「未取到」，不拿条目里的目标版本冒充跑起来的东西。
+- 落点三处：`ServerInstance` 就绪后那条日志、`ServerRunMain` 无界面探针里同格式的一行、
+  `FocusRunScreen` 顶部第 6 行（摆在分面之前，控制台面与焦点视角面都有）。日志保持固定中文，
+  界面走词条 `run.focusbuild` / `run.focusbuild.unknown`（三份语言文件各一条）。
+- 版面代价照实说：顶上那一叠从 5 行变 6 行，`FocusRunScreen.BODY_TOP` 由 94 抬到 104，日志框少一行。
+  两面都离屏出图读过：`build-out/ui-focusbuild-console.png`、`build-out/ui-focusbuild-focus.png`，没有压线。
+- `./gradlew test` = 139 条全过（`LangTest` 的字面量 key 守卫覆盖新词条）。
+  **还没抓到的**：真开服后那一行的原始读数（带构建号 132 的那版）—— 服务端目录锁被使用者自己起的
+  MSC 窗口占着，探针进不去；等锁空出来跑 `./gradlew runServer` 补抄。
+
+
+### M2 加密握手 + 正版会话（聊天签名**暂后**，不是搁死）
+
+- `encryption_request` → RSA 公钥校验 → 共享密钥 → AES/CFB8 装上 `PacketChannel` → `encryption_shared` →
+  `sessionserver.mojang.com/session/minecraft/join`；把已有的 `auth/MicrosoftAuth` token 接进协议。
+- 失败原因逐条照实：无会话 / 服务端要求加密 / token 过期 / 公钥校验不过。
+- 这一阶段不做签名链，`player_chat` 尾巴那 38 字节继续照实报「未解」；服务端在强制签名的服上怎么对待
+  自己发的话，读数原样摆出来，不圆。**签名排在 M2 之后要做**（用户 2026-11-05：「暂时不考虑」，不是放弃）。
+- 验收：先连一台 `online-mode=true` 的本机服拿 `login_success`；公网服由用户指定地址，MSC 不自行碰陌生主机。
+
+### M3 版本策略：只做已验证的窄带
+
+- 只声明 1.21.x 里实测过的档；其余一律「未登记，不猜号」并把已登记的列出来（话术现成）。
+- `VERIFIED_PLAY_LAYOUTS` 每扩一档都要配一次真连接验收，不写「理论上支持」。
+
+### M4 远程区块解析与世界渲染 —— 明确不排期
+
+强依赖方块/物品贴图与模型资产；按既定规矩素材由用户准备与修复，MSC 不代做、不转码、不分发。
+等 M1–M3 稳定再谈，现在只当未开工的长期轨道记着。
+
+### 提前说清的三条风险
+
+1. 遥测面容易被当成半成品客户端 —— 界面文案要直说这是遥测，不画假画面。
+2. 首连远程服可能触发导表：慢、要开服、可能要先下制品，这一切都得在用户同意之后才发生。
+3. 只做加密不做签名期间，在强制签名的服务器上会留下「连上了但话没送达」的中间态 —— 靠读数暴露，不靠掩盖。
+
+## 记下来的未来项
+
+- **可更改热键绑定**：仿原版「控制」页，键位能改、能落盘；现在 `KeysSettingsScreen` 只是只读清单。
+- **可切换的悬浮游戏画面窗口**：世界画面能脱离主窗口单独悬浮，用来边看服务端控制台边看世界。
+
+## 正版登录（规划，1 与 3 并行）
+
+- **1 正路**：Microsoft 设备码 → Xbox Live（XBL/XSTS）→ `api.minecraftservices.com` 拿 profile/access token → 协议加密握手（服务端 RSA 公钥加密共享密钥，AES/CFB8）→ `sessionserver.mojang.com/session/minecraft/join` → 在线服。需要新增 `dev.msc.auth` 与 `PacketChannel` 的加密切换；聊天签名（`enforce-secure-profile`）另算。
+- **3 本机豁免（调试后门）**：ASM agent 在 `ServerLoginPacketListenerImpl` 的 hello 分支上，对 `127.0.0.1/::1` 且 `-Dmsc.online.bypassLoopback=true` 时跳过加密与会话校验，直接按离线 profile 完成登录。默认关、只认 loopback、日志大声；它不替代 1，只是让「本机在线服」能调试。
+- 未做：聊天签名链、皮肤上传/披风、token 刷新之外的账号管理。
+
 ## 里程碑
 
 1. `dev.msc.server`：Paper 构建获取（fill API）→ 内嵌宿主 → 生命周期与日志转发（**已完成**，见上节实测）
 2. `dev.msc.protocol`：VarInt / PacketBuffer / handshake+status → 探针玩家进服 → play 心跳/认传送/
    聊天/执行命令（**已完成**，见「play 状态」一节；命令要能用得先把焦点玩家写进 `ops.json`）。
-   未做：移动包、区块与实体解析、聊天签名、加密
+   未做：区块与实体解析、加密；**移动与视角包已完成**（见「走动、临时提权与 ops.json」一节）；
+   聊天签名排在万用客户端 M2 之后。
 3. `dev.msc.bridge`：焦点客户端接进生产路径 —— **协议通道已完成**（自动加入 → 进 play → 代玩家发命令与
    聊天，见「焦点客户端接入实测」）。未做：`ServerPlayer` **对象特权通道**（不经 socket 在进程里造玩家）、
    移动包
 4. `dev.msc.engine`：LWJGL 窗口与 GL 主界面，接「服务器运行」入口 —— **主界面已完成**（在 `dev.msc.ui`），
-   「加入服务端」的实际起服动作接在里程碑 1/2/3 的宿主、协议层与焦点客户端上；方块与实体渲染未开工
+   「加入服务端」的实际开服动作接在里程碑 1/2/3 的宿主、协议层与焦点客户端上；方块与实体渲染未开工
 5. 官方客户端闭环：自动加入本机 Paper，作为插件行为的可视验证台
 
 `server/` 已被 `.gitignore` 排除（内含 Mojang 版权制品，不要提交）。

@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.function.Supplier;
 
 import dev.msc.i18n.Lang;
+import dev.msc.protocol.MinecraftVersions;
 import dev.msc.server.FocusGateway;
 import dev.msc.server.FocusTarget;
 import dev.msc.server.ServerInstance;
@@ -18,6 +19,7 @@ import dev.msc.ui.Screen;
 import dev.msc.ui.UiColors;
 import dev.msc.ui.UiTextures;
 import dev.msc.ui.WidgetTip;
+import dev.msc.util.BuildInfo;
 import dev.msc.util.Times;
 
 /**
@@ -34,25 +36,72 @@ import dev.msc.util.Times;
  * 走动那一叠的步距与转角是界面上可调的两枚滑条，不是写死在代码里的常数：
  * 点了才发一个包，服务端纠回新坐标后下一包跟着新坐标走（见 {@code LocalPlayerGateway}）。
  *
- * 进度条只在「有一段活儿正在跑」时存在：准备、起服、停服都有终点，值得给条子；
+ * 进度条只在「有一段活儿正在跑」时存在：准备、开服、停服都有终点，值得给条子；
  * 就绪或停了之后挂着一条 100% 的条子只是装饰，撤掉，把那一行让给最后一次动作的耗时。
- * 运行时长在服务端停下那一刻定格（ServerInstance 里冻的），下次起服从 0 走。
+ * 运行时长在服务端停下那一刻定格（ServerInstance 里冻的），下次开服从 0 走。
  */
 public final class FocusRunScreen extends Screen {
     private static final int LOG_ROW = 10;
     /** 图标按钮按贴图原尺寸画，20 逻辑像素会把 24x24 压糊。 */
     private static final int ICON_SIZE = 26;
-    private static final int BODY_TOP = 94;
-    private static final int BODY_BOTTOM_OFFSET = 82;
+    /** 顶上那一叠一共六行（最后一行是 MSCFocus 版本），日志框得给它让出 10 像素。 */
+    private static final int BODY_TOP = 104;
+    private static final int BODY_BOTTOM_OFFSET = 94;
+    /** 过滤按钮 20x20，和输入框同高。 */
+    private static final int FILTER_SIZE = 20;
     /** 走动那一叠里行与行、按钮与滑条之间的缝。 */
     private static final int STRIP_GAP = 2;
     /** 滑条至少留这么宽：再窄「步距: 1.00 格」这行字就摆不下了。 */
     private static final int SLIDER_MIN_WIDTH = 96;
 
+    private enum LogFilter {
+        ALL("run.filter.all"),
+        NO_HEARTBEAT("run.filter.noheartbeat"),
+        SERVER_ONLY("run.filter.server"),
+        WARN_ERROR("run.filter.warnerror"),
+        ERROR_ONLY("run.filter.error");
+
+        private final String key;
+
+        LogFilter(String key) {
+            this.key = key;
+        }
+
+        LogFilter next() {
+            LogFilter[] values = values();
+            return values[(ordinal() + 1) % values.length];
+        }
+
+        boolean accepts(String line) {
+            boolean heartbeat = line.contains("心跳") || line.contains("keep_alive")
+                    || line.contains("keepalive");
+            boolean warning = line.contains("WARN") || line.contains("ERROR")
+                    || line.contains("警告") || line.contains("错误")
+                    || line.contains("Exception");
+            return switch (this) {
+                case ALL -> true;
+                case NO_HEARTBEAT -> !heartbeat;
+                case SERVER_ONLY -> !heartbeat
+                        && (line.startsWith("<<") || line.contains("服务端"));
+                case WARN_ERROR -> warning;
+                case ERROR_ONLY -> line.contains("ERROR") || line.contains("错误")
+                        || line.contains("Exception");
+            };
+        }
+    }
+
     private final ServerInstance instance;
     private GuiTextField command;
     private GuiButton viewButton;
+    private GuiButton tasksButton;
+    private GuiButton filterButton;
+    /** 控制台输入历史（旧 → 新）；上下键翻。 */
+    private final List<String> commandHistory = new ArrayList<>();
+    private int historyIndex = -1;
+    private String historyDraft = "";
+    private LogFilter logFilter = LogFilter.ALL;
     private GuiButton pluginsButton;
+    private GuiButton worldButton;
     private GuiButton refreshButton;
     private GuiButton stopButton;
     private GuiButton backButton;
@@ -69,6 +118,8 @@ public final class FocusRunScreen extends Screen {
 
     private List<String> logLines = List.of();
     private String facts = "";
+    /** 服务端自己报的构建；null = 还没开服，这一行要照实说未起，不拿条目的目标版本顶上。 */
+    private String focusBuild;
     private String tickState = "";
     private long lastReadMs;
     /** false = 服务端控制台，true = 焦点视角。 */
@@ -88,16 +139,29 @@ public final class FocusRunScreen extends Screen {
 
     @Override
     protected void init() {
-        command = new GuiTextField(width / 2 - 150, height - 74, 300, "");
+        command = new GuiTextField(width / 2 - 150, height - 86, 300, "");
         command.onSubmit(this::sendCommand);
+        filterButton = new GuiButton(command.x() + command.width() + 4, command.y(),
+                FILTER_SIZE, FILTER_SIZE, "", this::cycleFilter)
+                        .setIcon("textures/gui/filter.png")
+                        .setTooltip(Lang.t(logFilter.key));
         viewButton = new GuiButton(width - 4 - ICON_SIZE, 4, ICON_SIZE, ICON_SIZE,
                 Lang.t("run.view.focus"), this::toggleView)
                         .setIcon(UiTextures.FOCUS_VIEW)
                         .setTooltip(Lang.t("run.tip.view"));
-        pluginsButton = new GuiButton(width / 2 - GuiButton.FULL_WIDTH / 2, height - 50,
-                GuiButton.HALF_WIDTH, Lang.t("run.plugins"), () -> window.push(new PluginScreen(instance)))
-                        .setTooltip(Lang.t("run.tip.plugins"));
-        refreshButton = new GuiButton(width / 2 + 2, height - 50, GuiButton.HALF_WIDTH,
+        tasksButton = new GuiButton(4, 4, ICON_SIZE, ICON_SIZE,
+                Lang.t("run.tasks"), () -> window.push(new FocusTasksScreen(instance)))
+                        .setIcon("textures/gui/focus_ops.png")
+                        .setTooltip(Lang.t("run.tip.tasks"));
+        // 这一行原先是两枚半宽按钮；「进入世界」要挤进来，所以拆成三枚等宽
+        int actionRow = height - 50;
+        int actionLeft = width / 2 - GuiButton.FULL_WIDTH / 2;
+        int third = (GuiButton.FULL_WIDTH - 4) / 3;
+        pluginsButton = new GuiButton(actionLeft, actionRow, third, Lang.t("run.plugins"),
+                () -> window.push(new PluginScreen(instance))).setTooltip(Lang.t("run.tip.plugins"));
+        worldButton = new GuiButton(actionLeft + third + 2, actionRow, third, Lang.t("run.world"),
+                this::openWorld).setTooltip(Lang.t("run.tip.world"));
+        refreshButton = new GuiButton(actionLeft + (third + 2) * 2, actionRow, third,
                 Lang.t("run.refresh"), this::readNow).setTooltip(Lang.t("run.tip.refresh"));
         stopButton = new GuiButton(width / 2 - GuiButton.FULL_WIDTH / 2, height - 26,
                 GuiButton.HALF_WIDTH, Lang.t("run.stop"), this::stop).setDangerTooltip(Lang.t("run.tip.stop"));
@@ -122,12 +186,57 @@ public final class FocusRunScreen extends Screen {
      * 开头是 {@code /} 当命令发（线上不带斜杠，服务端自己补），其余当聊天发。
      * 返回的那句是「排没排上」，服务端认不认要回来看日志 —— 命令没权限就是会被分发器藏掉。
      */
+    private void cycleFilter() {
+        logFilter = logFilter.next();
+        filterButton.setTooltip(Lang.t(logFilter.key));
+    }
+
+    private void rememberCommand(String line) {
+        if (commandHistory.isEmpty()
+                || !commandHistory.get(commandHistory.size() - 1).equals(line)) {
+            commandHistory.add(line);
+            while (commandHistory.size() > 50) {
+                commandHistory.remove(0);
+            }
+        }
+        historyIndex = -1;
+        historyDraft = "";
+    }
+
+    private boolean historyMove(boolean up) {
+        if (commandHistory.isEmpty()) {
+            return true;
+        }
+        if (up) {
+            if (historyIndex < 0) {
+                historyDraft = command.value();
+                historyIndex = 0;
+            } else if (historyIndex < commandHistory.size() - 1) {
+                historyIndex++;
+            }
+            command.setValue(commandHistory.get(commandHistory.size() - 1 - historyIndex));
+        } else {
+            if (historyIndex < 0) {
+                return true;
+            }
+            if (historyIndex > 0) {
+                historyIndex--;
+                command.setValue(commandHistory.get(commandHistory.size() - 1 - historyIndex));
+            } else {
+                historyIndex = -1;
+                command.setValue(historyDraft);
+            }
+        }
+        return true;
+    }
+
     private void sendCommand() {
         String line = command.value().trim();
         if (line.isEmpty()) {
             notice(Lang.t("notice.run.empty"));
             return;
         }
+        rememberCommand(line);
         FocusGateway gateway = instance.focusGateway();
         String result = !focusView ? instance.console(line)
                 : line.startsWith("/") ? gateway.sendCommand(line.substring(1)) : gateway.sendChat(line);
@@ -142,8 +251,23 @@ public final class FocusRunScreen extends Screen {
     private void readNow() {
         lastReadMs = System.currentTimeMillis();
         facts = instance.describeRunning();
+        focusBuild = instance.publishedBuild();
         tickState = instance.tickThreadState();
         logLines = instance.tail(200);
+        worldButton.setEnabled(instance.focusGateway().attached());
+        ServerInstance.Phase phase = instance.phase();
+        stopButton.setEnabled(phase == ServerInstance.Phase.PREPARING
+                || phase == ServerInstance.Phase.STARTING
+                || phase == ServerInstance.Phase.READY);
+    }
+
+    /** 焦点玩家没在 play 里就不进世界：没有坐标基准，画面只能从原点瞎飞。 */
+    private void openWorld() {
+        if (!instance.focusGateway().attached()) {
+            noticeWarn(Lang.t("run.why.noworld"));
+            return;
+        }
+        window.push(new PlayScreen(instance));
     }
 
     /** 读数每半秒重取一次：反射问服务端要状态这事不能放进每帧。 */
@@ -167,7 +291,7 @@ public final class FocusRunScreen extends Screen {
 
         if (status.showProgress()) {
             graphics.progressBar(width / 2 - 150, 38, 260, 10, status.progress());
-            // 内嵌模式下服务端不汇报百分比，只有起服中这一段是估计值，标清楚免得被当成读数
+            // 内嵌模式下服务端不汇报百分比，只有开服中这一段是估计值，标清楚免得被当成读数
             graphics.text(Lang.t(status.progressEstimated() ? "progress.estimated"
                             : status.progress() >= 1.0 ? "progress.full" : "progress.none"),
                     width / 2 + 114, 39, UiColors.DIM);
@@ -177,6 +301,10 @@ public final class FocusRunScreen extends Screen {
                     width / 2, 40, 8, UiColors.DIM, false);
         }
         graphics.text(graphics.fit(status.headline(), width - 16), 8, 52, UiColors.TEXT);
+        // 上面那行是服务端自己的状态，这一行是 MSC 这一版：两面的读法一样，所以摆在分面之前
+        graphics.text(graphics.fit(Lang.t("run.focusbuild", BuildInfo.VERSION,
+                        focusBuild == null ? Lang.t("run.focusbuild.unknown") : focusBuild,
+                        MinecraftVersions.DEFAULT.protocol()), width - 16), 8, 62, UiColors.DIM);
 
         // 按钮上写的是「点过去是哪一面」，图标底下那行写的是「现在在哪一面」
         viewButton.setLabel(Lang.t(focusView ? "run.view.console" : "run.view.focus"));
@@ -204,16 +332,20 @@ public final class FocusRunScreen extends Screen {
                 + "  |  " + Lang.t("run.tickthread", tickState)
                 + "  |  " + Lang.t("run.exitpatch",
                 Lang.t(status.exitPatchArmed() ? "run.enabled" : "run.disabled")), width - 16),
-                8, 62, UiColors.DIM);
-        graphics.text(graphics.fit(Lang.t("run.layout", status.layout()), width - 16), 8, 72, UiColors.DIMMER);
-        graphics.text(graphics.fit(Lang.t("run.reading", facts), width - 16), 8, 82, UiColors.DIMMER);
+                8, 72, UiColors.DIM);
+        graphics.text(graphics.fit(Lang.t("run.layout", status.layout()), width - 16), 8, 82, UiColors.DIMMER);
+        graphics.text(graphics.fit(Lang.t("run.reading", facts), width - 16), 8, 92, UiColors.DIMMER);
 
         int bottom = height - BODY_BOTTOM_OFFSET;
         renderLogFrame(graphics, 6, BODY_TOP, width - 12, bottom - BODY_TOP);
-        renderLogLines(graphics, 8, BODY_TOP + 2, width - 16, bottom - BODY_TOP - 4, logLines, mouseX, mouseY);
+        renderLogLines(graphics, 8, BODY_TOP + 2, width - 16, bottom - BODY_TOP - 4,
+                logLines.stream().filter(logFilter::accepts).toList(), mouseX, mouseY);
 
         graphics.text(Lang.t("run.command"), command.x(), command.y() - 11, UiColors.DIM);
         command.render(graphics, seconds);
+        filterButton.render(graphics, mouseX, mouseY);
+        graphics.textCentered(Lang.t(logFilter.key), filterButton.x() + FILTER_SIZE / 2,
+                filterButton.y() + FILTER_SIZE + 2, 7, UiColors.DIM, false);
     }
 
     /**
@@ -350,7 +482,8 @@ public final class FocusRunScreen extends Screen {
     }
 
     private List<GuiButton> buttons() {
-        return List.of(viewButton, pluginsButton, refreshButton, stopButton, backButton);
+        return List.of(tasksButton, viewButton, filterButton, pluginsButton, worldButton,
+                refreshButton, stopButton, backButton);
     }
 
     /** 两面的文本框都能打字：发的身份不一样（控制台 = 服务端命令，焦点视角 = 玩家命令/聊天）。 */
@@ -432,6 +565,10 @@ public final class FocusRunScreen extends Screen {
 
     @Override
     public boolean keyPressed(int key) {
+        if (command.focused() && (key == org.lwjgl.glfw.GLFW.GLFW_KEY_UP
+                || key == org.lwjgl.glfw.GLFW.GLFW_KEY_DOWN)) {
+            return historyMove(key == org.lwjgl.glfw.GLFW.GLFW_KEY_UP);
+        }
         return command.keyPressed(key);
     }
 

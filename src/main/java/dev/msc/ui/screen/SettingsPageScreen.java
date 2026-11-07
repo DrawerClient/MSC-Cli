@@ -42,6 +42,8 @@ public abstract class SettingsPageScreen extends Screen {
     private GuiButton doneButton;
     private int panelTop;
     private int panelBottom;
+    /** 建这一页时用的语言：从语言选择页回来要按新语言重建，否则按钮停在旧语言上。 */
+    private String builtLocale = "";
 
     /** 子类在这里建控件（rows.add）并把提示 notice() 掉。每次重排都会重新走一遍。 */
     protected abstract void build();
@@ -58,6 +60,15 @@ public abstract class SettingsPageScreen extends Screen {
         doneButton = new GuiButton(0, 0, RowBlock.WIDE_WIDTH, Lang.t("common.done"), () -> window.pop());
         build();
         layoutRows();
+        builtLocale = Lang.locale();
+    }
+
+    /** 语言选择页改完语言回来：这一页的项名是 build() 时取的，不重排就留着一屏旧字。 */
+    @Override
+    public void onResume() {
+        if (!Lang.locale().equals(builtLocale)) {
+            init();
+        }
     }
 
     /** 并列一行的两枚选项按钮：建的时候给个占位宽，真正的坐标由 layoutRows 发下来。 */
@@ -182,6 +193,16 @@ public abstract class SettingsPageScreen extends Screen {
     private WidgetTip tipAt(int mouseX, int mouseY) {
         WidgetTip tip = rows.tipAt(mouseX, mouseY);
         return tip != null ? tip : doneButton.tipAt(mouseX, mouseY);
+    }
+
+    @Override
+    public boolean keyPressed(int key) {
+        return rows.keyPressed(key);
+    }
+
+    @Override
+    public boolean keyChar(char value) {
+        return rows.keyChar(value);
     }
 
     @Override

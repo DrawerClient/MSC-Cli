@@ -4,24 +4,25 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
-import dev.msc.client.BuildInfo;
 import dev.msc.config.GlobalSettings;
 import dev.msc.i18n.Lang;
 import dev.msc.protocol.MinecraftVersions;
+import dev.msc.remote.RemoteServerEntry;
 import dev.msc.server.ServerInstance;
 import dev.msc.server.ServerProfile;
 import dev.msc.sound.Sounds;
 import dev.msc.ui.FallbackArt;
 import dev.msc.ui.GuiButton;
 import dev.msc.ui.GuiGraphics;
-import dev.msc.ui.LanguageSwitch;
 import dev.msc.ui.MinecraftAssets;
 import dev.msc.ui.Panorama;
+import dev.msc.ui.ProcessPanel;
 import dev.msc.ui.Screen;
 import dev.msc.ui.Sprite;
 import dev.msc.ui.TextureLoader;
 import dev.msc.ui.UiTextures;
 import dev.msc.ui.WidgetTip;
+import dev.msc.util.BuildInfo;
 
 /**
  * 主界面：旧 Forge 那一版的排布 —— 三个整宽按钮、Plugin/Realms 并排一行、设置收尾，
@@ -51,6 +52,7 @@ public final class MainMenuScreen extends Screen {
 
     private final MinecraftAssets assets = MinecraftAssets.shared();
     private final ServerInstance server;
+    private final ProcessPanel processes = new ProcessPanel();
     private final List<GuiButton> buttons = new ArrayList<>();
     private Sprite background;
     private Panorama panorama;
@@ -60,11 +62,15 @@ public final class MainMenuScreen extends Screen {
     private int[] logoBox;
     private int[] editionBox;
     private ServerProfile.Store profileStore;
+    /** 远程条目目录：和焦点条目各一个目录，读不出来的时候只有「多人客户端」这一个入口降级。 */
+    private RemoteServerEntry.Store remoteStore;
     private String logoNote = "not probed";
     private String panoramaNote = "not probed";
     private String assetNote = "not probed";
     /** 本次装载用的全景开关，onResume 靠它判断要不要重新装载美术。 */
     private boolean panoramaSetting = true;
+    /** 建这一屏时用的语言：从语言选择页回来要按新语言重建按钮与提示。 */
+    private String builtLocale = "";
 
     public MainMenuScreen(ServerInstance server) {
         this.server = server;
@@ -98,9 +104,8 @@ public final class MainMenuScreen extends Screen {
                 () -> open(Lang.t("menu.singleplayer"), Lang.t("menu.singleplayer.note")))
                         .setTooltip(Lang.t("menu.singleplayer.note")));
         buttons.add(new GuiButton(left, startY + BUTTON_SPACING,
-                GuiButton.FULL_WIDTH, Lang.t("menu.multiplayer"),
-                () -> open(Lang.t("menu.multiplayer"), Lang.t("menu.multiplayer.note")))
-                        .setTooltip(Lang.t("menu.multiplayer.note")));
+                GuiButton.FULL_WIDTH, Lang.t("menu.multiplayer"), this::openRemoteList)
+                        .setTooltip(Lang.t("menu.tip.multiplayer")));
         buttons.add(new GuiButton(left, startY + BUTTON_SPACING * 2,
                 GuiButton.FULL_WIDTH, Lang.t("menu.focusserver"), this::openServerList)
                         .setTooltip(Lang.t("menu.tip.focusserver")));
@@ -113,7 +118,7 @@ public final class MainMenuScreen extends Screen {
                         .setTooltip(Lang.t("menu.realms.note")));
         // 原版这一行是「语言小方块 + 选项...」：方块 20x20，剩下的宽度都给选项，整行仍然对齐上面那几行的 200
         buttons.add(new GuiButton(left, startY + BUTTON_SPACING * 4, LANGUAGE_WIDTH,
-                Lang.t("menu.language"), this::cycleLanguage)
+                Lang.t("menu.language"), () -> window.push(new LanguageScreen()))
                         .setIcon(UiTextures.LANGUAGE)
                         .setTooltip(Lang.t("menu.tip.language",
                                 Lang.displayName(GlobalSettings.shared().language()))));
@@ -124,6 +129,7 @@ public final class MainMenuScreen extends Screen {
         buttons.add(new GuiButton(left, startY + BUTTON_SPACING * 5,
                 GuiButton.FULL_WIDTH, Lang.t("menu.quit"), this::confirmQuit)
                         .setDangerTooltip(Lang.t("menu.tip.quit")));
+        builtLocale = Lang.locale();
     }
 
     /**
@@ -136,16 +142,6 @@ public final class MainMenuScreen extends Screen {
         return Math.max(24, Math.min(height / 4 + 40, lowest));
     }
 
-    /** 语言按钮一点就换：和「设置」里那条语言行走同一段代码。 */
-    private void cycleLanguage() {
-        LanguageSwitch.Result result = LanguageSwitch.cycle();
-        notice(result.notice());
-        if (result.changed()) {
-            // 按钮上的字是 init() 时取的，不换掉这一屏就还是旧语言
-            init();
-        }
-    }
-
     /** 退出是结束整个进程的动作，不能一点就走：先弹确认，服务端会在收尾时先被停掉。 */
     private void confirmQuit() {
         window.push(new ConfirmScreen(Lang.t("confirm.quit.title"), Lang.t("confirm.quit.body"),
@@ -153,12 +149,12 @@ public final class MainMenuScreen extends Screen {
     }
 
     /**
-     * 回主界面时只看一件事：全景开关变了没有。变了才重建美术 ——
-     * 每帧读设置、每帧重新探盘都是白干的活儿。
+     * 回主界面时看两件事：语言是不是在语言选择页换过了、全景开关变了没有。
+     * 语言换了必须重建 —— 按钮、提示、右下的版本行都是 init() 时取的，不重排就留着一屏旧字。
      */
     @Override
     public void onResume() {
-        if (panoramaSetting != GlobalSettings.shared().panorama()) {
+        if (!Lang.locale().equals(builtLocale) || panoramaSetting != GlobalSettings.shared().panorama()) {
             init();
         }
     }
@@ -171,6 +167,15 @@ public final class MainMenuScreen extends Screen {
         window.push(new ServerListScreen(profileStore, server));
     }
 
+    /** 「多人客户端」= 远程条目列表；目录打不开时同样只让这一个入口降级。 */
+    private void openRemoteList() {
+        if (remoteStore == null) {
+            open(Lang.t("menu.multiplayer"), Lang.t("menu.configdir.note"));
+            return;
+        }
+        window.push(new RemoteServerListScreen(remoteStore));
+    }
+
     /** 配置目录打不开时只让这一个入口降级，别把整个主界面带崩。 */
     private void openStore() {
         try {
@@ -179,6 +184,13 @@ public final class MainMenuScreen extends Screen {
         } catch (RuntimeException unwritable) {
             profileStore = null;
             System.err.println("[MSC] 焦点服务端配置目录不可用: " + unwritable.getMessage());
+        }
+        try {
+            remoteStore = RemoteServerEntry.Store.open();
+            System.out.println("[MSC] 远程条目配置目录 = " + remoteStore.directory());
+        } catch (RuntimeException unwritable) {
+            remoteStore = null;
+            System.err.println("[MSC] 远程条目配置目录不可用: " + unwritable.getMessage());
         }
     }
 
@@ -270,6 +282,11 @@ public final class MainMenuScreen extends Screen {
     }
 
     @Override
+    public void tick() {
+        processes.update(server);
+    }
+
+    @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, double seconds) {
         drawBackground(graphics, seconds);
         graphics.fill(0, 0, width, height, 0x66000000);
@@ -278,9 +295,17 @@ public final class MainMenuScreen extends Screen {
             button.render(graphics, mouseX, mouseY);
         }
         drawFooter(graphics);
+        // 「有正在执行的进程」：宽度与「选项...」那枚按钮一致，贴右上角往下长
+        int processWidth = GuiButton.FULL_WIDTH - LANGUAGE_WIDTH - 2;
+        processes.render(graphics, mouseX, mouseY, seconds,
+                width - 8 - processWidth, 8, processWidth);
         renderNotices(graphics, seconds);
         // tips 画在最上面：左边那条空白既是气泡的位置，也是左下角 log 的地盘，谁后画谁读得清
-        renderTooltips(graphics, tipAmong(buttons, mouseX, mouseY), seconds);
+        WidgetTip tip = tipAmong(buttons, mouseX, mouseY);
+        if (tip == null) {
+            tip = processes.tipAt(mouseX, mouseY);
+        }
+        renderTooltips(graphics, tip, seconds);
     }
 
     /** 有成套贴图就转天空盒；四壁凑不齐就退回静态一张（等比铺满、裁掉多余）。 */
@@ -344,6 +369,15 @@ public final class MainMenuScreen extends Screen {
 
     @Override
     public boolean mouseClicked(int mouseX, int mouseY, int button) {
+        String processAction = processes.actionAt(mouseX, mouseY);
+        if ("server".equals(processAction)) {
+            window.push(new FocusRunScreen(server));
+            return true;
+        }
+        if ("client".equals(processAction)) {
+            window.push(new PlayScreen(server));
+            return true;
+        }
         WidgetTip underCursor = tipAmong(buttons, mouseX, mouseY);
         for (GuiButton candidate : buttons) {
             if (candidate.click(mouseX, mouseY)) {

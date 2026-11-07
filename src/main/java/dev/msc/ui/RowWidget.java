@@ -27,6 +27,15 @@ public interface RowWidget {
         return false;
     }
 
+    /** 有焦点的文本框先吃键盘；没人吃再交给页面。 */
+    default boolean keyPressed(int key) {
+        return false;
+    }
+
+    default boolean keyChar(char value) {
+        return false;
+    }
+
     default void release(int button) {
     }
 

@@ -303,6 +303,16 @@ public final class PlaySession implements AutoCloseable {
         return sent;
     }
 
+    /** 挥手臂：其他客户端看到的交互动作；只发主手，空体一个 VarInt。 */
+    public boolean swingArm() throws IOException {
+        if (login == null) {
+            return false;
+        }
+        PacketBuffer body = new PacketBuffer(4);
+        body.writeVarInt(0);
+        return send("swing_arm", body, "主手");
+    }
+
     /** 边走边转：{@code minecraft:move_player_pos_rot}，一次把位置与视角都报上去。 */
     public boolean moveToAndLook(double x, double y, double z, float yRot, float xRot) throws IOException {
         if (!anchored) {
@@ -503,12 +513,12 @@ public final class PlaySession implements AutoCloseable {
 
     /** 一行把状态说完，探针和界面的状态行都用它。 */
     public String describeState() {
-        return "收到 " + packetsSeen() + " 个包 · 心跳 见" + keepAliveSeen + "/回" + keepAliveReplied
-                + " · 传送 见" + teleportsSeen + "/认" + teleportsAcked
-                + " · 发聊天 " + chatSent + " · 发命令 " + commandsSent
-                + " · 走动 " + movesSent + " · 转头 " + looksSent
-                + " · 收聊天 " + chatLines.size() + " 条 · 发出字节 " + bytesSent
-                + (disconnectReason == null ? "" : " · 被踢：" + disconnectReason);
+        return "收到 " + packetsSeen() + " 个包 - 心跳 见" + keepAliveSeen + "/回" + keepAliveReplied
+                + " - 传送 见" + teleportsSeen + "/认" + teleportsAcked
+                + " - 发聊天 " + chatSent + " - 发命令 " + commandsSent
+                + " - 走动 " + movesSent + " - 转头 " + looksSent
+                + " - 收聊天 " + chatLines.size() + " 条 - 发出字节 " + bytesSent
+                + (disconnectReason == null ? "" : " - 被踢：" + disconnectReason);
     }
 
     @Override

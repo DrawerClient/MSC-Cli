@@ -24,11 +24,16 @@ public final class Panorama {
     private static final float[][] WALL_CORNERS = {
             {-1, 1, -1, 1, 1, -1, 1, -1, -1, -1, -1, -1},
             {1, 1, -1, 1, 1, 1, 1, -1, 1, 1, -1, -1},
-            {1, 1, 1, -1, 1, 1, -1, -1, 1, -1, 1, 1},
+            {1, 1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1},
             {-1, 1, 1, -1, 1, -1, -1, -1, -1, -1, -1, 1},
     };
     private static final float[] SKY_CORNERS = {-1, 1, -1, 1, 1, -1, 1, 1, 1, -1, 1, 1};
     private static final float[] CORNER_UV = {0, 0, 1, 0, 1, 1, 0, 1};
+    /**
+     * 顶面的 v 要反过来：panorama_4 这张图与四壁顶边的接缝按原样差 8 个色阶，
+     * 上下翻过来之后四条边都只剩 0.5 —— 逐像素比出来的，不是猜的（底面 panorama_5 则不用翻）。
+     */
+    private static final float[] SKY_UV = {0, 1, 1, 1, 1, 0, 0, 0};
 
     private final Sprite[] wall;
     private final Sprite sky;
@@ -117,23 +122,25 @@ public final class Panorama {
         GL11.glEnable(GL11.GL_TEXTURE_2D);
         GL11.glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, GL11.GL_MODULATE);
         GL11.glColor4f(1f, 1f, 1f, 1f);
-        // 先俯角后方位角：模型视图是从后往前乘的，这个顺序才等价于"相机抬头再看四周"
+        // 模型视图是后乘：先写俯角、后写方位角，复合为 R_x(-pitch) * R_y(-yaw)。
+        // 世界竖轴在相机里的 X 分量恒为 0，所以转到任何方位地平线都是平的。
+        // 反过来写（先方位角后俯角）会把俯角变成绕视线的滚转 —— 转起来整圈是斜的（实测）。
         GL11.glRotated(-PITCH_DEGREES, 1, 0, 0);
         GL11.glRotated(angleDegrees, 0, 1, 0);
         for (int index = 0; index < WALLS; index++) {
-            quad(wall[index], WALL_CORNERS[index]);
+            quad(wall[index], WALL_CORNERS[index], CORNER_UV);
         }
         if (sky != null) {
-            quad(sky, SKY_CORNERS);
+            quad(sky, SKY_CORNERS, SKY_UV);
         }
         graphics.end3d();
     }
 
-    private static void quad(Sprite texture, float[] corners) {
+    private static void quad(Sprite texture, float[] corners, float[] uv) {
         texture.bind();
         GL11.glBegin(GL11.GL_QUADS);
         for (int index = 0; index < 4; index++) {
-            GL11.glTexCoord2f(CORNER_UV[index * 2], CORNER_UV[index * 2 + 1]);
+            GL11.glTexCoord2f(uv[index * 2], uv[index * 2 + 1]);
             GL11.glVertex3f(corners[index * 3], corners[index * 3 + 1], corners[index * 3 + 2]);
         }
         GL11.glEnd();

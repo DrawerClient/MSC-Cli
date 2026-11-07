@@ -3,6 +3,8 @@ package dev.msc.ui;
 import java.nio.file.Path;
 import java.util.Optional;
 
+import dev.msc.config.GlobalSettings;
+
 /**
  * 界面用的合成字体，分工和 MC 自己一致：
  * 拉丁与常用标点用 MC 自带的 minecraft-seven 像素字体，汉字用 MC 自带的位图字库，
@@ -19,7 +21,7 @@ public final class MscFont {
      */
     private static final int LATIN_BAKE = 24;
     /** 兜底字体没有像素网格可抄，按汉字墨迹（0.75 em）正好 16 像素反推 em。 */
-    private static final int FALLBACK_BAKE = 20;
+    private static final int FALLBACK_BAKE = 18;
 
     private final TrueTypeFont latin;
     private final UnifontFont bitmap;
@@ -55,8 +57,8 @@ public final class MscFont {
         Optional<Path> cjk = MinecraftAssets.discoverCjkFont();
         if (cjk.isPresent()) {
             try {
-                // 兜底的是系统中文字体，本来就有灰阶，硬切只会把 16 像素的笔画削断
-                fallback = TrueTypeFont.fromFile(cjk.get(), 0, FALLBACK_BAKE, false);
+                // 兜底是系统字体，本来就有灰阶，硬切只会把 16 像素的笔画削断；MS Gothic 基线略低，抬 2 图集像素
+                fallback = TrueTypeFont.fromFile(cjk.get(), 0, FALLBACK_BAKE, false).shiftBake(-1);
                 fallbackOrigin = cjk.get().getFileName().toString();
             } catch (RuntimeException broken) {
                 assets.noteFailure("fallback font unusable: " + cjk.get() + " (" + broken.getMessage() + ")");
@@ -68,6 +70,14 @@ public final class MscFont {
     /** 每个码位现取现烘，所以取字和画字必须成对：取完要 flush，纹理里才有这一批字。 */
     public Glyph glyph(int codepoint) {
         if (codepoint < LATIN_LIMIT) {
+            // 「强制使用Unicode字体」= 连拉丁也走 MC 位图字库（原版那个开关就是这个意思）。
+            // 位图字库里没有的格（空白、非 ASCII 标点）再退回 seven，界面不会因此缺字。
+            if (GlobalSettings.shared().forceUnicode()) {
+                Optional<Glyph> unicodeGlyph = bitmap.glyph(codepoint);
+                if (unicodeGlyph.isPresent()) {
+                    return unicodeGlyph.get();
+                }
+            }
             return latin.glyph(codepoint);
         }
         Optional<Glyph> bitmapGlyph = bitmap.glyph(codepoint);

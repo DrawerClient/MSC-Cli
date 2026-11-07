@@ -21,6 +21,8 @@ public final class UiColors {
     public static final int GREEN = 0xFF55FF55;
     /** §e 提示行：状态补充、详情说明。 */
     public static final int HINT = 0xFFFFFF55;
+    /** §6 金：进程面板标题那一行。 */
+    public static final int GOLD = 0xFFFFAA00;
     /** 原版按钮指上去时字会转成的那档黄（§e 亮一点）。 */
     public static final int HOVER_TEXT = 0xFFFFFFA0;
     /** 那片淡天蓝只留给插件页：别的界面的说明行一律走 §e。 */

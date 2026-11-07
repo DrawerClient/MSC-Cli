@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class ServerModuleProbe {
     private static final long BOOT_TIMEOUT_MS = 240_000;
-    /** 起服之后 System.out 已经是服务端的 tee，探针的话得走开服前就抓住的那根管子，不然会绕回日志环形缓冲。 */
+    /** 开服之后 System.out 已经是服务端的 tee，探针的话得走开服前就抓住的那根管子，不然会绕回日志环形缓冲。 */
     private static final PrintStream OUT = System.out;
 
     public static void main(String[] args) throws Exception {
@@ -25,7 +25,7 @@ public final class ServerModuleProbe {
 
         ServerInstance.Status status = awaitPhase(instance, List.of(ServerInstance.Phase.READY,
                 ServerInstance.Phase.FAILED), BOOT_TIMEOUT_MS);
-        OUT.println("[探针] 结束等待时 phase = " + status.phase().label() + " · " + status.headline());
+        OUT.println("[探针] 结束等待时 phase = " + status.phase().label() + " - " + status.headline());
         dumpTail(instance, 12);
         if (status.phase() != ServerInstance.Phase.READY) {
             OUT.println("[探针] 服务器启动未成功，探针到此为止（不假装能测插件）");
@@ -59,7 +59,7 @@ public final class ServerModuleProbe {
             reportPlugins(instance, "重启后");
         }
 
-        // 这个 jar 不在 plugins/ 里，起服时没人扫过它 —— 「载入并启用」是唯一能让它跑起来的路
+        // 这个 jar 不在 plugins/ 里，开服时没人扫过它 —— 「载入并启用」是唯一能让它跑起来的路
         String hotJar = System.getProperty("msc.probe.hotjar");
         if (hotJar == null || hotJar.isBlank()) {
             OUT.println("[探针] 未给 -Dmsc.probe.hotjar，热载入那一段跳过");
@@ -89,7 +89,7 @@ public final class ServerModuleProbe {
         OUT.println("[探针] stop() -> " + instance.stop());
         ServerInstance.Status stopped = awaitPhase(instance, List.of(ServerInstance.Phase.STOPPED,
                 ServerInstance.Phase.FAILED), 180_000);
-        OUT.println("[探针] 服务器停止后 phase = " + stopped.phase().label() + " · " + stopped.headline());
+        OUT.println("[探针] 服务器停止后 phase = " + stopped.phase().label() + " - " + stopped.headline());
         dumpTail(instance, 14);
         finish(0);
     }
@@ -147,7 +147,7 @@ public final class ServerModuleProbe {
             TimeUnit.SECONDS.sleep(5);
             status = instance.status();
             OUT.println("[探针] 等待中: " + status.phase().label() + " " + status.headline()
-                    + " · " + status.elapsedMs() + "ms");
+                    + " - " + status.elapsedMs() + "ms");
         }
         return status;
     }

@@ -1,13 +1,8 @@
 package dev.msc.protocol;
 
-import java.io.IOException;
 import java.lang.reflect.Proxy;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -121,24 +116,4 @@ public final class PacketIdRegistry {
         }
     }
 
-    /** 全量表进文件：界面上放不下这几百行，但 MSC 之后每接一个状态都要照着它写。 */
-    public static void writeTable(PacketTables tables, Path dump, Consumer<String> log) {
-        StringBuilder text = new StringBuilder("state\tflow\thex\tid\tname\n");
-        appendRows(text, tables.clientbound(), "CLIENTBOUND");
-        appendRows(text, tables.serverbound(), "SERVERBOUND");
-        try {
-            Files.createDirectories(dump.toAbsolutePath().getParent());
-            Files.writeString(dump, text.toString(), StandardCharsets.UTF_8);
-            log.accept("全量表已写到 " + dump.toAbsolutePath().normalize() + "（"
-                    + (text.toString().lines().count() - 1) + " 行）");
-        } catch (IOException failure) {
-            log.accept("表未写入 = " + failure.getMessage());
-        }
-    }
-
-    private static void appendRows(StringBuilder text, Map<String, Map<Integer, String>> states, String flow) {
-        states.forEach((state, ids) -> ids.forEach((id, name) -> text.append(state).append('\t').append(flow)
-                .append('\t').append("0x").append(Integer.toHexString(id)).append('\t').append(id)
-                .append('\t').append(name).append('\n')));
-    }
 }

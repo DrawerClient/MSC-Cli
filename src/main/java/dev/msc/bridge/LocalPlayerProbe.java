@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class LocalPlayerProbe {
     private static final long BOOT_TIMEOUT_MS = 240_000;
-    /** 起服之后 System.out 已经是服务端的 tee，探针的话走这根开服前抓住的管子。 */
+    /** 开服之后 System.out 已经是服务端的 tee，探针的话走这根开服前抓住的管子。 */
     private static final PrintStream OUT = System.out;
 
     private LocalPlayerProbe() {
@@ -34,7 +34,7 @@ public final class LocalPlayerProbe {
         instance.setFocusGateway(gateway);
 
         ServerProfile profile = probeProfile();
-        // 要演「名字被别人占着」这一出，就不能让起服线程抢先把焦点玩家放进去：那一趟把自动加入关掉，
+        // 要演「名字被别人占着」这一出，就不能让开服线程抢先把焦点玩家放进去：那一趟把自动加入关掉，
         // 占位和接入都由下面这两段按顺序手动做。
         boolean rivalOn = Boolean.parseBoolean(System.getProperty("msc.probe.rival", "false"));
         if (rivalOn) {
@@ -47,7 +47,7 @@ public final class LocalPlayerProbe {
 
         ServerInstance.Status status = awaitPhase(instance, List.of(ServerInstance.Phase.READY,
                 ServerInstance.Phase.FAILED), BOOT_TIMEOUT_MS);
-        OUT.println("[焦点探针] 服务器启动结束 phase = " + status.phase().label() + " · " + status.headline());
+        OUT.println("[焦点探针] 服务器启动结束 phase = " + status.phase().label() + " - " + status.headline());
         if (status.phase() != ServerInstance.Phase.READY) {
             OUT.println("[焦点探针] 服务端未就绪，attach 的返回值见上面那行「焦点玩家:」");
             instance.stopAndWait(60_000);
@@ -95,7 +95,7 @@ public final class LocalPlayerProbe {
 
         OUT.println("[焦点探针] 接管/提权那几条的原话（焦点玩家只由本程序产生，权限只在内存里）：");
         for (String line : log) {
-            if (line.contains("焦点·接管") || line.contains("焦点·提权") || line.contains("焦点·收回")
+            if (line.contains("焦点-接管") || line.contains("焦点-提权") || line.contains("焦点-收回")
                     || line.contains("走动")) {
                 OUT.println("[焦点探针]   ‖ " + line);
             }
@@ -112,7 +112,7 @@ public final class LocalPlayerProbe {
 
         OUT.println("[焦点探针] stop() -> " + instance.stop());
         awaitPhase(instance, List.of(ServerInstance.Phase.STOPPED, ServerInstance.Phase.FAILED), 180_000);
-        OUT.println("[焦点探针] 服务器停止后 attached() = " + gateway.attached() + " · describe() = "
+        OUT.println("[焦点探针] 服务器停止后 attached() = " + gateway.attached() + " - describe() = "
                 + gateway.describe());
         OUT.println("[焦点探针] detach() 再调一次 -> " + gateway.detach());
         opsEvidence(instance, opsBefore);
@@ -239,7 +239,7 @@ public final class LocalPlayerProbe {
 
     /**
      * 内存里的探针条目：端口、玩家名都是自己钉的，不碰用户已有条目。
-     * 关键区别是 {@code autoJoinFocusPlayer=true} —— 这条走的是生产路径，attach 由起服线程做，
+     * 关键区别是 {@code autoJoinFocusPlayer=true} —— 这条走的是生产路径，attach 由开服线程做，
      * 探针自己不碰协议层。EULA 是探针条目里的勾选，等价于用户在界面上点过。
      */
     private static ServerProfile probeProfile() {

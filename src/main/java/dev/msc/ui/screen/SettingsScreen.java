@@ -2,7 +2,6 @@ package dev.msc.ui.screen;
 
 import dev.msc.config.GlobalSettings;
 import dev.msc.i18n.Lang;
-import dev.msc.ui.LanguageSwitch;
 
 /**
  * 全局设置首页（主界面按钮上叫「选项...」）：入口列表，八项两两并列四行，项名一律照原版带省略号
@@ -16,6 +15,10 @@ import dev.msc.ui.LanguageSwitch;
 public final class SettingsScreen extends SettingsPageScreen {
     @Override
     protected void build() {
+        addPair(option(Lang.t("settings.resourcePacks"), () -> window.push(new ResourcePacksScreen(false)))
+                        .setTooltip(Lang.t("settings.tip.resourcePacks")),
+                option(Lang.t("settings.storage"), () -> window.push(new StorageScreen()))
+                        .setTooltip(Lang.t("settings.tip.storage")));
         addPair(option(Lang.t("settings.skin"),
                         () -> window.push(new NotWiredScreen("skin.title", "skin.note", "notice.notwired.skin")))
                         .setTooltip(Lang.t("skin.note")),
@@ -23,10 +26,10 @@ public final class SettingsScreen extends SettingsPageScreen {
                         .setTooltip(Lang.t("settings.tip.sound")));
         addPair(option(Lang.t("settings.video"), () -> window.push(new VideoSettingsScreen()))
                         .setTooltip(Lang.t("settings.tip.video")),
-                option(Lang.t("settings.controls"), () -> window.push(new KeysSettingsScreen()))
+                option(Lang.t("settings.controls"), () -> window.push(new ControlsScreen()))
                         .setTooltip(Lang.t("settings.tip.controls")));
         // 语言按钮上的字看不出当前是哪一种，所以把读数挂在它的 tips 上：这一页唯一看不出状态的项就是它
-        addPair(option(Lang.t("settings.language"), this::cycleLanguage)
+        addPair(option(Lang.t("settings.language"), () -> window.push(new LanguageScreen()))
                         .setTooltip(Lang.t("settings.language.now",
                                 Lang.displayName(GlobalSettings.shared().language()))),
                 option(Lang.t("settings.chat"),
@@ -37,16 +40,6 @@ public final class SettingsScreen extends SettingsPageScreen {
                 option(Lang.t("settings.security"), () -> window.push(new SecuritySettingsScreen()))
                         .setTooltip(Lang.t("settings.tip.security")));
         notice(Lang.t("notice.settings.file", GlobalSettings.shared().file()));
-    }
-
-    /** 语言按钮一点就换：词条表立刻重载，这一页和它后面的每个界面下一帧就是新语言。 */
-    private void cycleLanguage() {
-        LanguageSwitch.Result result = LanguageSwitch.cycle();
-        notice(result.notice());
-        if (result.changed()) {
-            // 这一页的字是 build() 时取的，换了语言不重排就留着一屏旧字
-            init();
-        }
     }
 
     @Override

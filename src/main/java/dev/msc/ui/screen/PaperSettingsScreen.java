@@ -21,7 +21,7 @@ import dev.msc.ui.UiColors;
  * 和「设置」里那套全局偏好分开 —— 全局的管整个程序，这里的只管这个条目。
  *
  * 每一项都是 server.properties 里真实的一行：键名照文件原文，取值照服务端认的 wire value，
- * 界面只翻名字、不改写法。起服时由 ServerPropertiesTuner 逐行写下去，
+ * 界面只翻名字、不改写法。开服时由 ServerPropertiesTuner 逐行写下去，
  * 左下角报的条数就是这一面挂上去的条数。
  *
  * 输入框留空等于这一行不写，服务端用自己的默认值：界面宁可空着，也不摆一个看着像真值的假数字。
@@ -91,7 +91,8 @@ public final class PaperSettingsScreen extends SettingsPageScreen {
                 field("resource-pack", "", false).setTooltip(Lang.t("paper.tip.resourcepack")));
         storageButton = option(Lang.t("paper.storage"), this::chooseStorage)
                 .setTooltip(Lang.t("paper.tip.storage", profile.option(LEVEL_NAME, "world")));
-        storageClearButton = option(Lang.t("paper.storage.clear"), () -> profile.setOption(LEVEL_NAME, ""))
+        storageClearButton = option(Lang.t("paper.storage.clear"),
+                () -> window.push(ConfirmScreen.danger(() -> profile.setOption(LEVEL_NAME, ""))))
                 .setDangerTooltip(Lang.t("paper.tip.storage.clear"));
         addPair(storageButton, storageClearButton);
         addPair(toggle("pvp", Lang.t("paper.pvp")), toggle("allow-nether", Lang.t("paper.allownether")));

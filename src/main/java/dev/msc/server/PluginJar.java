@@ -34,7 +34,7 @@ public record PluginJar(Path file, String descriptorName, String name, String ve
         if (problem != null) {
             return "读不出: " + problem;
         }
-        return (version == null ? "?" : version) + " · " + ServerLayout.humanSize(sizeBytes);
+        return (version == null ? "?" : version) + " - " + ServerLayout.humanSize(sizeBytes);
     }
 
     public static PluginIndex index(Path pluginsDir) {

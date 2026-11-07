@@ -107,6 +107,15 @@ public final class PluginScreen extends Screen {
 
     private final ServerInstance instance;
     private final List<Row> rows = new ArrayList<>();
+    /** 上一次磁盘扫描的结果：每秒轮询只重读加载器，不再逐个 jar 解析 plugin.yml。 */
+    private List<PluginJar> disk = List.of();
+    /** 加载器连上没有、最近一次读数原话、服务端里真实装载的个数 —— 页头那一行就报这三样。 */
+    private boolean loaderConnected;
+    private String loaderNote = "";
+    private int liveCount;
+    private long lastPollMs;
+    /** 上次看到的已完成动作数：变了就说明刚才那一下跑完了，立刻回读加载器。 */
+    private int seenActions;
     private GuiButton loadButton;
     private GuiButton enableButton;
     private GuiButton disableButton;
@@ -118,7 +127,6 @@ public final class PluginScreen extends Screen {
     private int revealed = -1;
     /** 插件行可能几十条，列表块右侧给滚动条留一条，槽跟着内容框整个高度。 */
     private final ScrollArea list = new ScrollArea();
-    private String runtimeNote = Lang.t("plugin.notread");
 
     public PluginScreen(ServerInstance instance) {
         this.instance = instance;
@@ -143,15 +151,27 @@ public final class PluginScreen extends Screen {
         doneButton = new GuiButton(left + GuiButton.FULL_WIDTH - GuiButton.HALF_WIDTH, rowTop + 44,
                 GuiButton.HALF_WIDTH, Lang.t("common.done"), () -> window.pop())
                         .setTooltip(Lang.t("plugin.tip.done"));
+        seenActions = instance.finishedActions();
         reload();
     }
 
     private void reload() {
+        disk = instance.diskPlugins();
+        merge(instance.runtimePlugins(), true);
+    }
+
+    /**
+     * 把磁盘表与加载器表合成一张：加载器那份是唯一真相，磁盘那份只负责标出「在盘上但没装载」。
+     * announce=false 用于每秒轮询 —— 读数会变，但没必要每秒往左下角喊一句。
+     */
+    private void merge(PluginControl.View view, boolean announce) {
+        loaderConnected = view.connected();
+        loaderNote = view.note();
+        liveCount = view.plugins().size();
+        String keep = selectedName();
         rows.clear();
-        PluginControl.View view = instance.runtimePlugins();
-        runtimeNote = view.note();
         List<PluginControl.LivePlugin> loaded = view.plugins();
-        for (PluginJar jar : instance.diskPlugins()) {
+        for (PluginJar jar : disk) {
             PluginControl.LivePlugin match = loaded.stream()
                     .filter(live -> matches(jar, live))
                     .findFirst()
@@ -165,17 +185,62 @@ public final class PluginScreen extends Screen {
                 rows.add(new Row(null, live));
             }
         }
-        if (selected >= rows.size()) {
-            selected = rows.size() - 1;
+        restoreSelection(keep);
+        syncButtons();
+        if (announce) {
+            long running = rows.stream().filter(Row::running).count();
+            notice(rows.isEmpty() ? Lang.t("notice.plugin.empty", instance.layout().pluginsDir())
+                    : Lang.t("notice.plugin.rows", rows.size(), running, loaded.size()));
+        }
+    }
+
+    /** 换行动作会重排列表：按名字找回原来选中的那一行，找不到才退回第一行。 */
+    private String selectedName() {
+        return selected >= 0 && selected < rows.size() ? rows.get(selected).name() : null;
+    }
+
+    private void restoreSelection(String keep) {
+        selected = -1;
+        if (keep != null) {
+            for (int index = 0; index < rows.size(); index++) {
+                if (rows.get(index).name().equalsIgnoreCase(keep)) {
+                    selected = index;
+                    break;
+                }
+            }
         }
         if (selected < 0 && !rows.isEmpty()) {
             // 一进来就选中第一行：详情区（主类、命令数、jar 路径）否则是空的，看着像没读出来
             selected = 0;
         }
-        syncButtons();
-        long running = rows.stream().filter(Row::running).count();
-        notice(rows.isEmpty() ? Lang.t("notice.plugin.empty", instance.layout().pluginsDir())
-                : Lang.t("notice.plugin.rows", rows.size(), running, loaded.size()));
+        if (selected >= rows.size()) {
+            selected = rows.size() - 1;
+        }
+    }
+
+    /**
+     * 每秒回读一次加载器：服务端里被外部命令（/reload、别的插件）改了状态，这一页跟得上；
+     * 排队动作一完成也立刻回读，不靠「人工点刷新」。
+     */
+    @Override
+    public void tick() {
+        long now = System.currentTimeMillis();
+        int finished = instance.finishedActions();
+        if (finished != seenActions) {
+            seenActions = finished;
+            String result = instance.lastActionResult();
+            if (!result.isBlank()) {
+                notice(result);
+            }
+            lastPollMs = now;
+            merge(instance.runtimePlugins(), false);
+            return;
+        }
+        if (now - lastPollMs < 1000) {
+            return;
+        }
+        lastPollMs = now;
+        merge(instance.runtimePlugins(), false);
     }
 
     private static boolean matches(PluginJar jar, PluginControl.LivePlugin live) {
@@ -194,7 +259,7 @@ public final class PluginScreen extends Screen {
         boolean running = server() != null;
         String first = row == null ? Lang.t("plugin.why.norow")
                 : !running ? Lang.t("plugin.why.noserver") : null;
-        // 载入只能在运行中的服务端里做：没起服时按钮就该是灰的，而不是点下去回一句失败。
+        // 载入只能在运行中的服务端里做：没开服时按钮就该是灰的，而不是点下去回一句失败。
         // 灰了还得说清为什么灰 —— 不然看着像界面坏了，而不是像这一步本来就不该做。
         boolean canLoad = row != null && row.onDisk() && !row.loaded() && running;
         loadButton.setEnabled(canLoad);
@@ -267,8 +332,19 @@ public final class PluginScreen extends Screen {
         renderDirtBackground(graphics);
         graphics.textCentered(Lang.t("plugin.title"), width / 2, 12, 8, UiColors.WHITE, true);
         graphics.textCentered(instance.layout().pluginsDir().toString(), width / 2, 24, 8, UiColors.DIM, false);
-        graphics.textCentered(Lang.t("plugin.server", runtimeNote), width / 2, 34, 8, UiColors.PLUGIN_BLUE,
-                false);
+        String loaderLine;
+        int loaderColor;
+        if (loaderConnected) {
+            loaderLine = Lang.t("plugin.loader.connected", liveCount);
+            loaderColor = UiColors.GREEN;
+        } else if (instance.phase() == ServerInstance.Phase.READY) {
+            loaderLine = Lang.t("plugin.loader.failed", loaderNote);
+            loaderColor = UiColors.WARNING;
+        } else {
+            loaderLine = Lang.t("plugin.loader.offline");
+            loaderColor = UiColors.PLUGIN_BLUE;
+        }
+        graphics.textCentered(graphics.fit(loaderLine, width - 8), width / 2, 34, 8, loaderColor, false);
 
         syncList();
         int bottom = listBottom();

@@ -6,6 +6,13 @@ plugins {
 group = 'dev.msc'
 version = '0.1.0'
 
+// F: 盘的 build/classes 目录坏了（exFAT 无 ACL，目录项读不动），Gradle 无法清理；
+// 换一个同级输出目录继续构建，坏目录留着不动。
+layout.buildDirectory = file('build-out')
+// 探针的运行输出（条目缓存、包号表、临时插件）也必须跟着 buildDirectory 走：
+// 写死成 'build/...' 的话，那个坏目录会把探针一起拖死——路径能解析、建子目录却拒绝访问。
+def mscBuild = layout.buildDirectory.get().asFile.absolutePath
+
 java {
     toolchain {
         // MC 1.20.5+ / Paper 1.21+ 强制 Java 21，MSC 直接按 21 编译运行。
@@ -71,7 +78,7 @@ compileProbeJava {
 
 // 两个 jar、两个插件名：MscProbe 进 plugins/（起服时被 Paper 自动扫到），
 // MscProbeHot 留在 build/ 里，只有「载入并启用」这条路能让它跑起来。
-['MscProbe': 'server/plugins', 'MscProbeHot': 'build/probe'].each { plugin, output ->
+['MscProbe': 'server/plugins', 'MscProbeHot': mscBuild + '/probe'].each { plugin, output ->
     tasks.register("probe${plugin}Jar", Jar) {
         group = 'msc'
         description = "打探针插件 ${plugin}.jar 到 ${output}/"
@@ -144,6 +151,7 @@ run {
     // 把 ./gradlew run -Dmsc.xxx=yyy 透传给客户端进程；新增参数时在这里登记
     ['msc.version', 'msc.ui.dump', 'msc.ui.dump-frame', 'msc.ui.click-frame', 'msc.ui.fontdump',
      'msc.ui.cursor', 'msc.ui.click', 'msc.ui.click2', 'msc.ui.click2-frame',
+     'msc.ui.click3', 'msc.ui.click3-frame',
      'msc.ui.screen',
      'msc.ui.frames', 'msc.ui.focus.view', 'msc.minecraft.dir', 'msc.server.dir', 'msc.server.jar',
      'msc.server.port',
@@ -193,11 +201,11 @@ tasks.register('runProtocolProbe', JavaExec) {
             'stderr.encoding' : 'UTF-8',
             'msc.server.dir'  : file('server').absolutePath,
             // 探针条目同样落在构建目录，不写进用户主目录下的 .msc
-            'msc.home'        : file('build/msc-home').absolutePath,
+            'msc.home'        : new File(mscBuild, 'msc-home').absolutePath,
             // 不碰 25565：界面里可能正开着条目，探针要用自己的端口
             'msc.probe.port'  : System.getProperty('msc.probe.port') ?: '25577',
             // 全量包号表几百行，进文件；工作目录是 server/，所以写绝对路径
-            'msc.probe.iddump': file('build/protocol-ids.txt').absolutePath
+            'msc.probe.iddump': new File(mscBuild, 'protocol-ids.txt').absolutePath
     ])
 }
 
@@ -216,8 +224,8 @@ tasks.register('runFocusProbe', JavaExec) {
             'stderr.encoding': 'UTF-8',
             'msc.server.dir' : file('server').absolutePath,
             // 探针的条目落在项目构建目录里，不碰用户主目录下的 .msc
-            'msc.home'       : file('build/msc-home').absolutePath,
-            'msc.probe.hotjar': file('build/probe/MscProbeHot.jar').absolutePath
+            'msc.home'       : new File(mscBuild, 'msc-home').absolutePath,
+            'msc.probe.hotjar': new File(mscBuild, 'probe/MscProbeHot.jar').absolutePath
     ])
 }
 
@@ -236,7 +244,7 @@ tasks.register('runLocalPlayerProbe', JavaExec) {
             'stderr.encoding': 'UTF-8',
             'msc.server.dir': file('server').absolutePath,
             // 探针条目同样落在构建目录，不写进用户主目录下的 .msc
-            'msc.home'      : file('build/msc-home').absolutePath,
+            'msc.home'      : new File(mscBuild, 'msc-home').absolutePath,
             // 不碰 25565 也不碰协议探针的 25577，两个探针可以同时开着
             'msc.probe.port': System.getProperty('msc.probe.port') ?: '25578',
             // 步距、转角、临时提权开关：命令行上给的 -Dmsc.probe.* 要真能传到探针进程，否则等于没这个参数
@@ -245,5 +253,27 @@ tasks.register('runLocalPlayerProbe', JavaExec) {
             'msc.probe.op'  : System.getProperty('msc.probe.op') ?: 'true',
             // 占名对手连接：开了就先让第二个网关用同一个焦点玩家名连进去，用来验接管那一条分支
             'msc.probe.rival': System.getProperty('msc.probe.rival') ?: 'false'
+    ])
+}
+
+// 包号表导表这一件事的探针：三条门框分支各来一次，再真起一次服务端把表抄进缓存
+tasks.register('runPacketTableOracleProbe', JavaExec) {
+    group = 'msc'
+    description = '验「已有制品 + eula.txt 已 true 才起服导表」这道门，并真导一次表落进包号缓存'
+    dependsOn tasks.named('jar')
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'dev.msc.server.PacketTableOracleProbe'
+    workingDir = file('server')
+    jvmArgs embeddedJvmArgs()
+    systemProperties([
+            'file.encoding' : 'UTF-8',
+            'stdout.encoding': 'UTF-8',
+            'stderr.encoding': 'UTF-8',
+            'msc.server.dir': file('server').absolutePath,
+            // 这里**不设** msc.server.jar：设了 bundle 一律认那一串，「downloads/ 里有没有这一版」就永远测不到
+            'msc.home'      : new File(mscBuild, 'msc-home').absolutePath,
+            'msc.probe.scratch': new File(mscBuild, 'msc-oracle-probe').absolutePath,
+            // 25577 是协议探针、25578 是焦点客户端，导表探针再占一个，三个探针不打架
+            'msc.probe.port': System.getProperty('msc.probe.port') ?: '25587'
     ])
 }

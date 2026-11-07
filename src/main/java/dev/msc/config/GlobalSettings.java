@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Properties;
 
@@ -22,6 +23,21 @@ import dev.msc.i18n.Lang;
  */
 public final class GlobalSettings {
     private static final String FILE_NAME = "settings.properties";
+    /** 必须在 SHARED 之前初始化：load() 会构造 GlobalSettings，构造函数里要用这张默认表。 */
+    private static final Map<String, Integer> KEY_DEFAULTS = Map.ofEntries(
+            Map.entry("forward", 87), Map.entry("back", 83), Map.entry("left", 65),
+            Map.entry("right", 68), Map.entry("sneak", 340), Map.entry("sprint", 341),
+            Map.entry("jump", 32), Map.entry("fly", 70),
+            Map.entry("hotbar1", 49), Map.entry("hotbar2", 50), Map.entry("hotbar3", 51),
+            Map.entry("hotbar4", 52), Map.entry("hotbar5", 53), Map.entry("hotbar6", 54),
+            Map.entry("hotbar7", 55), Map.entry("hotbar8", 56), Map.entry("hotbar9", 57),
+            Map.entry("inventory", 69),
+            // 1000 + GLFW 鼠标键：左键攻击、右键使用
+            Map.entry("attack", 1000), Map.entry("break", 1000),
+            Map.entry("use", 1001), Map.entry("place", 1001),
+            Map.entry("debugInfo", 292),
+            // 1000 + GLFW_MOUSE_BUTTON_MIDDLE：鼠标键在键位表里也用整数存
+            Map.entry("hotbarCycle", 1002));
     private static final GlobalSettings SHARED = load();
 
     /** auto 就是按窗口尺寸挑整数倍（Window 里那套），1/2/3 是人钉死的。 */
@@ -47,12 +63,54 @@ public final class GlobalSettings {
     private boolean subtitles;
     /** 悬浮提示：关掉后指上去不再冒气泡，其余规则不变。默认开。 */
     private boolean tooltips = true;
+    /**
+     * 强制使用 Unicode 字体：原版语言页上那个开关。开了之后拉丁字符也走 MC 自带的位图字库
+     * （unifont），七段像素字体的字模不再参与 —— 这就是原版「Force Unicode Font」做的事。
+     */
+    private boolean forceUnicode;
+    /** 世界画面：反转鼠标（原版「鼠标反转」）与灵敏度倍率（0..2，1 = 默认）。 */
+    private boolean invertMouse;
+    private double mouseSensitivity = 1.0;
+    /** 破坏/放置的交互距离（格）。 */
+    private double reach = 6.0;
+    /** 客户端视频：遮挡 0关/1中心射线/2严格，粒子 0全部/1少量/2无。 */
+    private int occlusionMode = 1;
+    private double fov = 70.0;
+    private int particleMode;
+    private int entityDistancePercent = 100;
+    private double brightness = 1.0;
+    /** 全局界面亮度：连按钮和 GUI 一起压暗，和世界亮度分开。 */
+    private double uiBrightness = 1.0;
+    private boolean fullscreen;
+    /** F3 调试信息总开关；坐标可以单独常显。 */
+    private boolean debugInfoVisible = true;
+    private boolean coordinateAlwaysVisible = true;
+    private boolean touchscreen;
+    private boolean autoJump = true;
+    /** 焦点客户端代理实体：给同一服务端的其他客户端看。 */
+    private boolean avatarEnabled = false;
+    /** Avatar 代理昵称前缀；实际玩家名是 前缀_焦点昵称。 */
+    private String avatarName = "AVT";
+    /** 登录方式：verify 正版验证 / offline 离线 / skin 常用皮肤站 / local 本机连接。 */
+    private String loginMode = "offline";
+    /** 离线昵称：在「登录选项」里点确定后固定下来。 */
+    private String offlineName = "MSC";
+    /** 资源包选择：路径用 ; 分隔。UI 包影响界面贴图，游戏包影响世界材质。 */
+    private String uiPacks = "";
+    private String gamePacks = "";
+    /** 存储上限：-1 = 无限制，0 = 不保存本程序更改，其余是字节数。 */
+    private long storageCap = -1;
+    /** 各存储位置的覆盖值；键见 StorageScreen，没覆盖就走默认。 */
+    private final Map<String, String> storagePaths = new LinkedHashMap<>();
+    /** 键位：动作名 → GLFW 键码；默认值就是原版那一套。 */
+    private final Map<String, Integer> keys = new LinkedHashMap<>();
 
     private GlobalSettings(Path file) {
         this.file = file;
         for (SoundVolume kind : SoundVolume.values()) {
             volumes.put(kind, kind.defaultValue);
         }
+        keys.putAll(KEY_DEFAULTS);
     }
 
     public static GlobalSettings shared() {
@@ -92,6 +150,43 @@ public final class GlobalSettings {
         }
         settings.subtitles = Boolean.parseBoolean(properties.getProperty("subtitles", "false"));
         settings.tooltips = Boolean.parseBoolean(properties.getProperty("tooltips", "true"));
+        settings.forceUnicode = Boolean.parseBoolean(properties.getProperty("forceUnicode", "false"));
+        settings.invertMouse = Boolean.parseBoolean(properties.getProperty("invertMouse", "false"));
+        settings.mouseSensitivity = sensitivity(properties.getProperty("mouseSensitivity", "1.0"));
+        settings.reach = reach(properties.getProperty("reach", "6.0"));
+        settings.occlusionMode = integer(properties.getProperty("occlusionMode", "1"), 1, 0, 2);
+        settings.fov = boundedDouble(properties.getProperty("fov", "70.0"), 70.0, 0.0, 200.0);
+        settings.particleMode = integer(properties.getProperty("particleMode", "0"), 0, 0, 2);
+        settings.entityDistancePercent = integer(
+                properties.getProperty("entityDistancePercent", "100"), 100, 50, 500);
+        settings.brightness = boundedDouble(properties.getProperty("brightness", "1.0"), 1.0,
+                0.0, 1.0);
+        settings.uiBrightness = boundedDouble(properties.getProperty("uiBrightness", "1.0"),
+                1.0, 0.0, 1.0);
+        settings.fullscreen = Boolean.parseBoolean(properties.getProperty("fullscreen", "false"));
+        settings.debugInfoVisible = Boolean.parseBoolean(
+                properties.getProperty("debugInfoVisible", "true"));
+        settings.coordinateAlwaysVisible = Boolean.parseBoolean(
+                properties.getProperty("coordinateAlwaysVisible", "true"));
+        settings.touchscreen = Boolean.parseBoolean(properties.getProperty("touchscreen", "false"));
+        settings.autoJump = Boolean.parseBoolean(properties.getProperty("autoJump", "true"));
+        settings.avatarEnabled = Boolean.parseBoolean(properties.getProperty("avatarEnabled", "false"));
+        settings.avatarName = properties.getProperty("avatarName", "AVT");
+        settings.loginMode = properties.getProperty("loginMode", "offline");
+        settings.offlineName = properties.getProperty("offlineName", "MSC");
+        settings.uiPacks = properties.getProperty("uiPacks", "");
+        settings.gamePacks = properties.getProperty("gamePacks", "");
+        settings.storageCap = parseLong(properties.getProperty("storageCap", "-1"), -1);
+        for (String key : properties.stringPropertyNames()) {
+            if (key.startsWith("storage.path.")) {
+                settings.storagePaths.put(key.substring("storage.path.".length()),
+                        properties.getProperty(key));
+            }
+        }
+        for (String action : KEY_DEFAULTS.keySet()) {
+            settings.keys.put(action,
+                    readInt(properties.getProperty("key." + action), KEY_DEFAULTS.get(action)));
+        }
         // 词条表在第一次读界面文字之前就得是对的，所以载入即同步
         Lang.setLocale(settings.language);
         return settings;
@@ -114,6 +209,34 @@ public final class GlobalSettings {
         }
         properties.setProperty("subtitles", Boolean.toString(subtitles));
         properties.setProperty("tooltips", Boolean.toString(tooltips));
+        properties.setProperty("forceUnicode", Boolean.toString(forceUnicode));
+        properties.setProperty("invertMouse", Boolean.toString(invertMouse));
+        properties.setProperty("mouseSensitivity", Double.toString(mouseSensitivity));
+        properties.setProperty("reach", Double.toString(reach));
+        properties.setProperty("occlusionMode", Integer.toString(occlusionMode));
+        properties.setProperty("fov", Double.toString(fov));
+        properties.setProperty("particleMode", Integer.toString(particleMode));
+        properties.setProperty("entityDistancePercent", Integer.toString(entityDistancePercent));
+        properties.setProperty("brightness", Double.toString(brightness));
+        properties.setProperty("uiBrightness", Double.toString(uiBrightness));
+        properties.setProperty("fullscreen", Boolean.toString(fullscreen));
+        properties.setProperty("debugInfoVisible", Boolean.toString(debugInfoVisible));
+        properties.setProperty("coordinateAlwaysVisible", Boolean.toString(coordinateAlwaysVisible));
+        properties.setProperty("touchscreen", Boolean.toString(touchscreen));
+        properties.setProperty("autoJump", Boolean.toString(autoJump));
+        properties.setProperty("avatarEnabled", Boolean.toString(avatarEnabled));
+        properties.setProperty("avatarName", avatarName);
+        properties.setProperty("loginMode", loginMode);
+        properties.setProperty("offlineName", offlineName);
+        properties.setProperty("uiPacks", uiPacks);
+        properties.setProperty("gamePacks", gamePacks);
+        properties.setProperty("storageCap", Long.toString(storageCap));
+        for (Map.Entry<String, String> entry : storagePaths.entrySet()) {
+            properties.setProperty("storage.path." + entry.getKey(), entry.getValue());
+        }
+        for (Map.Entry<String, Integer> key : keys.entrySet()) {
+            properties.setProperty("key." + key.getKey(), Integer.toString(key.getValue()));
+        }
         try {
             Files.createDirectories(file.getParent());
             try (Writer writer = new OutputStreamWriter(Files.newOutputStream(file), StandardCharsets.UTF_8)) {
@@ -236,9 +359,371 @@ public final class GlobalSettings {
         save();
     }
 
+    /** 强制 Unicode 字体：界面每取一个字都现读，所以开关一按下一帧就换字形。 */
+    public boolean forceUnicode() {
+        return forceUnicode;
+    }
+
+    public void setForceUnicode(boolean value) {
+        forceUnicode = value;
+        save();
+    }
+
+    /** 世界画面查键位：动作名 forward/back/left/right/sneak/sprint。 */
+    public int key(String action) {
+        return keys.getOrDefault(action, KEY_DEFAULTS.getOrDefault(action, 0));
+    }
+
+    public int defaultKey(String action) {
+        return KEY_DEFAULTS.getOrDefault(action, 0);
+    }
+
+    public void setKey(String action, int code) {
+        keys.put(action, code);
+        save();
+    }
+
+    public void resetKey(String action) {
+        keys.put(action, defaultKey(action));
+        save();
+    }
+
+    public void resetKeys() {
+        keys.putAll(KEY_DEFAULTS);
+        save();
+    }
+
+    public boolean invertMouse() {
+        return invertMouse;
+    }
+
+    public void setInvertMouse(boolean value) {
+        invertMouse = value;
+        save();
+    }
+
+    public double mouseSensitivity() {
+        return mouseSensitivity;
+    }
+
+    public void setMouseSensitivity(double value) {
+        mouseSensitivity = Math.max(0.0, Math.min(2.0, value));
+        save();
+    }
+
+    public double reach() {
+        return reach;
+    }
+
+    public void setReach(double value) {
+        reach = Math.max(1.0, Math.min(64.0, value));
+        save();
+    }
+
+    public int occlusionMode() {
+        return occlusionMode;
+    }
+
+    public void setOcclusionMode(int value) {
+        occlusionMode = Math.max(0, Math.min(2, value));
+        save();
+    }
+
+    public double fov() {
+        return fov;
+    }
+
+    public void setFov(double value) {
+        fov = Math.max(0.0, Math.min(200.0, value));
+        save();
+    }
+
+    public int particleMode() {
+        return particleMode;
+    }
+
+    public void setParticleMode(int value) {
+        particleMode = Math.max(0, Math.min(2, value));
+        save();
+    }
+
+    public int entityDistancePercent() {
+        return entityDistancePercent;
+    }
+
+    public void setEntityDistancePercent(int value) {
+        entityDistancePercent = Math.max(50, Math.min(500, value));
+        save();
+    }
+
+    public double brightness() {
+        return brightness;
+    }
+
+    public void setBrightness(double value) {
+        brightness = Math.max(0.0, Math.min(1.0, value));
+        save();
+    }
+
+    public double uiBrightness() {
+        return uiBrightness;
+    }
+
+    public void setUiBrightness(double value) {
+        uiBrightness = Math.max(0.0, Math.min(1.0, value));
+        save();
+    }
+
+    public boolean fullscreen() {
+        return fullscreen;
+    }
+
+    public void setFullscreen(boolean value) {
+        fullscreen = value;
+        save();
+    }
+
+    public boolean debugInfoVisible() {
+        return debugInfoVisible;
+    }
+
+    public void setDebugInfoVisible(boolean value) {
+        debugInfoVisible = value;
+        save();
+    }
+
+    public boolean coordinateAlwaysVisible() {
+        return coordinateAlwaysVisible;
+    }
+
+    public void setCoordinateAlwaysVisible(boolean value) {
+        coordinateAlwaysVisible = value;
+        save();
+    }
+
+    public boolean touchscreen() {
+        return touchscreen;
+    }
+
+    public void setTouchscreen(boolean value) {
+        touchscreen = value;
+        save();
+    }
+
+    public boolean autoJump() {
+        return autoJump;
+    }
+
+    public void setAutoJump(boolean value) {
+        autoJump = value;
+        save();
+    }
+
+    public boolean avatarEnabled() {
+        return avatarEnabled;
+    }
+
+    public void setAvatarEnabled(boolean value) {
+        avatarEnabled = value;
+        save();
+    }
+
+    public String avatarName() {
+        return avatarName == null || avatarName.isBlank() ? "AVT" : avatarName;
+    }
+
+    public void setAvatarName(String value) {
+        avatarName = value == null || value.isBlank() ? "AVT" : value.trim();
+        save();
+    }
+
+    public String loginMode() {
+        return loginMode;
+    }
+
+    public void setLoginMode(String mode) {
+        if ("verify".equals(mode) || "offline".equals(mode) || "skin".equals(mode)
+                || "local".equals(mode)) {
+            loginMode = mode;
+            save();
+        }
+    }
+
+    public String offlineName() {
+        return offlineName;
+    }
+
+    public String uiPacks() {
+        return uiPacks;
+    }
+
+    public void setUiPacks(String paths) {
+        uiPacks = paths == null ? "" : paths;
+        save();
+    }
+
+    public String gamePacks() {
+        return gamePacks;
+    }
+
+    public void setGamePacks(String paths) {
+        gamePacks = paths == null ? "" : paths;
+        save();
+    }
+
+    public long storageCap() {
+        return storageCap;
+    }
+
+    /** -1 = 无限制，0 = 不保存，其余是字节。 */
+    public void setStorageCap(long bytes) {
+        storageCap = bytes < 0 ? -1 : bytes;
+        save();
+    }
+
+    /** exe/jar 所在目录：以后封成 exe 时，.msc 就在它旁边。 */
+    public static Path exeDir() {
+        String override = System.getProperty("msc.exe.dir");
+        if (override != null && !override.isBlank()) {
+            return Path.of(override).toAbsolutePath();
+        }
+        try {
+            Path code = Path.of(GlobalSettings.class.getProtectionDomain()
+                    .getCodeSource().getLocation().toURI());
+            if (Files.isRegularFile(code)) {
+                return code.toAbsolutePath().getParent();
+            }
+        } catch (Exception ignored) {
+            // 开发态（classes 目录）落到工作目录
+        }
+        return Path.of(System.getProperty("user.dir")).toAbsolutePath();
+    }
+
+    /** 游戏侧数据的家：和 exe/jar 同级的 .msc。 */
+    public static Path gameRoot() {
+        return exeDir().resolve(".msc");
+    }
+
+    public Path storagePath(String key) {
+        String override = storagePaths.get(key);
+        if (override != null && !override.isBlank()) {
+            return Path.of(override);
+        }
+        return defaultStoragePath(key);
+    }
+
+    public Path defaultStoragePath(String key) {
+        return switch (key) {
+            case "settings" -> home();
+            case "server" -> gameRoot().resolve("server");
+            case "saves" -> gameRoot().resolve("saves");
+            case "plugins" -> gameRoot().resolve("server").resolve("plugins");
+            case "uiPacks" -> home().resolve("resourcepacks");
+            case "gamePacks" -> gameRoot().resolve("game-resourcepacks");
+            default -> gameRoot();
+        };
+    }
+
+    public void setStoragePath(String key, Path path) {
+        storagePaths.put(key, path.toAbsolutePath().normalize().toString());
+        save();
+    }
+
+    public void resetStoragePath(String key) {
+        storagePaths.remove(key);
+        save();
+    }
+
+    /** 全部回默认，并把 .msc 与常用子目录建出来。 */
+    public void resetStorage() {
+        storagePaths.clear();
+        storageCap = -1;
+        save();
+        try {
+            Files.createDirectories(gameRoot().resolve("server").resolve("plugins"));
+            Files.createDirectories(gameRoot().resolve("saves"));
+            Files.createDirectories(gameRoot().resolve("game-resourcepacks"));
+        } catch (Exception ignored) {
+            // 建不出来时界面仍显示默认路径，开服/选包时会再报错
+        }
+    }
+
+    /** 离线昵称：1..16 个字符，去首尾空白；不合规就不改。 */
+    public boolean setOfflineName(String name) {
+        if (name == null) {
+            return false;
+        }
+        String trimmed = name.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 16) {
+            return false;
+        }
+        offlineName = trimmed;
+        save();
+        return true;
+    }
+
+    /** 灵敏度 0..2：手改成离谱值就回 1.0，别让世界画面转不动或转飞。 */
+    private static double reach(String raw) {
+        try {
+            double value = Double.parseDouble(raw.trim());
+            if (Double.isNaN(value)) {
+                return 6.0;
+            }
+            return Math.max(1.0, Math.min(64.0, value));
+        } catch (NumberFormatException | NullPointerException malformed) {
+            return 6.0;
+        }
+    }
+
+    private static double boundedDouble(String raw, double fallback, double min, double max) {
+        try {
+            double value = Double.parseDouble(raw.trim());
+            return Double.isNaN(value) ? fallback : Math.max(min, Math.min(max, value));
+        } catch (NumberFormatException | NullPointerException malformed) {
+            return fallback;
+        }
+    }
+
+    private static int integer(String raw, int fallback, int min, int max) {
+        try {
+            int value = Integer.parseInt(raw.trim());
+            return Math.max(min, Math.min(max, value));
+        } catch (NumberFormatException | NullPointerException malformed) {
+            return fallback;
+        }
+    }
+
+    private static double sensitivity(String raw) {
+        try {
+            double value = Double.parseDouble(raw.trim());
+            if (Double.isNaN(value)) {
+                return 1.0;
+            }
+            return Math.max(0.0, Math.min(2.0, value));
+        } catch (NumberFormatException | NullPointerException malformed) {
+            return 1.0;
+        }
+    }
+
+    /** 键位被人手改成 "abc" 就回默认，不让世界画面拿到一个不存在的键。 */
+    private static int readInt(String raw, int fallback) {
+        try {
+            return raw == null ? fallback : Integer.parseInt(raw.trim());
+        } catch (NumberFormatException malformed) {
+            return fallback;
+        }
+    }
+
+    private static long parseLong(String raw, long fallback) {
+        try {
+            return raw == null ? fallback : Long.parseLong(raw.trim());
+        } catch (NumberFormatException malformed) {
+            return fallback;
+        }
+    }
+
     /** 音量最容易被人手改成 1.5 或 "abc"：跑区间就回默认，不让界面和音频线程拿到 NaN。 */
-    private static double percent(String raw, double fallback) {
-        double parsed;
+    private static double percent(String raw, double fallback) {        double parsed;
         try {
             parsed = Double.parseDouble(raw.trim());
         } catch (NumberFormatException | NullPointerException malformed) {

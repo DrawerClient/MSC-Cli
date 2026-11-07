@@ -36,8 +36,17 @@ public final class TextureLoader {
         }
     }
 
-    /** 只用 MSC 打包的那一份：成套贴图要同一代美术，不能混进别的版本。 */
+    /** 已选界面资源包优先，其次 MSC 打包的那一份；成套贴图要同一代美术，不能混进别的版本。 */
     public static Optional<Sprite> fromBundle(MinecraftAssets assets, String logicalPath) {
+        Optional<byte[]> packed = ResourcePacks.ui(logicalPath);
+        if (packed.isPresent()) {
+            Optional<Sprite> sprite = fromPng(packed.get());
+            if (sprite.isPresent()) {
+                assets.noteHit(logicalPath, "ui resource pack");
+                return sprite;
+            }
+            assets.noteFailure("ui pack PNG unreadable: " + logicalPath);
+        }
         return assets.bundled(logicalPath).flatMap(blob -> {
             Optional<Sprite> sprite = fromPng(blob.bytes());
             if (sprite.isPresent()) {

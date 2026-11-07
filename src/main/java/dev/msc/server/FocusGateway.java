@@ -66,9 +66,49 @@ public interface FocusGateway {
         return notAttached("转视角");
     }
 
+    /** 破坏一格方块。 */
+    default String breakBlock(int x, int y, int z) {
+        return notAttached("破坏方块");
+    }
+
+    /** 在指定格放置一块方块。 */
+    default String placeBlock(int x, int y, int z) {
+        return notAttached("放置方块");
+    }
+
     /** 请求起飞。服务端没允许飞行时这条只会换来一句实话。 */
     default String startFlying() {
         return notAttached("起飞");
+    }
+
+    /** 焦点玩家现在在不在里面。世界画面靠它决定按不按键发移动包。 */
+    default boolean attached() {
+        return false;
+    }
+
+    /** 服务端的游戏模式：0 生存、1 创造、2 冒险、3 旁观；未知 -1。 */
+    default int gameMode() {
+        return -1;
+    }
+
+    /** 焦点玩家的生命/饱食/护甲（0..20），读不到返回 null。 */
+    default int[] playerStatus() {
+        return null;
+    }
+
+    /** 客户端自己报的位置与视角 {x,y,z,yaw,pitch}；没有坐标基准就 null。 */
+    default double[] playerState() {
+        return null;
+    }
+
+    /** 服务端最后一次钉下来的位置与视角 {x,y,z,yaw,pitch}；没有就 null。 */
+    default double[] serverState() {
+        return null;
+    }
+
+    /** 把玩家报到一个绝对位置与视角（世界画面每 tick 用）。没接入的照实说。 */
+    default String moveTo(double x, double y, double z, float yaw, float pitch) {
+        return notAttached("移动");
     }
 
     /** 服务端对象上记的焦点玩家位置 —— 走动包发完，界面要显示的是这一句而不是客户端自己报的数。 */

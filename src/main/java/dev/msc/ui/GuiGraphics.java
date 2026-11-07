@@ -204,7 +204,24 @@ public final class GuiGraphics {
     }
 
     public int textWidth(String text, int size) {
-        return Math.round(font.bakedWidth(text) * size / LINE_UNITS);
+        return Math.round(font.bakedWidth(plain(text)) * size / LINE_UNITS);
+    }
+
+    /** 去掉 §x 格式码后的纯文本：量宽度/截断都按可见字算。 */
+    private static String plain(String text) {
+        if (text == null || text.indexOf('\u00A7') < 0) {
+            return text == null ? "" : text;
+        }
+        StringBuilder out = new StringBuilder(text.length());
+        for (int index = 0; index < text.length(); index++) {
+            char value = text.charAt(index);
+            if (value == '\u00A7' && index + 1 < text.length()) {
+                index++;
+                continue;
+            }
+            out.append(value);
+        }
+        return out.toString();
     }
 
     /**
@@ -238,74 +255,149 @@ public final class GuiGraphics {
     }
 
     /**
-     * 画一行字。y 是**行框顶边**，基线在顶边往下 8 逻辑像素（字号 8 时）。
+     * 画一行字，支持原版 § 格式码：§0..§f 颜色、§k 乱码、§l 粗体、§m 删除线、§n 下划线、
+     * §o 斜体、§r 重置。y 是**行框顶边**，基线在顶边往下 8 逻辑像素（字号 8 时）。
      * shadow 就是原版那种投影：偏移只有半格（原版是 1 设备像素），偏一整格看着像重影而不像影子。
      */
     public void text(String text, int x, int y, int size, int argb, boolean shadow) {
+        java.util.List<Styled> styled = parse(text, argb);
+        long seed = System.nanoTime() / 250_000_000L;
+        java.util.Random random = new java.util.Random(seed);
+        int[] codepoints = new int[styled.size()];
+        for (int index = 0; index < styled.size(); index++) {
+            Styled value = styled.get(index);
+            codepoints[index] = (value.style() & OBFUSCATE) != 0
+                    ? "ABCDEFGHJKLMNOPQRSTUVWXYZ0123456789".charAt(
+                            random.nextInt(34))
+                    : value.codepoint();
+        }
         float offset = size / 16f;
         if (shadow) {
-            drawRun(text, x + offset, y + offset, size, darken(argb));
+            drawChars(styled, codepoints, x + offset, y + offset, size, true);
         }
-        drawRun(text, x, y, size, argb);
+        drawChars(styled, codepoints, x, y, size, false);
     }
 
-    private void drawRun(String text, float x, float y, int size, int argb) {
+    private void drawChars(java.util.List<Styled> styled, int[] codepoints, float x, float y,
+                           int size, boolean shadow) {
         float factor = size / LINE_UNITS;
-        // 第一趟只取字（取的过程会烘字形、会载入字库页），第二趟才画：
-        // 纹理是画之前绑定的，同一趟里现取的字还不在纹理里，画出来就是空位或残影。
-        Glyph[] run = new Glyph[text.length()];
-        int count = 0;
-        for (int index = 0; index < text.length(); index++) {
-            int codepoint = text.codePointAt(index);
-            if (Character.isHighSurrogate(text.charAt(index))) {
-                index++;
-            }
-            run[count++] = font.glyph(codepoint);
+        Glyph[] glyphs = new Glyph[styled.size()];
+        for (int index = 0; index < styled.size(); index++) {
+            glyphs[index] = font.glyph(codepoints[index]);
         }
         font.flush();
         GL11.glEnable(GL11.GL_TEXTURE_2D);
         GL11.glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, GL11.GL_MODULATE);
-        color(argb);
         float penX = x;
-        int index = 0;
-        while (index < count) {
-            Glyph glyph = run[index];
-            if (glyph.blank()) {
-                // 空格这类没墨迹的字形只要走位，不为它开一批
-                penX += glyph.advance() * factor;
-                index++;
-                continue;
+        for (int index = 0; index < styled.size(); index++) {
+            Styled value = styled.get(index);
+            Glyph glyph = glyphs[index];
+            int color = shadow ? darken(value.color()) : value.color();
+            float shear = (value.style() & ITALIC) != 0 ? 0.35f : 0f;
+            if (!glyph.blank()) {
+                drawGlyph(glyph, penX, y, factor, color, shear);
+                if ((value.style() & BOLD) != 0) {
+                    drawGlyph(glyph, penX + factor * 0.5f, y, factor, color, shear);
+                }
             }
-            // 中英混排会跨纹理，固定管线里 glBegin 之后不能换绑定，所以按纹理分批
-            Sprite atlas = glyph.atlas();
-            atlas.bind();
-            GL11.glBegin(GL11.GL_QUADS);
-            while (index < count && run[index].atlas() == atlas) {
-                emit(run[index], penX, y, factor);
-                penX += run[index].advance() * factor;
-                index++;
+            float advance = glyph.advance() * factor;
+            if ((value.style() & UNDERLINE) != 0) {
+                // 紧贴字底：基线就是行框顶边 + size
+                fill(Math.round(penX), Math.round(y + size), Math.max(1, Math.round(advance)),
+                        1, color);
             }
-            GL11.glEnd();
+            if ((value.style() & STRIKE) != 0) {
+                fill(Math.round(penX), Math.round(y + size / 2f), Math.max(1, Math.round(advance)),
+                        1, color);
+            }
+            penX += advance;
         }
     }
 
-    private static void emit(Glyph glyph, float penX, float y, float factor) {
+    private static void drawGlyph(Glyph glyph, float penX, float y, float factor, int color,
+                                  float shear) {
+        Sprite atlas = glyph.atlas();
+        atlas.bind();
+        color(color);
+        GL11.glBegin(GL11.GL_QUADS);
+        emit(glyph, penX, y, factor, shear);
+        GL11.glEnd();
+    }
+
+    private static void emit(Glyph glyph, float penX, float y, float factor, float shear) {
         Sprite atlas = glyph.atlas();
         float left = penX + glyph.bearingX() * factor;
         float top = y + glyph.top() * factor;
         float right = left + glyph.width() * factor;
         float bottom = top + glyph.height() * factor;
+        float baseline = y + 8 * factor;
+        float topShift = shear * (baseline - top);
+        float bottomShift = shear * (baseline - bottom);
         GL11.glTexCoord2f((float) glyph.atlasX() / atlas.width(), (float) glyph.atlasY() / atlas.height());
-        GL11.glVertex2f(left, top);
+        GL11.glVertex2f(left + topShift, top);
         GL11.glTexCoord2f((float) (glyph.atlasX() + glyph.width()) / atlas.width(),
                 (float) glyph.atlasY() / atlas.height());
-        GL11.glVertex2f(right, top);
+        GL11.glVertex2f(right + topShift, top);
         GL11.glTexCoord2f((float) (glyph.atlasX() + glyph.width()) / atlas.width(),
                 (float) (glyph.atlasY() + glyph.height()) / atlas.height());
-        GL11.glVertex2f(right, bottom);
+        GL11.glVertex2f(right + bottomShift, bottom);
         GL11.glTexCoord2f((float) glyph.atlasX() / atlas.width(),
                 (float) (glyph.atlasY() + glyph.height()) / atlas.height());
-        GL11.glVertex2f(left, bottom);
+        GL11.glVertex2f(left + bottomShift, bottom);
+    }
+
+    // ------------------------------------------------------------------ 格式码
+
+    private static final int BOLD = 1;
+    private static final int ITALIC = 2;
+    private static final int UNDERLINE = 4;
+    private static final int STRIKE = 8;
+    private static final int OBFUSCATE = 16;
+    private static final int[] COLORS = {
+            0xFF000000, 0xFF0000AA, 0xFF00AA00, 0xFF00AAAA,
+            0xFFAA0000, 0xFFAA00AA, 0xFFFFAA00, 0xFFAAAAAA,
+            0xFF555555, 0xFF5555FF, 0xFF55FF55, 0xFF55FFFF,
+            0xFFFF5555, 0xFFFF55FF, 0xFFFFFF55, 0xFFFFFFFF};
+
+    private record Styled(int codepoint, int color, int style) {
+    }
+
+    private static java.util.List<Styled> parse(String text, int baseColor) {
+        java.util.List<Styled> out = new java.util.ArrayList<>();
+        // 颜色码只换 RGB，alpha 必须跟着调用方走：tooltip 淡出靠的就是这一层 alpha
+        int alpha = baseColor & 0xFF000000;
+        int color = baseColor;
+        int style = 0;
+        for (int index = 0; index < text.length(); ) {
+            char value = text.charAt(index);
+            if (value == '\u00A7' && index + 1 < text.length()) {
+                char code = Character.toLowerCase(text.charAt(index + 1));
+                if (code == 'r') {
+                    style = 0;
+                    color = alpha | 0xFFFFFF;
+                } else if (code >= '0' && code <= '9') {
+                    color = alpha | (COLORS[code - '0'] & 0xFFFFFF);
+                } else if (code >= 'a' && code <= 'f') {
+                    color = alpha | (COLORS[10 + code - 'a'] & 0xFFFFFF);
+                } else if (code == 'k') {
+                    style |= OBFUSCATE;
+                } else if (code == 'l') {
+                    style |= BOLD;
+                } else if (code == 'm') {
+                    style |= STRIKE;
+                } else if (code == 'n') {
+                    style |= UNDERLINE;
+                } else if (code == 'o') {
+                    style |= ITALIC;
+                }
+                index += 2;
+                continue;
+            }
+            int codepoint = text.codePointAt(index);
+            index += Character.charCount(codepoint);
+            out.add(new Styled(codepoint, color, style));
+        }
+        return out;
     }
 
     private static int darken(int argb) {
@@ -316,6 +408,38 @@ public final class GuiGraphics {
         }
         return (alpha << 24) | (((argb >> 16) & 0xFF) * 0x4F / 0xFF << 16)
                 | (((argb >> 8) & 0xFF) * 0x4F / 0xFF << 8) | ((argb & 0xFF) * 0x4F / 0xFF);
+    }
+
+    /** 水平镜像画一块贴图：原版那个朝右的三角转成朝左，不用再带一张图。 */
+    public void spriteFlippedX(Sprite sprite, int x, int y, int w, int h,
+                               int u, int v, int regionW, int regionH) {
+        sprite.bind();
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+        color(0xFFFFFFFF);
+        float u0 = (float) u / sprite.width();
+        float u1 = (float) (u + regionW) / sprite.width();
+        float v0 = (float) v / sprite.height();
+        float v1 = (float) (v + regionH) / sprite.height();
+        GL11.glBegin(GL11.GL_QUADS);
+        GL11.glTexCoord2f(u1, v0);
+        GL11.glVertex2f(x, y);
+        GL11.glTexCoord2f(u0, v0);
+        GL11.glVertex2f(x + w, y);
+        GL11.glTexCoord2f(u0, v1);
+        GL11.glVertex2f(x + w, y + h);
+        GL11.glTexCoord2f(u1, v1);
+        GL11.glVertex2f(x, y + h);
+        GL11.glEnd();
+    }
+
+    /** 绕中心旋转画一块贴图：上/下箭头用同一张朝右三角转出来。 */
+    public void spriteRotated(Sprite sprite, int centerX, int centerY, int size, float degrees,
+                              int u, int v, int regionW, int regionH) {
+        GL11.glPushMatrix();
+        GL11.glTranslatef(centerX, centerY, 0);
+        GL11.glRotatef(degrees, 0, 0, 1);
+        sprite(sprite, -size / 2, -size / 2, size, size, u, v, regionW, regionH);
+        GL11.glPopMatrix();
     }
 
     public void scissor(int x, int y, int w, int h) {

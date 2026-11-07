@@ -43,6 +43,10 @@ public final class FocusPlayerControl {
         }
     }
 
+    /** 代理/焦点玩家的服务端读数：生命、饱食、受击计时。 */
+    public record PlayerStatus(float health, int food, float saturation, int hurtTime) {
+    }
+
     private final ClassLoader loader;
     private final Object server;
     private final Consumer<String> log;
@@ -65,7 +69,7 @@ public final class FocusPlayerControl {
     public List<View> online() {
         List<View> views = new ArrayList<>();
         if (!available()) {
-            log.accept("[焦点·读数] 服务端 loader 或实例未取到，在线玩家读不到");
+            log.accept("[焦点-读数] 服务端 loader 或实例未取到，在线玩家读不到");
             return views;
         }
         try {
@@ -75,7 +79,7 @@ public final class FocusPlayerControl {
                 views.add(view(player));
             }
         } catch (Throwable failure) {
-            log.accept("[焦点·读数] getPlayers() 失败：" + root(failure));
+            log.accept("[焦点-读数] getPlayers() 失败：" + root(failure));
         }
         return views;
     }
@@ -132,7 +136,7 @@ public final class FocusPlayerControl {
     /**
      * 焦点客户端要用这个名字，而服务端里已经有一个同名的、且**不是本程序开的**连接：
      * 按用户定的规矩，这个名字临时归焦点客户端，把占着的人踢下线（踢完他的数据还在存档里，
-     * 下次起服照样能用，只是这一段时间焦点玩家占着这个身份）。
+     * 下次开服照样能用，只是这一段时间焦点玩家占着这个身份）。
      *
      * 只踢同名的、不是自己那一条的；一条都不动就说明没有可接管对象。
      */
@@ -331,6 +335,72 @@ public final class FocusPlayerControl {
         }
     }
 
+    public String breakBlock(int x, int y, int z) {
+        return setBlock(x, y, z, "AIR", "破坏");
+    }
+
+    public String placeBlock(int x, int y, int z) {
+        return setBlock(x, y, z, "STONE", "放置");
+    }
+
+    /**
+     * 读焦点玩家的生存状态：生命/饱食/护甲。按本端端口认人，和接管/提权同一套依据。
+     * 返回 "生命,饱食,护甲"；认不到人返回空串，读失败返回 "ERR:…"。
+     */
+    public String statusLine(int localPort) {
+        return onTick("读取玩家状态", () -> {
+            try {
+                Object playerList = server.getClass().getMethod("getPlayerList").invoke(server);
+                Object raw = playerList.getClass().getMethod("getPlayers").invoke(playerList);
+                for (Object player : (Iterable<?>) raw) {
+                    Object address = player.getClass().getMethod("getRemoteAddress").invoke(player);
+                    if (!(address instanceof InetSocketAddress socket)
+                            || socket.getPort() != localPort) {
+                        continue;
+                    }
+                    double health = ((Number) player.getClass().getMethod("getHealth")
+                            .invoke(player)).doubleValue();
+                    int food;
+                    try {
+                        food = ((Number) player.getClass().getMethod("getFoodLevel")
+                                .invoke(player)).intValue();
+                    } catch (Throwable absent) {
+                        Object data = player.getClass().getMethod("getFoodData").invoke(player);
+                        food = ((Number) data.getClass().getMethod("getFoodLevel")
+                                .invoke(data)).intValue();
+                    }
+                    int armor = ((Number) player.getClass().getMethod("getArmorValue")
+                            .invoke(player)).intValue();
+                    return health + "," + food + "," + armor;
+                }
+                return "";
+            } catch (Throwable failure) {
+                return "ERR:" + root(failure);
+            }
+        });
+    }
+
+    private String setBlock(int x, int y, int z, String blockField, String what) {
+        return onTick(what + "方块", () -> {
+            try {
+                Object level = server.getClass().getMethod("overworld").invoke(server);
+                Class<?> posClass = Class.forName("net.minecraft.core.BlockPos", true, loader);
+                Object position = posClass.getConstructor(int.class, int.class, int.class)
+                        .newInstance(x, y, z);
+                Class<?> stateClass = Class.forName(
+                        "net.minecraft.world.level.block.state.BlockState", true, loader);
+                Class<?> blocks = Class.forName("net.minecraft.world.level.block.Blocks", true, loader);
+                Object block = blocks.getField(blockField).get(null);
+                Object state = block.getClass().getMethod("defaultBlockState").invoke(block);
+                level.getClass().getMethod("setBlock", posClass, stateClass, int.class)
+                        .invoke(level, position, state, 3);
+                return "已" + what + "方块 " + x + "," + y + "," + z;
+            } catch (Throwable failure) {
+                return what + "方块失败：" + root(failure);
+            }
+        });
+    }
+
     // ------------------------------------------------------------------ 反射与线程
 
     /** 单参数方法按名字找：参数类型属于服务端 loader，编译期写不出签名。 */
@@ -347,6 +417,75 @@ public final class FocusPlayerControl {
     private static boolean accepts(Class<?> parameter, Object argument) {
         return argument == null || parameter.isInstance(argument)
                 || (parameter == Object.class && argument != null);
+    }
+
+    public PlayerStatus status(String playerName) {
+        if (!available()) {
+            return null;
+        }
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicReference<PlayerStatus> result = new AtomicReference<>();
+        try {
+            server.getClass().getMethod("executeIfPossible", Runnable.class)
+                    .invoke(server, (Runnable) () -> {
+                        try {
+                            for (View view : online()) {
+                                if (!view.name().equalsIgnoreCase(playerName)) {
+                                    continue;
+                                }
+                                Object player = playerByIndex(view);
+                                if (player == null) {
+                                    continue;
+                                }
+                                float hp = ((Number) player.getClass().getMethod("getHealth")
+                                        .invoke(player)).floatValue();
+                                Object food = player.getClass().getMethod("getFoodData")
+                                        .invoke(player);
+                                int level = ((Number) food.getClass().getMethod("getFoodLevel")
+                                        .invoke(food)).intValue();
+                                float saturation = ((Number) food.getClass()
+                                        .getMethod("getSaturationLevel").invoke(food)).floatValue();
+                                int hurt = 0;
+                                try {
+                                    hurt = player.getClass().getField("hurtTime").getInt(player);
+                                } catch (Throwable ignored) {
+                                    // 字段名随版本改过，读不到就不报受击计时
+                                }
+                                result.set(new PlayerStatus(hp, level, saturation, hurt));
+                                break;
+                            }
+                        } catch (Throwable failure) {
+                            log.accept("[焦点-读数] 状态读取失败：" + failure);
+                        } finally {
+                            done.countDown();
+                        }
+                    });
+            done.await(TICK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (Throwable failure) {
+            log.accept("[焦点-读数] 状态排不进 tick：" + failure);
+        }
+        return result.get();
+    }
+
+    /** 把某个在线玩家的生命值设为 health；Avatar 代理用。 */    public String setHealth(String playerName, float health) {
+        return onTick("设置生命值 " + playerName, () -> {
+            try {
+                for (View view : online()) {
+                    if (view.name().equalsIgnoreCase(playerName)) {
+                        Object player = playerByIndex(view);
+                        if (player == null) {
+                            return playerName + " 已不在线";
+                        }
+                        player.getClass().getMethod("setHealth", float.class)
+                                .invoke(player, health);
+                        return playerName + " 生命值 = " + health;
+                    }
+                }
+                return playerName + " 不在线";
+            } catch (Throwable failure) {
+                return "设置生命值失败：" + failure;
+            }
+        });
     }
 
     /** 把动作排给服务端的 tick 线程并等结果；等不到就照实说「排了但没跑完」。 */

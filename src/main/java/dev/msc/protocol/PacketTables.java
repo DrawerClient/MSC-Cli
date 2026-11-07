@@ -7,7 +7,8 @@ import java.util.TreeMap;
  * 服务端自己报的包号表：按 {@code 状态 -> (包号 -> 包名)} 存两份（收 / 发各一侧）。
  *
  * 包号随版本变，MSC 里不抄死数字 —— 表由 {@link PacketIdRegistry} 从运行中的服务端的
- * {@code *Protocols} 注册表抄下来。查不到的号就**不发**，宁缺不猜：猜错一个号发出去，
+ * {@code *Protocols} 注册表抄下来，服务端没在跑时改用 {@link PacketTableStore} 存在盘上的那一份。
+ * 两条路都没表就照实说没表。查不到的号就**不发**，宁缺不猜：猜错一个号发出去，
  * 服务端按它自己的表解，解出来的是一段莫名其妙的数据。
  *
  * 名字必须和状态、方向一起看：1.21.11 里 {@code game} 的 0x30 收侧是 {@code minecraft:login}

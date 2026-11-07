@@ -2,7 +2,13 @@ package dev.msc.bridge;
 
 import dev.msc.server.FocusGateway;
 import dev.msc.server.FocusTarget;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -11,10 +17,32 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * 焦点客户端在**连不出去**的时候必须说什么。
  *
- * 这些分支不需要起 Paper：在线验证要加密握手、版本没登记协议号、拿不到 loader、
+ * 这些分支不需要起 Paper：在线验证要加密握手、版本没登记协议号、既没服务端又没缓存表、
  * 根本没接入 —— 每一种都得当场拒掉并把原因说清，而不是发一半字节然后装作玩家在里面。
+ * 包号缓存在 {@code <msc.home>/protocol/} 下，所以每个用例都把它指到临时目录，
+ * 免得碰到本机真导过的那张表。
  */
 class LocalPlayerGatewayTest {
+    @TempDir
+    java.nio.file.Path home;
+
+    private String realHome;
+
+    @BeforeEach
+    void redirectHome() {
+        realHome = System.getProperty("msc.home");
+        System.setProperty("msc.home", home.toString());
+    }
+
+    @AfterEach
+    void restoreHome() {
+        if (realHome == null) {
+            System.clearProperty("msc.home");
+        } else {
+            System.setProperty("msc.home", realHome);
+        }
+    }
+
     private static FocusTarget target(boolean onlineMode, ClassLoader loader, String serverVersion) {
         return new FocusTarget("127.0.0.1", 25599, "MscFocusPlayer", "creative", onlineMode, false, true,
                 serverVersion, loader, null);
@@ -48,14 +76,44 @@ class LocalPlayerGatewayTest {
         assertFalse(gateway.attached());
     }
 
+    /**
+     * 服务端没在跑（loader 为 null）而且盘上也没导过表：这才是拒连的理由。
+     * 拒的原因是「一张表都没有」，不是「拿不到 loader」—— 有了缓存，loader 不在也能查号。
+     */
     @Test
-    void refusesWithoutTheServerLoaderBecausePacketIdsComeFromTheTable() {
+    void refusesWhenNeitherTheServerNorACachedTableIsThere() {
         LocalPlayerGateway gateway = new LocalPlayerGateway(line -> {
         });
 
         String result = gateway.attach(target(false, null, "1.21.11-132-c5eb079 (MC: 1.21.11)"));
 
-        assertTrue(result.contains("无法读取包号表"), result);
+        assertTrue(result.contains("一张包号表都没有"), result);
+        assertTrue(result.contains("不猜"), result);
+        assertFalse(gateway.attached());
+    }
+
+    /**
+     * 服务端没在跑、但盘上有一张手写的表：焦点客户端照旧往下走，走到「连不上这个端口」为止。
+     * 这条是 M0 的关键行为变化 —— 拒连的话从「取不到 loader」变成「表真不在」，
+     * 而且那句日志要把来源是缓存说出来。
+     */
+    @Test
+    void usesTheCachedTableWhenTheServerIsNotRunning() throws Exception {
+        java.nio.file.Files.createDirectories(dev.msc.protocol.PacketTableStore.dir());
+        java.nio.file.Files.writeString(dev.msc.protocol.PacketTableStore.fileFor(774),
+                "#msc-packet-tables protocol=774 version=1.21.11 手写\n"
+                        + "login\tSERVERBOUND\t0x00\t0\tminecraft:hello\n"
+                        + "game\tSERVERBOUND\t0x1d\t29\tminecraft:move_player_pos\n",
+                java.nio.charset.StandardCharsets.UTF_8);
+        List<String> log = new ArrayList<>();
+        LocalPlayerGateway gateway = new LocalPlayerGateway(log::add);
+
+        String result = gateway.attach(target(false, null, "1.21.11-132-c5eb079 (MC: 1.21.11)"));
+
+        assertFalse(result.contains("一张包号表都没有"), result);
+        assertTrue(result.contains("未连上 127.0.0.1:25599"), result + " 日志=" + log);
+        assertTrue(log.stream().anyMatch(line -> line.contains("包号表来源 = 缓存 ")
+                && line.contains("tables-774.tsv")), log.toString());
         assertFalse(gateway.attached());
     }
 

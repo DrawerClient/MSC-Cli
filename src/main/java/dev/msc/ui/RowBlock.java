@@ -179,6 +179,26 @@ public final class RowBlock {
         scroll.release();
     }
 
+    public boolean keyPressed(int key) {
+        for (Row row : rows) {
+            if (row.left.keyPressed(key)
+                    || row.right != null && row.right.keyPressed(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean keyChar(char value) {
+        for (Row row : rows) {
+            if (row.left.keyChar(value)
+                    || row.right != null && row.right.keyChar(value)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** 滚轮只在内容框里生效；槽还没长出来时不吃掉滚动。 */
     public boolean wheel(int mouseY, double amount) {
         if (!scroll.needsScroll() || mouseY < y || mouseY >= y + height) {

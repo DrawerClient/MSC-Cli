@@ -52,6 +52,8 @@ public final class TrueTypeFont {
     private int packY = 1;
     private int rowHeight;
     private boolean dirty;
+    /** 兜底字体整体上下微调（图集像素）：负值把字往上抬。 */
+    private int bakeShift;
 
     private TrueTypeFont(ByteBuffer fontData, int faceIndex, int bakeSize, boolean hardInk) {
         this.fontData = fontData;
@@ -79,11 +81,10 @@ public final class TrueTypeFont {
         return new TrueTypeFont(data, faceIndex, bakeSize, hardInk);
     }
 
-    public static TrueTypeFont fromFile(Path file, int faceIndex, int bakeSize, boolean hardInk) {
-        try {
+    public static TrueTypeFont fromFile(Path file, int faceIndex, int bakeSize, boolean hardInk) {        try {
             return fromBytes(Files.readAllBytes(file), faceIndex, bakeSize, hardInk);
         } catch (java.io.IOException unreadable) {
-            throw new IllegalStateException("字体读不出来: " + file + " —— " + unreadable, unreadable);
+            throw new IllegalStateException("字体无法读取：" + file + " —— " + unreadable, unreadable);
         }
     }
 
@@ -109,6 +110,12 @@ public final class TrueTypeFont {
 
     public Glyph glyph(int codepoint) {
         return glyphs.computeIfAbsent(codepoint, this::bake);
+    }
+
+    /** 兜底字体专用：烘焙时整体上移/下移若干图集像素。 */
+    public TrueTypeFont shiftBake(int pixels) {
+        this.bakeShift = pixels;
+        return this;
     }
 
     /** 图集内像素单位下的文本宽度，调用方负责换算成逻辑单位。 */
@@ -161,7 +168,7 @@ public final class TrueTypeFont {
         int glyphHeight = height[0];
         int bearingX = xOffset[0];
         // yOffset 是位图顶边相对基线的位置，基线以上为负，所以加号才是"往上抬"
-        int top = BASELINE + yOffset[0];
+        int top = BASELINE + yOffset[0] + bakeShift;
 
         if (packX + glyphWidth + 1 > ATLAS_SIZE) {
             packX = 1;

@@ -78,6 +78,8 @@ public final class Tooltips {
             return;
         }
         if (suppressed == tip.owner()) {
+            // 压住的是这一枚的计时，不是它的内容：读数变了气泡就得跟着换，不然会停在旧话上撒谎
+            shown = tip;
             return;
         }
         if (shown == null || shown.owner() != tip.owner() || !hovering) {
@@ -88,6 +90,11 @@ public final class Tooltips {
         // 一直指着同一枚不动不算新一轮：计时不跟着鼠标续期，静默满 HOLD 照样淡
         hovering = true;
         shown = tip;
+    }
+
+    /** 此刻气泡上那句话；没在显示就是空串。单测盯着「压住计时不能连内容一起冻住」。 */
+    String shownText() {
+        return shown == null ? "" : shown.text();
     }
 
     /**

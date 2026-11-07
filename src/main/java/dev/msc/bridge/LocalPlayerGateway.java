@@ -1,7 +1,7 @@
 package dev.msc.bridge;
 
 import dev.msc.protocol.MinecraftVersions;
-import dev.msc.protocol.PacketIdRegistry;
+import dev.msc.protocol.PacketTableStore;
 import dev.msc.protocol.PacketTables;
 import dev.msc.protocol.ProtocolClient;
 import dev.msc.protocol.ProtocolVersion;
@@ -32,12 +32,12 @@ import java.util.regex.Pattern;
  *   <li>连接之前先问服务端：这个名字被别的连接占着就临时接管 —— 把占名的那条踢下线，
  *       存档与头像一概不动，他稍后照样能连。</li>
  *   <li>权限比常规 OP 高（OWNERS 级 + 无视人数上限 + 允许飞行），但只在焦点客户端在线这一段有效：
- *       只改服务端内存。盘上那份不能不管：1.21.11 的 {@code StoredUserList.add/remove} 自己就落一次盘，所以 MSC 在改动前存一份、改动后按原样写回（实测起服时 Paper 还会把这份表原样重落一次，字节一字未变）；断开时再删一次内存条目兜底。</li>
+ *       只改服务端内存。盘上那份不能不管：1.21.11 的 {@code StoredUserList.add/remove} 自己就落一次盘，所以 MSC 在改动前存一份、改动后按原样写回（实测开服时 Paper 还会把这份表原样重落一次，字节一字未变）；断开时再删一次内存条目兜底。</li>
  * </ul>
  *
  * 线程模型（这条最要紧）：
  * <ul>
- *   <li>{@link #attach} 由起服线程**同步**跑到「进 play」为止，所以返回值是真话而不是「已排入」；</li>
+ *   <li>{@link #attach} 由开服线程**同步**跑到「进 play」为止，所以返回值是真话而不是「已排入」；</li>
  *   <li>进 play 之后起一条 {@code msc-focus-player} 线程一直泵包 —— 服务端每秒发一个心跳，
  *       没人回就踢人，界面卡一帧不该把玩家踢下线；</li>
  *   <li>界面要发的命令、聊天、走动只**进队列**，真正往 socket 上写字节的永远只有泵线程那一个，
@@ -59,10 +59,18 @@ public final class LocalPlayerGateway implements FocusGateway {
 
     /** 一件要在泵线程上做的事；走动类只带增量，坐标由泵线程按当前值算。 */
     private enum Intent {
-        CHAT, COMMAND, FORWARD, STRAFE, RISE, YAW, PITCH, FLY
+        CHAT, COMMAND, FORWARD, STRAFE, RISE, YAW, PITCH, FLY, MOVE, SWING
     }
 
-    private record Job(Intent intent, String text, double amount) {
+    private record Job(Intent intent, String text, double amount,
+                       double x, double y, double z, float yaw, float pitch) {
+        Job(Intent intent, String text, double amount) {
+            this(intent, text, amount, 0, 0, 0, 0, 0);
+        }
+
+        static Job move(double x, double y, double z, float yaw, float pitch) {
+            return new Job(Intent.MOVE, "绝对位置", 0, x, y, z, yaw, pitch);
+        }
     }
 
     private final Consumer<String> out;
@@ -97,11 +105,90 @@ public final class LocalPlayerGateway implements FocusGateway {
         return running;
     }
 
+    @Override
+    public int gameMode() {
+        PlaySession play = session;
+        return play == null || play.login() == null ? -1 : play.login().gameType();
+    }
+
+    @Override
+    public int[] playerStatus() {
+        PlaySession play = session;
+        FocusPlayerControl current = controls;
+        if (!running || play == null || current == null) {
+            return null;
+        }
+        String line = current.statusLine(play.localPort());
+        if (line == null || line.isBlank() || line.startsWith("ERR")) {
+            return null;
+        }
+        String[] parts = line.split(",");
+        if (parts.length != 3) {
+            return null;
+        }
+        try {
+            return new int[]{Math.round(Float.parseFloat(parts[0])),
+                    Integer.parseInt(parts[1].trim()), Integer.parseInt(parts[2].trim())};
+        } catch (NumberFormatException malformed) {
+            return null;
+        }
+    }
+
+    /** 客户端这一侧报出去的位置与视角；没有坐标基准就 null。 */
+    @Override
+    public double[] playerState() {
+        PlaySession play = session;
+        if (!running || play == null || !play.hasAnchor()) {
+            return null;
+        }
+        return new double[] {play.claimedX(), play.claimedY(), play.claimedZ(),
+                play.claimedYRot(), play.claimedXRot()};
+    }
+
+    /** 服务端最后一次钉下来的位置与视角；世界画面用它做纠正基准。 */
+    @Override
+    public double[] serverState() {
+        PlaySession play = session;
+        if (!running || play == null || !play.hasAnchor()) {
+            return null;
+        }
+        return new double[] {play.anchoredX(), play.anchoredY(), play.anchoredZ(),
+                play.anchoredYRot(), play.anchoredXRot()};
+    }
+
+    /** 世界画面每 tick 报一次的绝对位置；真正写 socket 的仍是泵线程。 */
+    @Override
+    public String moveTo(double x, double y, double z, float yaw, float pitch) {
+        if (!running || session == null) {
+            return "焦点客户端未连接，移动无法发送：" + state;
+        }
+        pending.add(Job.move(x, y, z, yaw, pitch));
+        return "移动已排队";
+    }
+
+    @Override
+    public String breakBlock(int x, int y, int z) {
+        FocusPlayerControl current = controls;
+        if (!running || current == null) {
+            return "焦点客户端未连接，破坏方块无法执行：" + state;
+        }
+        return current.breakBlock(x, y, z);
+    }
+
+    @Override
+    public String placeBlock(int x, int y, int z) {
+        FocusPlayerControl current = controls;
+        if (!running || current == null) {
+            return "焦点客户端未连接，放置方块无法执行：" + state;
+        }
+        return current.placeBlock(x, y, z);
+    }
+
     /** 界面「焦点视角」那一面的状态行；只说做得到的事，不说愿景。 */
     @Override
     public String describe() {
         String summary = lastSummary;
-        return summary.isBlank() ? state : state + " · " + summary;
+        return summary.isBlank() ? state : state + " - " + summary;
     }
 
     /** 最近若干行原始日志的副本 —— 泵线程一直在写，所以这里必须拷。 */
@@ -156,6 +243,15 @@ public final class LocalPlayerGateway implements FocusGateway {
         return queue("走动", Intent.FORWARD, String.format("%.3f 格", blocks), blocks);
     }
 
+    /** Avatar 代理同步一次焦点交互：只发挥手包，让其他客户端看到动作。 */
+    public String swing() {
+        if (!running || session == null) {
+            return "代理客户端未连接，挥手无法发送";
+        }
+        pending.add(new Job(Intent.SWING, "挥手", 0));
+        return "已挥手";
+    }
+
     /** 横向平移这么多格（正数向右）。 */
     @Override
     public String strafe(double blocks) {
@@ -201,13 +297,27 @@ public final class LocalPlayerGateway implements FocusGateway {
                     + "，该版本的协议号 MSC 未登记（handshake 不猜号）。已登记："
                     + MinecraftVersions.ALL.stream().map(ProtocolVersion::id).toList();
         }
-        if (target.serverLoader() == null) {
-            return "焦点客户端未连接：取不到服务端 loader，无法读取包号表 —— 包号一律查表，不猜";
+        if (version.protocol() < 764) {
+            // 1.20.2 才引入 configuration 阶段；更早的版本连服状态机是另一条路
+            return "焦点客户端未连接：服务端 " + version.id() + "（协议 " + version.protocol()
+                    + "）没有 configuration 阶段，MSC 的 login→configuration→play 状态机未覆盖该版本";
         }
-
+        if (!MinecraftVersions.playLayoutVerified(version.id())) {
+            log("[焦点] 警告：服务端 " + version.id() + "（协议 " + version.protocol()
+                    + "）的 play 布局 MSC 尚未逐包核对（已核对: 1.21.11）；"
+                    + "按已登记的字段尽力解，解不出的字节会照实打日志");
+        }
         PacketTables tables;
         try {
-            tables = PacketIdRegistry.read(target.serverLoader(), line -> log("[焦点·包号] " + line));
+            // 服务端在跑就问它自己（权威），顺带把盘上那份更新；服务端没跑就用上次导的表
+            PacketTableStore.Outcome read = PacketTableStore.tablesFor(version.protocol(), version.id(),
+                    target.serverLoader(), line -> log("[焦点-包号] " + line));
+            tables = read.tables();
+            log("[焦点] 包号表来源 = " + read.source());
+            if (tables.total() == 0) {
+                return "焦点客户端未连接：本轮一张包号表都没有（服务端没在跑，盘上也没有导好的缓存）"
+                        + " —— 包号一律查表，不猜";
+            }
         } catch (Throwable unreadable) {
             return "焦点客户端未连接：读取包号表失败 " + unreadable.getClass().getSimpleName() + ": "
                     + unreadable.getMessage();
@@ -223,15 +333,15 @@ public final class LocalPlayerGateway implements FocusGateway {
         log("[焦点] 目标 " + target.describe() + " 协议号 " + version.protocol() + "（" + version.id() + "）");
         // 接管在前：名字被别的连接占着就先请他下线，本程序连上去之后才认得出哪条是自己
         if (control.available()) {
-            log("[焦点·接管] " + control.takeOver(target.playerName(), -1));
+            log("[焦点-接管] " + control.takeOver(target.playerName(), -1));
         } else {
-            log("[焦点·接管] 服务端实例未取到，无法确认这个名字现在归谁 —— 直接按原样连接");
+            log("[焦点-接管] 服务端实例未取到，无法确认这个名字现在归谁 —— 直接按原样连接");
         }
 
         ProtocolClient connected;
         try {
             connected = ProtocolClient.connect(target.host(), target.port(), version.protocol(),
-                    target.playerName(), "MSC", tables, line -> log("[焦点·连服] " + line));
+                    target.playerName(), "MSC", tables, line -> log("[焦点-连服] " + line));
         } catch (IOException refused) {
             state = "未连上";
             return "焦点客户端未连上 " + target.host() + ":" + target.port() + " —— "
@@ -244,7 +354,7 @@ public final class LocalPlayerGateway implements FocusGateway {
             return "焦点客户端未进入 play：" + reason;
         }
 
-        PlaySession play = connected.toPlay(line -> log("[焦点·play] " + line));
+        PlaySession play = connected.toPlay(line -> log("[焦点-play] " + line));
         client = connected;
         session = play;
         running = true;
@@ -258,18 +368,18 @@ public final class LocalPlayerGateway implements FocusGateway {
         while (play.login() == null && running && System.currentTimeMillis() < waitUntil) {
             sleep(20);
         }
-        state = "在 play · " + target.playerName() + (play.login() == null
+        state = "在 play - " + target.playerName() + (play.login() == null
                 ? "（未读到 login 包）" : " entityId=" + play.login().playerId()
                 + " 本端端口=" + play.localPort());
         // 提权在后：要的是「这条连接产生的那个玩家」，所以必须等本端端口能对上人
         if (target.temporaryOp() && control.available()) {
-            log("[焦点·提权] " + control.grantTemporary(target.playerName(), play.localPort()));
+            log("[焦点-提权] " + control.grantTemporary(target.playerName(), play.localPort()));
         } else if (target.temporaryOp()) {
-            log("[焦点·提权] 未做：服务端实例或 loader 未取到");
+            log("[焦点-提权] 未做：服务端实例或 loader 未取到");
         } else {
-            log("[焦点·提权] 条目未勾「焦点玩家临时提权」，服务端内存与 ops.json 都不动");
+            log("[焦点-提权] 条目未勾「焦点玩家临时提权」，服务端内存与 ops.json 都不动");
         }
-        serverView = "本端端口 " + play.localPort() + " · " + play.positionLine();
+        serverView = "本端端口 " + play.localPort() + " - " + play.positionLine();
         serverViewAt = System.currentTimeMillis();
         return state + "，心跳由 msc-focus-player 线程回（进 play 耗时 "
                 + (System.currentTimeMillis() - startedAt) + "ms）";
@@ -306,7 +416,7 @@ public final class LocalPlayerGateway implements FocusGateway {
         // 临时权限随玩家消失，这句只是兜底：把内存里那条删干净，磁盘依旧不动
         FocusPlayerControl control = controls;
         if (control != null && control.available() && !name.isBlank()) {
-            log("[焦点·收回] " + control.revokeTemporary(name));
+            log("[焦点-收回] " + control.revokeTemporary(name));
         }
         return "焦点客户端已断开（断开前：" + last + "）";
     }
@@ -370,6 +480,8 @@ public final class LocalPlayerGateway implements FocusGateway {
             case YAW -> play.look(wrapYaw(play.claimedYRot() + (float) job.amount()), play.claimedXRot());
             case PITCH -> play.look(play.claimedYRot(), clampPitch(play.claimedXRot() + (float) job.amount()));
             case FLY -> play.startFlying();
+            case MOVE -> play.moveToAndLook(job.x(), job.y(), job.z(), job.yaw(), job.pitch());
+            case SWING -> play.swingArm();
         }
     }
 

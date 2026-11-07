@@ -108,9 +108,9 @@ public final class ServerProfile {
      * 见 ServerListScreen#summaryLine —— 日志跟着界面语言变会让自己看不懂自己记过什么。
      */
     public String summary() {
-        return version + " · 端口 " + port + " · " + heapMb + "MB · " + gameMode
-                + " · 焦点玩家 " + (autoJoinFocusPlayer ? focusPlayer + " 自动加入" : "不自动加入")
-                + (onlineMode ? " · 在线验证开" : " · 离线模式");
+        return version + " - 端口 " + port + " - " + heapMb + "MB - " + gameMode
+                + " - 焦点玩家 " + (autoJoinFocusPlayer ? focusPlayer + " 自动加入" : "不自动加入")
+                + (onlineMode ? " - 在线验证开" : " - 离线模式");
     }
 
     public String id() {

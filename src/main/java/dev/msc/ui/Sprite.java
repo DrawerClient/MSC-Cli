@@ -159,7 +159,7 @@ public final class Sprite implements AutoCloseable {
      */
     public int[] inkBounds() {
         if (format != FORMAT_RGBA) {
-            throw new IllegalStateException("只有 RGBA 贴图能量墨界，当前 format=" + format);
+            throw new IllegalStateException("仅 RGBA 贴图可测量墨迹边界，当前 format=" + format);
         }
         ByteBuffer pixels = allocate(width * height * 4);
         try {
@@ -196,7 +196,7 @@ public final class Sprite implements AutoCloseable {
      */
     public Sprite mirroredHorizontally() {
         if (format != FORMAT_RGBA) {
-            throw new IllegalStateException("只有 RGBA 贴图能镜像，当前 format=" + format);
+            throw new IllegalStateException("仅 RGBA 贴图可镜像，当前 format=" + format);
         }
         ByteBuffer source = allocate(width * height * 4);
         ByteBuffer flipped = allocate(width * height * 4);

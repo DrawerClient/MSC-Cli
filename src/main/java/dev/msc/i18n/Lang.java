@@ -1,5 +1,6 @@
 package dev.msc.i18n;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -13,30 +14,42 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 界面明文的家：所有字面都写在 msc/lang/*.properties 里，代码里只留 key。
  *
- * 两份文件的分工：
+ * 三份东西的分工：
  * <ul>
  *   <li>{@code global.properties} —— 不随语言变的字面：Plugin、Realms、EULA、Mojang 版权行、
- *       server.properties 里的 wire value（survival 之类）、进度条角标。这些翻不了，
- *       翻了界面就和实际写进配置的值不一致。</li>
- *   <li>{@code zh_CN.properties} —— 中文正式表，管所有「界面上的话」；以后加 en_US 就是加一个文件。</li>
+ *       server.properties 里的 wire value（survival 之类）、进度条角标。</li>
+ *   <li>{@code <locale>.properties} —— 一门语言的界面用词，外加它自己的显示名
+ *       （{@code language.display}，如「简体中文 (中国大陆)」）。</li>
+ *   <li>{@code languages} —— 语言清单：一行一个文件名，语言选择界面只列这里点过名的语言。
+ *       清单里有、磁盘上没有的那一门会记进 {@link #missing()}，由界面在左下角报出来，
+ *       不静默跳过。</li>
  * </ul>
- * 查找顺序：当前语言 → global → key 本身。最后一级是故意的：漏词条在界面上看得见，不用猜。
  *
- * 服务端运行日志不在词条里（那是宿主写进日志环的读数，跟着界面语言变会自相矛盾）。
+ * 查找顺序：当前语言 → global → key 本身。最后一级是故意的：漏词条在界面上看得见，
+ * 不用猜。服务端运行日志不在词条里（那是宿主写进日志环的读数，跟着界面语言变会自相矛盾）。
  */
 public final class Lang {
-    /** 语言候选表：文件在就算可用，所以加一门语言只要往 resources 里放一个 properties。 */
-    private static final String[] CANDIDATES = {"zh_CN", "en_US"};
+    private static final String LIST_PATH = "/msc/lang/languages";
+    private static final String LOCALE_DIR = "/msc/lang/";
     private static final String FALLBACK_LOCALE = "zh_CN";
+    private static final String SUFFIX = ".properties";
+    /** 清单本身缺失时才用的内置候选：再坏也不能让界面没字。 */
+    private static final String[] BUILT_IN = {"zh_CN", "en_US"};
 
     private static volatile String locale = FALLBACK_LOCALE;
     private static volatile Map<String, String> table = load(FALLBACK_LOCALE);
     /** 要过但词条里没有的 key：界面显示原 key，同时在这里记一笔，自检跑完就能看全。 */
     private static final Set<String> misses = Collections.synchronizedSet(new LinkedHashSet<>());
+
+    /** 清单顺序就是语言列表的顺序：文件里按语言代码排，和原版一致。 */
+    private static final List<String> LISTED = readList();
+    /** 每种语言自称的显示名；切界面语言不会把它们翻掉，所以按语言文件缓存。 */
+    private static final Map<String, String> DISPLAY_NAMES = new ConcurrentHashMap<>();
 
     /** 当前语言下的读数；带参数走 String.format（词条里用 %s / %d）。 */
     public static String t(String key) {
@@ -78,7 +91,7 @@ public final class Lang {
         return locale;
     }
 
-    /** 切换语言：立刻重载词条表，返回是否真的换成了（没有那个文件就不假装换了）。 */
+    /** 切换语言：立刻重载词条表，返回是否真的换成了（清单里没有、或文件不在都不假装换了）。 */
     public static boolean setLocale(String wanted) {
         if (wanted == null || wanted.equals(locale)) {
             return true;
@@ -91,35 +104,106 @@ public final class Lang {
         return true;
     }
 
-    /** 语言按钮上那一串：候选里资源真有文件的才算能选。 */
+    /** 清单里点过名、磁盘上也真有文件的那些语言，顺序照清单。 */
     public static List<String> available() {
         List<String> present = new ArrayList<>();
-        for (String candidate : CANDIDATES) {
-            if (resource("/msc/lang/" + candidate + ".properties") != null) {
-                present.add(candidate);
+        for (String code : LISTED) {
+            if (resource(localePath(code)) != null) {
+                present.add(code);
             }
-        }
-        if (present.isEmpty()) {
-            present.add(FALLBACK_LOCALE);
         }
         return present;
     }
 
-    public static String nextLocale(String current) {
-        List<String> options = available();
-        return options.get((options.indexOf(current) + 1) % options.size());
+    /** 清单原文（含没文件的那些）：界面靠它的顺序排列表。 */
+    public static List<String> listed() {
+        return LISTED;
     }
 
-    /** 语言代码本身不翻（zh_CN 就是 zh_CN），但界面上给一句人话：见 lang.name.* 词条。 */
+    /** 清单里有、磁盘上没有的语言：界面拿它报「language file missing」。 */
+    public static List<String> missing() {
+        List<String> absent = new ArrayList<>();
+        for (String code : LISTED) {
+            if (resource(localePath(code)) == null) {
+                absent.add(code);
+            }
+        }
+        return absent;
+    }
+
+    /**
+     * 语言在列表里那一行字：读的是那门语言自己的 {@code language.display}，
+     * 不是当前界面语言的词条表 —— 原版的语言列表也永远用母语名字，切语言不会把它翻掉。
+     * 文件在但没写这一条时退回代码，并在 stderr 说一声。
+     */
     public static String displayName(String code) {
-        String name = table.get("lang.name." + code);
-        return name == null ? code : name;
+        if (code == null || code.isBlank()) {
+            return "?";
+        }
+        return DISPLAY_NAMES.computeIfAbsent(code, Lang::readDisplayName);
+    }
+
+    private static String readDisplayName(String code) {
+        String path = localePath(code);
+        if (resource(path) == null) {
+            return code;
+        }
+        Properties properties = new Properties();
+        try (InputStream in = Lang.class.getResourceAsStream(path);
+                InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+            properties.load(reader);
+        } catch (IOException | RuntimeException unreadable) {
+            System.err.println("[MSC] 语言文件读不动: " + path + " —— " + unreadable);
+            return code;
+        }
+        String name = properties.getProperty("language.display");
+        if (name == null || name.isBlank()) {
+            System.err.println("[MSC] " + code + " 缺 language.display，语言列表里只能显示代码");
+            return code;
+        }
+        return name.trim();
+    }
+
+    /** 清单文件一行一个名字；写成带 .properties 的完整文件名也认，两种写法不会并存。 */
+    private static List<String> readList() {
+        InputStream in = Lang.class.getResourceAsStream(LIST_PATH);
+        if (in == null) {
+            System.err.println("[MSC] 语言清单缺失: " + LIST_PATH + "，退回内置候选");
+            return List.of(BUILT_IN);
+        }
+        List<String> codes = new ArrayList<>();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                String value = line.trim();
+                if (value.isEmpty() || value.startsWith("#")) {
+                    continue;
+                }
+                if (value.endsWith(SUFFIX)) {
+                    value = value.substring(0, value.length() - SUFFIX.length()).trim();
+                }
+                if (!value.isEmpty() && !codes.contains(value)) {
+                    codes.add(value);
+                }
+            }
+        } catch (IOException unreadable) {
+            System.err.println("[MSC] 语言清单读不动: " + LIST_PATH + " —— " + unreadable);
+        }
+        if (codes.isEmpty()) {
+            System.err.println("[MSC] 语言清单是空的: " + LIST_PATH + "，退回内置候选");
+            return List.of(BUILT_IN);
+        }
+        return List.copyOf(codes);
+    }
+
+    private static String localePath(String code) {
+        return LOCALE_DIR + code + SUFFIX;
     }
 
     private static Map<String, String> load(String language) {
         Map<String, String> merged = new LinkedHashMap<>();
         read(merged, "/msc/lang/global.properties");
-        read(merged, "/msc/lang/" + language + ".properties");
+        read(merged, "/msc/lang/" + language + SUFFIX);
         return merged;
     }
 
@@ -133,7 +217,7 @@ public final class Lang {
         try (InputStream in = Lang.class.getResourceAsStream(path);
                 InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
             properties.load(reader);
-        } catch (IOException | NullPointerException unreadable) {
+        } catch (IOException | RuntimeException unreadable) {
             System.err.println("[MSC] 语言文件读不动: " + path + " —— " + unreadable);
             return;
         }

@@ -1,6 +1,10 @@
 package dev.msc.server;
 
+import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -11,6 +15,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
+import dev.msc.protocol.MinecraftVersions;
+import dev.msc.util.BuildInfo;
 import dev.msc.util.Times;
 
 /**
@@ -26,8 +32,8 @@ import dev.msc.util.Times;
  */
 public final class ServerInstance {
     private static final int LOG_LIMIT = 800;
-    /** 就绪等待的硬上限：paperclip 现解补丁 + 首启生成世界，慢机器上确实要两分钟以上。 */
-    private static final long BOOT_TIMEOUT_MS = 240_000;
+    /** 就绪等待的硬上限：F: 这类 U 盘上首启读区块会超过四分钟，给到十分钟。 */
+    private static final long BOOT_TIMEOUT_MS = 600_000;
     /** 进度 creep 的参考耗时，只用来画条，不代表服务端真给了进度。 */
     private static final double BOOT_ESTIMATE_MS = 90_000;
 
@@ -73,7 +79,7 @@ public final class ServerInstance {
     }
 
     private final ServerLayout layout;
-    /** 构造时的真 stdout：宿主起服后会把它换成 tee，日志必须继续写到这个上，否则自我回调。 */
+    /** 构造时的真 stdout：宿主开服后会把它换成 tee，日志必须继续写到这个上，否则自我回调。 */
     private final java.io.PrintStream out = System.out;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(runnable ->
             new Thread(runnable, "msc-focus-server"));
@@ -87,17 +93,46 @@ public final class ServerInstance {
     private volatile long startedAt;
     /** 停服那一段的起点：进度条按它走，但不占用 startedAt，否则运行时长会被停服动作冲掉。 */
     private volatile long stopStartedAt;
-    /** 停服 / 失败那一刻定格的时长；0 表示还在跑，读数继续走。下次起服会清掉。 */
+    /** 停服 / 失败那一刻定格的时长；0 表示还在跑，读数继续走。下次开服会清掉。 */
     private volatile long frozenElapsedMs;
     private volatile ServerProfile profile;
     private volatile FocusGateway focusGateway = FocusGateway.unattached();
-    /** 最近一次起服算出来的焦点玩家目标；没起过就是 null，焦点视角面板靠它说话。 */
+    /** 最近一次开服算出来的焦点玩家目标；没起过就是 null，焦点视角面板靠它说话。 */
     private volatile FocusTarget focusTarget;
+    /** 焦点客户端的可编辑信息；uuid/生命值先存着，重连只换昵称/模式/权限。 */
+    private volatile String focusClientUuid = "";
+    private volatile int focusClientHealth = 20;
+    private volatile int focusClientOp;
+    private volatile boolean avatarEnabled;
+    private volatile dev.msc.bridge.LocalPlayerGateway avatarBot;
+    private volatile dev.msc.bridge.FocusPlayerControl avatarControl;
+    private volatile String avatarBotName = "";
+    private volatile float avatarHealth = -1;
+    private volatile int avatarFood = -1;
+    private volatile float avatarSaturation;
+    private volatile int avatarHurt;
+    private volatile double[] focusLocalPose;
+    private volatile long focusLocalPoseAt;
+    private final java.util.concurrent.ConcurrentLinkedDeque<String> avatarEvents =
+            new java.util.concurrent.ConcurrentLinkedDeque<>();
+    private Thread avatarThread;
 
     private volatile EmbeddedPaperHost host;
     private volatile ClassLoader serverLoader;
     private volatile Object nmsServer;
     private volatile LeakProbe probe;
+    /** 排队动作的完成计数：界面靠它知道「刚才那一下真的跑完了」，不用去猜 worker 忙不忙。 */
+    private final java.util.concurrent.atomic.AtomicInteger finishedActions =
+            new java.util.concurrent.atomic.AtomicInteger();
+    /** 最近一次排队动作的结论（成功/失败原话），由 worker 写、界面读。 */
+    private volatile String lastActionResult = "";
+    /**
+     * 服务端目录的独占锁：两个 MSC 实例同时往同一个 server/ 起 Paper，会话锁会撞在
+     * world/session.lock 上（实测：「另一个程序已锁定文件的一部分」），所以开服前先自己锁住
+     * 整个目录，第二个实例直接得到一句人话而不是服务端的崩溃栈。
+     */
+    private FileChannel serverLockChannel;
+    private FileLock serverLock;
 
     public ServerInstance() {
         this(ServerLayout.discover());
@@ -105,7 +140,11 @@ public final class ServerInstance {
 
     public ServerInstance(ServerLayout layout) {
         this.layout = layout;
+        avatarEnabled = dev.msc.config.GlobalSettings.shared().avatarEnabled();
         log("布局: " + layout.describe());
+        if (avatarEnabled) {
+            setAvatarEnabled(true);
+        }
     }
 
     public ServerLayout layout() {
@@ -126,7 +165,7 @@ public final class ServerInstance {
         return phase;
     }
 
-    /** 焦点客户端在这里注册：起服就绪后自动 attach，停服前自动 detach。 */
+    /** 焦点客户端在这里注册：开服就绪后自动 attach，停服前自动 detach。 */
     public void setFocusGateway(FocusGateway gateway) {
         focusGateway = gateway == null ? FocusGateway.unattached() : gateway;
         log("焦点客户端接入位 = " + focusGateway.name());
@@ -144,13 +183,231 @@ public final class ServerInstance {
         return focusGateway;
     }
 
-    /** 焦点玩家该连到哪里；起服算出来后一直留着，停服也留着（面板要说的是「刚才那个」）。 */
+    /** 焦点玩家该连到哪里；开服算出来后一直留着，停服也留着（面板要说的是「刚才那个」）。 */
     public FocusTarget focusTarget() {
         return focusTarget;
     }
 
-    public Status status() {
-        long elapsed = elapsedNow();
+    public String focusClientUuid() {
+        return focusClientUuid;
+    }
+
+    public int focusClientHealth() {
+        return focusClientHealth;
+    }
+
+    public int focusClientOp() {
+        return focusClientOp;
+    }
+
+    /** 当前断开状态下重新部署同一套目标；没有目标就照实说。 */
+    public String reattachFocusClient() {        FocusTarget target = focusTarget;
+        if (target == null) {
+            return "焦点客户端还没有可重连的目标：先把服务端开起来";
+        }
+        return reattachFocusClient(target.playerName(), focusClientUuid, target.gameMode(),
+                focusClientHealth, focusClientOp);
+    }
+
+    /** 编辑后重连：昵称、模式、权限会写进新目标；uuid/生命值先记着，协议层还没用上。 */
+    public String reattachFocusClient(String name, String uuid, String gameMode, int health,
+                                      int op) {
+        FocusTarget old = focusTarget;
+        if (old == null) {
+            return "焦点客户端还没有可重连的目标：先把服务端开起来";
+        }
+        if (focusGateway.attached()) {
+            return "焦点客户端已经接入，先结束它再部署新的";
+        }
+        if (name == null || name.isBlank()) {
+            return "昵称不能为空";
+        }
+        FocusTarget updated = new FocusTarget(old.host(), old.port(), name, gameMode,
+                old.onlineMode(), old.enforceSecureProfile(), op > 0, old.serverVersion(),
+                old.serverLoader(), old.nmsServer());
+        focusTarget = updated;
+        focusClientUuid = uuid == null ? "" : uuid;
+        focusClientHealth = Math.max(0, Math.min(20, health));
+        focusClientOp = Math.max(0, Math.min(4, op));
+        String result = focusGateway.attach(updated);
+        log("焦点客户端重新部署: " + result);
+        return result;
+    }
+
+    public boolean avatarEnabled() {
+        return avatarEnabled;
+    }
+
+    public float avatarHealth() {
+        return avatarHealth;
+    }
+
+    public int avatarFood() {
+        return avatarFood;
+    }
+
+    public float avatarSaturation() {
+        return avatarSaturation;
+    }
+
+    public int avatarHurt() {
+        return avatarHurt;
+    }
+
+    public java.util.List<String> avatarEvents() {
+        return java.util.List.copyOf(avatarEvents);
+    }
+
+    /** PlayScreen 每帧把本机第一人称的位置报上来，Avatar 用它替代有延迟的服务端读数。 */
+    public void noteFocusPose(double x, double y, double z, float yaw, float pitch) {
+        focusLocalPose = new double[]{x, y, z, yaw, pitch};
+        focusLocalPoseAt = System.currentTimeMillis();
+    }
+
+    /** 焦点客户端做了破坏/放置/攻击：让代理也挥手，其他客户端能看到动作。 */
+    public void noteFocusAction(String action) {
+        pushAvatarEvent("交互: " + action);
+        var bot = avatarBot;
+        if (bot != null && bot.attached()) {
+            bot.swing();
+        }
+    }
+
+    /** 代理客户端最近收到的交互/聊天行，给界面端看。 */
+    public java.util.List<String> avatarLogs() {
+        var bot = avatarBot;
+        if (bot == null) {
+            return java.util.List.of();
+        }
+        java.util.List<String> lines = bot.recentLog();
+        if (lines.size() > 4) {
+            lines = lines.subList(lines.size() - 4, lines.size());
+        }
+        return java.util.List.copyOf(lines);
+    }
+
+    private void updateAvatarFeedback(dev.msc.bridge.FocusPlayerControl.PlayerStatus status) {
+        float previous = avatarHealth;
+        avatarHealth = status.health();
+        avatarFood = status.food();
+        avatarSaturation = status.saturation();
+        avatarHurt = status.hurtTime();
+        if (previous < 0) {
+            pushAvatarEvent(String.format("接入：HP %.1f / 20，饱食 %d", status.health(), status.food()));
+        } else if (status.health() < previous) {
+            pushAvatarEvent(String.format("受击：HP %.1f → %.1f", previous, status.health()));
+        }
+        if (status.health() <= 0) {
+            pushAvatarEvent("代理死亡");
+        }
+    }
+
+    private void pushAvatarEvent(String line) {
+        avatarEvents.addFirst(line);
+        while (avatarEvents.size() > 8) {
+            avatarEvents.removeLast();
+        }
+    }
+
+    /** Avatar 代理实体：打开后由后台线程把焦点玩家的位置/朝向同步给一个盔甲架。 */
+    public void setAvatarEnabled(boolean enabled) {
+        avatarEnabled = enabled;
+        if (!enabled) {
+            stopAvatar();
+            return;
+        }
+        if (avatarThread == null || !avatarThread.isAlive()) {
+            avatarThread = new Thread(this::avatarLoop, "MSC-Avatar");
+            avatarThread.setDaemon(true);
+            avatarThread.start();
+        }
+    }
+
+    private void avatarLoop() {
+        int feedbackTick = 0;
+        while (avatarEnabled) {
+            try {
+                FocusGateway gateway = focusGateway;
+                FocusTarget target = focusTarget;
+                double[] local = focusLocalPose;
+                double[] pos = local != null
+                        && System.currentTimeMillis() - focusLocalPoseAt < 1_000 ? local
+                        : gateway.playerState();
+                if (pos != null && target != null && phase == Phase.READY) {
+                    if (avatarBot == null) {
+                        String base = dev.msc.config.GlobalSettings.shared().avatarName()
+                                + "_" + target.playerName();
+                        String name = base.length() > 16 ? base.substring(0, 16) : base;
+                        FocusTarget botTarget = new FocusTarget(target.host(), target.port(), name,
+                                target.gameMode(), target.onlineMode(),
+                                target.enforceSecureProfile(), false, target.serverVersion(),
+                                target.serverLoader(), target.nmsServer());
+                        dev.msc.bridge.LocalPlayerGateway bot =
+                                new dev.msc.bridge.LocalPlayerGateway(this::log);
+                        String result = bot.attach(botTarget);
+                        log("Avatar 代理客户端: " + result);
+                        if (bot.attached()) {
+                            avatarBot = bot;
+                            avatarBotName = name;
+                            if (target.serverLoader() != null && target.nmsServer() != null) {
+                                avatarControl = new dev.msc.bridge.FocusPlayerControl(
+                                        target.serverLoader(), target.nmsServer(), this::log);
+                                log("Avatar 生命值: "
+                                        + avatarControl.setHealth(name, focusClientHealth));
+                            }
+                        }
+                    }
+                    if (avatarBot != null && avatarBot.attached()) {
+                        avatarBot.moveTo(pos[0], pos[1], pos[2], (float) pos[3], (float) pos[4]);
+                        if (avatarControl != null && !avatarBotName.isBlank()
+                                && feedbackTick++ % 4 == 0) {
+                            var status = avatarControl.status(avatarBotName);
+                            if (status != null) {
+                                updateAvatarFeedback(status);
+                            }
+                        }
+                    }
+                }
+                Thread.sleep(50);
+            } catch (InterruptedException interrupted) {
+                return;
+            } catch (Throwable failure) {
+                log("Avatar 同步失败: " + failure);
+            }
+        }
+    }
+
+    private void stopAvatar() {
+        avatarEnabled = false;
+        Thread thread = avatarThread;
+        avatarThread = null;
+        if (thread != null) {
+            thread.interrupt();
+        }
+        var bot = avatarBot;
+        avatarBot = null;
+        avatarControl = null;
+        avatarBotName = "";
+        avatarHealth = -1;
+        avatarFood = -1;
+        avatarSaturation = 0;
+        avatarHurt = 0;
+        avatarEvents.clear();
+        if (bot != null) {
+            log("Avatar 代理客户端: " + bot.detach());
+        }
+    }
+
+    private void runOnServer(Runnable action) {
+        try {
+            nmsServer.getClass().getMethod("executeIfPossible", Runnable.class)
+                    .invoke(nmsServer, action);
+        } catch (Throwable failure) {
+            log("Avatar 排不进服务端 tick: " + failure);
+        }
+    }
+
+    public Status status() {        long elapsed = elapsedNow();
         long stopElapsed = stopStartedAt == 0 ? 0 : System.currentTimeMillis() - stopStartedAt;
         double progress = switch (phase) {
             case IDLE, STOPPED -> 0.0;
@@ -211,12 +468,25 @@ public final class ServerInstance {
 
     private void doStart(ServerProfile wanted) {
         try {
+            if (!acquireServerLock()) {
+                fail("另一个 MSC 进程正在使用服务端目录 " + layout.serverDir()
+                        + "（.msc-server.lock 被占用）—— 同一个 world/ 不能两个进程一起开");
+                return;
+            }
             if (!wanted.eulaAccepted()) {
                 fail("该条目未勾选 EULA，MSC 不代用户同意，也不写 eula.txt");
                 return;
             }
-            if (!layout.hasBundle()) {
-                fail("找不到 paperclip bundle jar —— " + layout.describe());
+            // 版本号必须落到真正要起的那份 jar 上：downloads/paper-<版本>-*.jar；没有就按版本去下载
+            java.nio.file.Path bundle = layout.bundleForVersion(wanted.version());
+            if (bundle == null) {
+                log("downloads/ 里没有 " + wanted.version() + " 的 bundle，向 Paper 要最新构建…");
+                bundle = PaperDownloads.ensure(wanted.version(),
+                        layout.serverDir().resolve("downloads"), this::log);
+            }
+            if (bundle == null) {
+                fail("没有 " + wanted.version() + " 的 bundle jar：downloads/ 里找不到 paper-"
+                        + wanted.version() + "-*.jar，自动下载也没成功；现有 " + layout.availableBundles());
                 return;
             }
             Files.createDirectories(layout.pluginsDir());
@@ -225,7 +495,7 @@ public final class ServerInstance {
                 log("条目里勾过 EULA，已写 " + layout.serverDir().resolve("eula.txt"));
             }
 
-            MscServerConfig config = new MscServerConfig(layout.serverDir(), layout.bundleJar(),
+            MscServerConfig config = new MscServerConfig(layout.serverDir(), bundle,
                     wanted.port(), wanted.onlineMode(), wanted.enforceSecureProfile(),
                     "MSC 焦点服务端 - " + wanted.name(), wanted.gameMode(), wanted.options());
             var props = ServerPropertiesTuner.apply(config);
@@ -260,10 +530,28 @@ public final class ServerInstance {
             serverLoader = loader;
             nmsServer = host.nmsServerOrNull();
             log(host.describeServer());
+            // 焦点服务端要在远程列表的 ping 里认得出自己：牌子在这一刻改掉，
+            // 之后每一台由本程序起的 Paper 都报 PaperFocus（同一进程内只改一次）。
+            log(host.publishFocusBrand());
+            // 外面那一行是「别人家的服务端报了什么」，这一行是「MSC 这边跑的是哪一版」。
+            // 构建号只从 ServerBuildInfo 那三格读，条目里的目标版本不能冒充跑起来的东西。
+            log("MSCFocus 版本 " + BuildInfo.VERSION + " - 内嵌服务端 "
+                    + (host.publishedBuild() == null ? "未取到" : host.publishedBuild())
+                    + " - 协议 " + MinecraftVersions.DEFAULT.protocol());
+            String actualVersion = host.serverVersion();
+            if (actualVersion != null && !actualVersion.contains(wanted.version())) {
+                log("注意：条目写的是 " + wanted.version() + "，跑起来的服务端是 " + actualVersion
+                        + " —— 版本号和 bundle 对不上");
+            }
 
             focusTarget = new FocusTarget("127.0.0.1", wanted.port(), wanted.focusPlayer(),
                     wanted.gameMode(), wanted.onlineMode(), wanted.enforceSecureProfile(),
                     wanted.focusPlayerOp(), host.serverVersion(), serverLoader, nmsServer);
+            focusClientUuid = java.util.UUID.nameUUIDFromBytes(
+                    ("OfflinePlayer:" + wanted.focusPlayer()).getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                    .toString();
+            focusClientHealth = 20;
+            focusClientOp = wanted.focusPlayerOp() ? 4 : 0;
             if (wanted.autoJoinFocusPlayer()) {
                 // 自动加入算启动这一步的一部分：放在 READY 之前的话，进度条撤了、状态写着「运行中」，
                 // 焦点玩家其实还没连上，面板会亮一句「未接入」——那是几十毫秒后才填真的位置。
@@ -274,7 +562,7 @@ public final class ServerInstance {
             }
 
             phase = Phase.READY;
-            headline = "运行中 · 端口 " + wanted.port();
+            headline = "运行中 - 端口 " + wanted.port();
             lastAction = "启动耗时 " + Times.human(System.currentTimeMillis() - startedAt);
             log("服务端就绪，耗时 " + Times.human(System.currentTimeMillis() - startedAt));
         } catch (Throwable failure) {
@@ -351,6 +639,7 @@ public final class ServerInstance {
             host = null;
             serverLoader = null;
             nmsServer = null;
+            releaseServerLock();
         }
     }
 
@@ -372,11 +661,53 @@ public final class ServerInstance {
     }
 
     private void fail(String reason) {
+        releaseServerLock();
         phase = Phase.FAILED;
         headline = reason;
         lastAction = reason;
         freezeElapsed();
         log(reason);
+    }
+
+    /**
+     * 独占锁放在服务端目录里，但锁的是文件句柄，不是文件内容：进程崩溃/被关掉时系统自动释放，
+     * 不会留下「上次没解锁」的假占用。tryLock 失败就是另一个活着的进程拿着它。
+     */
+    private boolean acquireServerLock() {
+        try {
+            Files.createDirectories(layout.serverDir());
+            serverLockChannel = FileChannel.open(layout.serverDir().resolve(".msc-server.lock"),
+                    StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+            serverLock = serverLockChannel.tryLock();
+            if (serverLock == null) {
+                releaseServerLock();
+                return false;
+            }
+            return true;
+        } catch (Throwable failure) {
+            releaseServerLock();
+            log("服务端目录锁拿不到: " + failure.getClass().getSimpleName() + ": " + failure.getMessage());
+            return false;
+        }
+    }
+
+    private void releaseServerLock() {
+        if (serverLock != null) {
+            try {
+                serverLock.release();
+            } catch (IOException ignored) {
+                // 已经随句柄关掉也无所谓
+            }
+            serverLock = null;
+        }
+        if (serverLockChannel != null) {
+            try {
+                serverLockChannel.close();
+            } catch (IOException ignored) {
+                // 同上
+            }
+            serverLockChannel = null;
+        }
     }
 
     /** 控制台文本转发；只在服务端真在跑时才写，管道断了要说清。 */
@@ -412,6 +743,18 @@ public final class ServerInstance {
         return current.describeServer();
     }
 
+    /**
+     * 服务端自己报的构建（牌子 + Minecraft 版本 + 构建号）。还没开服就是 null，
+     * 界面要照实摆「未起」，不能拿条目里写的目标版本顶上。
+     */
+    public String publishedBuild() {
+        EmbeddedPaperHost current = host;
+        if (current == null || status().phase() != Phase.READY) {
+            return null;
+        }
+        return current.publishedBuild();
+    }
+
     public String tickThreadState() {
         EmbeddedPaperHost current = host;
         if (current == null) {
@@ -432,13 +775,27 @@ public final class ServerInstance {
             try {
                 String outcome = action.get();
                 lastAction = label + ": " + outcome;
+                lastActionResult = outcome;
                 log(lastAction);
             } catch (Throwable failure) {
                 lastAction = label + " 抛异常: " + failure;
+                lastActionResult = label + " 抛异常: " + failure;
                 log(lastAction);
+            } finally {
+                finishedActions.incrementAndGet();
             }
         });
         return label + " 已排队，结果写进日志";
+    }
+
+    /** 已完成的排队动作数：只增不减，界面记住上次的值就知道有没有新结论。 */
+    public int finishedActions() {
+        return finishedActions.get();
+    }
+
+    /** 最近一次排队动作的结论；还没跑过就是空串。 */
+    public String lastActionResult() {
+        return lastActionResult;
     }
 
     /** 关窗口时用这个：把停服跑完再返回，否则非守护的服务端线程会让进程赖着不走。 */

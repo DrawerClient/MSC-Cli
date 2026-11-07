@@ -14,6 +14,8 @@ public final class GuiTextField implements RowWidget {
     private int width;
     private String text;
     private int cursor;
+    /** 选区锚点：anchor..cursor 之间是选中段；相等就是没选。 */
+    private int anchor;
     private boolean focused;
     private Runnable onSubmit;
     private String tooltip;
@@ -21,6 +23,13 @@ public final class GuiTextField implements RowWidget {
     private boolean tooltipDanger;
     /** 只收数字的栏位（端口、视距这些），见 {@link #onlyDigits()}。 */
     private boolean digits;
+    /** 一个全角标点都不收的栏位（主机名、端口），见 {@link #rejectsFullWidth()}。 */
+    private boolean fullWidth;
+    /** 丢掉的全角字符数：界面拿它对增量喊一句，不数一下就喊。 */
+    private int fullWidthDrops;
+    /** 上一次绘制用的画布：点选光标位置要靠它量字宽。 */
+    private GuiGraphics lastGraphics;
+    private boolean dragging;
 
     public GuiTextField(int x, int y, int width, String initial) {
         this.x = x;
@@ -57,6 +66,25 @@ public final class GuiTextField implements RowWidget {
         return this;
     }
 
+    /**
+     * 全角标点一个不吃：{@code ：}、{@code （}、{@code １} 在屏幕上和半角几乎一样，
+     * 服务端与 DNS 却读不出，填错了人还以为是地址本身不通。宁可当场丢掉，并数下来让界面喊一句。
+     */
+    public GuiTextField rejectsFullWidth() {
+        this.fullWidth = true;
+        return this;
+    }
+
+    /** 这一栏累计丢过几个全角字符；界面只对增量说话。 */
+    public int fullWidthDrops() {
+        return fullWidthDrops;
+    }
+
+    /** 全角标点、全角字母数字（U+FF01..U+FF5E）、全角符号（U+FFE0..U+FFE5）与全角空格。 */
+    private static boolean isFullWidth(char value) {
+        return value >= 0xFF01 && value <= 0xFF5E || value >= 0xFFE0 && value <= 0xFFE5 || value == 0x3000;
+    }
+
     @Override
     public WidgetTip tipAt(int mouseX, int mouseY) {
         return tooltip == null || tooltip.isEmpty() || !contains(mouseX, mouseY)
@@ -71,10 +99,22 @@ public final class GuiTextField implements RowWidget {
     }
 
     public void render(GuiGraphics graphics, double seconds) {
+        lastGraphics = graphics;
         graphics.fill(x, y, width, HEIGHT, focused ? 0xFFFFFFA0 : 0xFFA0A0A0);
         graphics.fill(x + 1, y + 1, width - 2, HEIGHT - 2, 0xFF000000);
         graphics.scissor(x + 3, y + 2, width - 6, HEIGHT - 4);
+        int start = Math.min(anchor, cursor);
+        int end = Math.max(anchor, cursor);
+        if (focused && start < end) {
+            int left = x + 4 + graphics.textWidth(text.substring(0, start));
+            int selectedWidth = graphics.textWidth(text.substring(start, end));
+            graphics.fill(left, y + 4, selectedWidth, HEIGHT - 8, 0xFFFFFFFF);
+        }
         graphics.text(text, x + 4, y + 5, 0xFFE0E0E0);
+        if (focused && start < end) {
+            int left = x + 4 + graphics.textWidth(text.substring(0, start));
+            graphics.text(text.substring(start, end), left, y + 5, 0xFF000080);
+        }
         if (focused && (long) (seconds * 2.0) % 2 == 0) {
             graphics.fill(x + 4 + graphics.textWidth(text.substring(0, cursor)), y + 4, 1, HEIGHT - 8, 0xFFE0E0E0);
         }
@@ -95,9 +135,48 @@ public final class GuiTextField implements RowWidget {
         boolean hit = contains(mouseX, mouseY);
         setFocused(hit);
         if (hit) {
-            cursor = text.length();
+            cursor = indexAt(mouseX);
+            anchor = cursor;
+            dragging = true;
         }
         return hit;
+    }
+
+    /** 按住拖到哪儿选到哪儿；没按住就什么都不做。 */
+    @Override
+    public boolean drag(int mouseX, int mouseY, int button) {
+        if (!focused || !dragging) {
+            return false;
+        }
+        cursor = indexAt(mouseX);
+        return true;
+    }
+
+    @Override
+    public void release(int button) {
+        dragging = false;
+    }
+
+    /** 把鼠标 x 换成最近的字符边界；还没画过就落到行尾。 */
+    private int indexAt(int mouseX) {
+        if (lastGraphics == null) {
+            return text.length();
+        }
+        int local = mouseX - (x + 4);
+        if (local <= 0) {
+            return 0;
+        }
+        int best = 0;
+        int bestDistance = Integer.MAX_VALUE;
+        for (int index = 0; index <= text.length(); index++) {
+            int width = lastGraphics.textWidth(text.substring(0, index));
+            int distance = Math.abs(width - local);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = index;
+            }
+        }
+        return best;
     }
 
     /**
@@ -118,40 +197,67 @@ public final class GuiTextField implements RowWidget {
         if (digits && (value < '0' || value > '9')) {
             return;
         }
+        if (fullWidth && isFullWidth(value)) {
+            fullWidthDrops++;
+            return;
+        }
+        if (hasSelection()) {
+            deleteSelection();
+        }
         text = text.substring(0, cursor) + value + text.substring(cursor);
         cursor++;
+        anchor = cursor;
+    }
+
+    @Override
+    public boolean keyChar(char value) {
+        if (!focused) {
+            return false;
+        }
+        charTyped(value);
+        return true;
     }
 
     public boolean keyPressed(int key) {
         if (!focused) {
             return false;
         }
+        if ((key == GLFW.GLFW_KEY_BACKSPACE || key == GLFW.GLFW_KEY_DELETE) && hasSelection()) {
+            deleteSelection();
+            return true;
+        }
         switch (key) {
             case GLFW.GLFW_KEY_BACKSPACE -> {
                 if (cursor > 0) {
                     text = text.substring(0, cursor - 1) + text.substring(cursor);
                     cursor--;
+                    anchor = cursor;
                 }
                 return true;
             }
             case GLFW.GLFW_KEY_DELETE -> {
                 text = text.substring(0, cursor) + text.substring(Math.min(cursor + 1, text.length()));
+                anchor = cursor;
                 return true;
             }
             case GLFW.GLFW_KEY_LEFT -> {
                 cursor = Math.max(0, cursor - 1);
+                anchor = cursor;
                 return true;
             }
             case GLFW.GLFW_KEY_RIGHT -> {
                 cursor = Math.min(text.length(), cursor + 1);
+                anchor = cursor;
                 return true;
             }
             case GLFW.GLFW_KEY_HOME -> {
                 cursor = 0;
+                anchor = cursor;
                 return true;
             }
             case GLFW.GLFW_KEY_END -> {
                 cursor = text.length();
+                anchor = cursor;
                 return true;
             }
             case GLFW.GLFW_KEY_ENTER, GLFW.GLFW_KEY_KP_ENTER -> {
@@ -185,6 +291,7 @@ public final class GuiTextField implements RowWidget {
     public GuiTextField setValue(String value) {
         text = value;
         cursor = value.length();
+        anchor = cursor;
         return this;
     }
 
@@ -203,6 +310,101 @@ public final class GuiTextField implements RowWidget {
 
     public boolean focused() {
         return focused;
+    }
+
+    // 剪贴板：窗口只认「当前吃键盘的那一栏」，这些静态口子把焦点栏的文本交出去/塞回来。
+
+    public static String focusedText() {
+        return focusedField == null ? null : focusedField.text;
+    }
+
+    public static void insertIntoFocused(String value) {
+        if (focusedField != null) {
+            focusedField.insert(value);
+        }
+    }
+
+    public static void selectAllFocused() {
+        if (focusedField != null) {
+            focusedField.anchor = 0;
+            focusedField.cursor = focusedField.text.length();
+        }
+    }
+
+    public static String focusedSelectedText() {
+        return focusedField == null ? "" : focusedField.selectedText();
+    }
+
+    public static void deleteFocusedSelection() {
+        if (focusedField != null) {
+            focusedField.deleteSelection();
+        }
+    }
+
+    private boolean hasSelection() {
+        return anchor != cursor;
+    }
+
+    private String selectedText() {
+        int start = Math.min(anchor, cursor);
+        int end = Math.max(anchor, cursor);
+        return text.substring(start, end);
+    }
+
+    private void deleteSelection() {
+        int start = Math.min(anchor, cursor);
+        int end = Math.max(anchor, cursor);
+        if (start == end) {
+            return;
+        }
+        text = text.substring(0, start) + text.substring(end);
+        cursor = start;
+        anchor = start;
+    }
+
+    public static void clearFocused() {
+        if (focusedField != null) {
+            focusedField.text = "";
+            focusedField.cursor = 0;
+        }
+    }
+
+    /** 粘贴进来的内容去掉换行、按剩余长度截断；数字栏只留数字。 */
+    private void insert(String value) {
+        if (!focused || value == null) {
+            return;
+        }
+        if (hasSelection()) {
+            deleteSelection();
+        }
+        String cleaned = value.replace('\n', ' ').replace('\r', ' ');
+        if (digits) {
+            cleaned = cleaned.replaceAll("[^0-9]", "");
+        }
+        if (fullWidth) {
+            StringBuilder kept = new StringBuilder(cleaned.length());
+            for (char c : cleaned.toCharArray()) {
+                if (isFullWidth(c)) {
+                    fullWidthDrops++;
+                } else {
+                    kept.append(c);
+                }
+            }
+            cleaned = kept.toString();
+        }
+        int room = MAX_LENGTH - text.length();
+        if (room <= 0) {
+            return;
+        }
+        if (cleaned.length() > room) {
+            cleaned = cleaned.substring(0, room);
+        }
+        if (cleaned.isEmpty()) {
+            return;
+        }
+        text = text.substring(0, cursor) + cleaned + text.substring(cursor);
+        cursor += cleaned.length();
+        anchor = cursor;
     }
 
     public void onSubmit(Runnable onSubmit) {

@@ -4,6 +4,10 @@ import java.util.List;
 
 import dev.msc.config.GlobalSettings;
 import dev.msc.i18n.Lang;
+import dev.msc.protocol.MinecraftVersions;
+import dev.msc.protocol.PacketTableStore;
+import dev.msc.protocol.ProtocolVersion;
+import dev.msc.server.PacketTableOracle;
 import dev.msc.server.ServerInstance;
 import dev.msc.server.ServerProfile;
 import dev.msc.ui.GuiButton;
@@ -27,7 +31,7 @@ import dev.msc.ui.WidgetTip;
 public final class ServerListScreen extends Screen {
     private static final int LIST_TOP = 34;
     private static final int ROW_HEIGHT = 22;
-    private static final int BOTTOM_ROWS = 4;
+    private static final int BOTTOM_ROWS = 5;
     /** 详情四行占的高度：行距 10、字高 8，最后一行下面还留 2。 */
     private static final int INFO_BLOCK = 40;
 
@@ -40,6 +44,7 @@ public final class ServerListScreen extends Screen {
     private GuiButton deleteButton;
     private GuiButton pluginsButton;
     private GuiButton runButton;
+    private GuiButton exportButton;
     private GuiButton doneButton;
     private List<ServerProfile> profiles;
     private int selected = -1;
@@ -47,6 +52,10 @@ public final class ServerListScreen extends Screen {
     private int revealed = -1;
     /** 列表块的可滚区：条目一多就露出右边缘的槽，槽跟着内容框整个高度。 */
     private final ScrollArea list = new ScrollArea();
+    /** 导表在后台线程上跑（开服 + 抄表 + 停服），跑完那句话先放在这儿，由界面线程取走。 */
+    private volatile String exportOutcome;
+    /** 只在界面线程上改写：worker 不许把它清零，否则点了第二下会插进第一次的等待里。 */
+    private boolean exportRunning;
 
     public ServerListScreen(ServerProfile.Store store, ServerInstance server) {
         this.store = store;
@@ -73,6 +82,9 @@ public final class ServerListScreen extends Screen {
                 () -> window.push(new PluginScreen(server))).setTooltip(Lang.t("serverlist.tip.plugins"));
         runButton = new GuiButton(left, rowTop + 66, GuiButton.HALF_WIDTH, Lang.t("serverlist.run"),
                 () -> window.push(new FocusRunScreen(server))).setTooltip(Lang.t("serverlist.tip.run"));
+        // 导表这一枚铺满一行：它要启动一次服务器，是这一页里最重的一下，不该和「返回」挤在同一行看起来一样轻
+        exportButton = new GuiButton(left, rowTop + 88, GuiButton.FULL_WIDTH, Lang.t("serverlist.export"),
+                this::exportTable).setTooltip(Lang.t("serverlist.tip.export"));
         doneButton = new GuiButton(right, rowTop + 66, GuiButton.HALF_WIDTH, Lang.t("common.done"),
                 () -> window.pop()).setTooltip(Lang.t("serverlist.tip.done"));
         reload();
@@ -110,6 +122,25 @@ public final class ServerListScreen extends Screen {
         joinButton.setEnabled(chosen);
         editButton.setEnabled(chosen);
         deleteButton.setEnabled(chosen);
+        ServerInstance.Phase phase = server.phase();
+        stopButton.setEnabled(phase == ServerInstance.Phase.PREPARING
+                || phase == ServerInstance.Phase.STARTING
+                || phase == ServerInstance.Phase.READY);
+        // 一次只让导一张表：worker 还在开服、抄表、停服的时候再点一次只会撞上「正忙」
+        exportButton.setEnabled(chosen && !exportRunning);
+    }
+
+    /** 后台线程导完的那句话在这儿取走：线程只管写字串，界面上的浮条归界面线程画。 */
+    @Override
+    public void tick() {
+        syncButtons();
+        String outcome = exportOutcome;
+        if (outcome != null) {
+            exportOutcome = null;
+            exportRunning = false;
+            syncButtons();
+            notice(outcome);
+        }
     }
 
     @Override
@@ -159,6 +190,9 @@ public final class ServerListScreen extends Screen {
             graphics.textCentered(Lang.t("serverlist.state", Lang.t(status.phase().key()), status.headline()),
                     width / 2, infoY + 10, 8, UiColors.DIM, false);
         }
+
+        // 导表在后台跑的时候，按钮上那句话就是唯一的进行信号（这一面没有日志框）
+        exportButton.setLabel(Lang.t(exportRunning ? "serverlist.export.running" : "serverlist.export"));
 
         for (GuiButton button : buttons()) {
             button.render(graphics, mouseX, mouseY);
@@ -232,7 +266,7 @@ public final class ServerListScreen extends Screen {
 
     private List<GuiButton> buttons() {
         return List.of(joinButton, stopButton, createButton, editButton, deleteButton,
-                pluginsButton, runButton, doneButton);
+                pluginsButton, runButton, exportButton, doneButton);
     }
 
     private void openEditor() {
@@ -255,13 +289,16 @@ public final class ServerListScreen extends Screen {
             return;
         }
         ServerProfile victim = profiles.get(selected);
-        store.delete(victim);
-        selected = -1;
-        reload();
-        notice(Lang.t("notice.serverlist.deleted", victim.name()));
+        // 删的是磁盘上这一条目的配置，点下去回不来：先过一次「警告!」
+        window.push(ConfirmScreen.danger(() -> {
+            store.delete(victim);
+            selected = -1;
+            reload();
+            notice(Lang.t("notice.serverlist.deleted", victim.name()));
+        }));
     }
 
-    /** 「加入」这个名字是原版留下的习惯：在本机它等于「起服 + 让焦点玩家进去」。 */
+    /** 「加入」这个名字是原版留下的习惯：在本机它等于「开服 + 让焦点玩家进去」。 */
     private void join() {
         if (selected < 0 || selected >= profiles.size()) {
             return;
@@ -272,6 +309,71 @@ public final class ServerListScreen extends Screen {
         // 起不起得由 ServerInstance 说；没勾 EULA 它自己会拒绝，界面不重复设一道假规则
         server.start(profile);
         window.push(new FocusRunScreen(server));
+    }
+
+    /**
+     * 「导表」这一下点的是什么，按盘上的真相分三条路走，每条都说原话：
+     * <ul>
+     *   <li>服务端正在跑 —— 包号当场从它身上读，不用为导表再起一次；</li>
+     *   <li>服务端没跑，但 {@code downloads/} 里已有这一版的制品、{@code eula.txt} 也已经是 true
+     *       —— 先问一句，用户点了确认才开服、抄表、停服；</li>
+     *   <li>缺哪一条就不起，把那一条照实写进浮条。MSC 不为了导表去下载制品，
+     *       也不替用户把 eula.txt 写成 true。</li>
+     * </ul>
+     */
+    private void exportTable() {
+        if (selected < 0 || selected >= profiles.size()) {
+            noticeWarn(Lang.t("notice.serverlist.selectfirst"));
+            return;
+        }
+        ServerProfile profile = profiles.get(selected);
+        if (server.phase() == ServerInstance.Phase.READY) {
+            startExport(profile, true);
+            return;
+        }
+        String blocker = PacketTableOracle.autoBootBlocker(server.layout(), profile);
+        if (blocker != null) {
+            noticeWarn(blocker);
+            return;
+        }
+        window.push(new ConfirmScreen(Lang.t("confirm.export.title"),
+                Lang.t("confirm.export.body", profile.name(), profile.version()),
+                Lang.t("confirm.export.yes"), () -> startExport(profile, false)));
+    }
+
+    /** 开服抄表全程阻塞（几十秒），所以活儿交给后台线程，界面只负责把结果那句话取回来。 */
+    private void startExport(ServerProfile profile, boolean alreadyRunning) {
+        exportRunning = true;
+        syncButtons();
+        notice(Lang.t(alreadyRunning ? "notice.serverlist.live" : "notice.serverlist.exporting",
+                profile.version()));
+        Thread worker = new Thread(() -> exportOutcome = alreadyRunning
+                ? readFromRunningServer(profile)
+                : PacketTableOracle.export(server, profile, server::log), "msc-packet-table-export");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /**
+     * 服务端在跑时的导表：直接问它自己，顺带把盘上那份更新 —— 和焦点客户端连服时取表是同一条路，
+     * 差别只是这里没连着玩家，纯为把缓存喂上。
+     */
+    private String readFromRunningServer(ServerProfile profile) {
+        ProtocolVersion version;
+        try {
+            version = MinecraftVersions.byId(profile.version());
+        } catch (IllegalArgumentException unregistered) {
+            server.log("[导表] " + unregistered.getMessage());
+            return unregistered.getMessage() + " —— 不作包号推测";
+        }
+        ClassLoader loader = server.serverLoader();
+        if (loader == null) {
+            server.log("[导表] 服务端已就绪，但无法取得其 loader，本次不导出");
+            return "未导出：服务端已就绪，但无法取得其 loader - 不作包号推测";
+        }
+        return "已导表 " + PacketTableStore
+                .tablesFor(version.protocol(), version.id(), loader, server::log)
+                .source();
     }
 
     @Override
@@ -286,6 +388,12 @@ public final class ServerListScreen extends Screen {
         // 禁用的「加入服务端」也要有回应：点了要说清它现在为什么不能点，而不是当没发生
         if (joinButton.contains(mouseX, mouseY) && !joinButton.enabled()) {
             noticeWarn(Lang.t("notice.serverlist.selectfirst"));
+            pokeTooltips(underCursor);
+            return true;
+        }
+        if (exportButton.contains(mouseX, mouseY) && !exportButton.enabled()) {
+            noticeWarn(Lang.t(exportRunning ? "notice.serverlist.exporting.busy"
+                    : "notice.serverlist.selectfirst"));
             pokeTooltips(underCursor);
             return true;
         }

@@ -59,6 +59,14 @@ public final class EmbeddedPaperHost {
     public void start() throws Exception {
         // 关掉完整终端：否则 JLine 会抢 System.in，还会把原生库绑到第一个加载它的 classloader 上
         System.setProperty("jline.terminal", "none");
+        // Paper 会把 java.util.logging.manager 指到它自己的 CustomLogManager，而系统类加载器
+        // 看不到服务端 loader 里的这个类；先按默认管理器初始化，之后改属性也不会再换实现。
+        try {
+            System.setProperty("java.util.logging.manager", "java.util.logging.LogManager");
+            java.util.logging.LogManager.getLogManager();
+        } catch (Throwable ignored) {
+            // JUL 起不来不该挡住服务端，只是日志后端会退回去
+        }
 
         consolePipe = new PipedStreams();
         System.setIn(consolePipe.serverSide());
@@ -196,9 +204,9 @@ public final class EmbeddedPaperHost {
             if (poll % 20 == 0) {
                 note("[MSC] 等待就绪 (" + poll / 2 + "s): " + notReady);
             }
-            // 启动线程返回不等于起服失败：spin 把 tick 循环交给了自己的 TickThread("Server thread")，
+            // 启动线程返回不等于开服失败：spin 把 tick 循环交给了自己的 TickThread("Server thread")，
             // 调用它的那个线程很快就返回。所以只有"启动线程返回了 + tick 线程不在 + 也没有服务端实例"
-            // 连续几轮成立，才判起服失败 —— 少给一轮宽限就会把正常启动误判成失败（已实测）
+            // 连续几轮成立，才判开服失败 —— 少给一轮宽限就会把正常启动误判成失败（已实测）
             if (!serverThread.isAlive() && tickThread() == null && bukkitServerOrNull() == null) {
                 if (++deadBootPolls >= 6) {
                     note("[MSC] 启动线程已返回、tick 线程与服务端实例都不存在 —— 服务器启动失败，"
@@ -212,7 +220,9 @@ public final class EmbeddedPaperHost {
             Thread.sleep(500);
         }
         note("[MSC] 等到超时仍未就绪，最后一次原因: " + lastReadinessFailure);
-        return serverLoader;
+        // 超时但 tick 线程还活着：把 loader 交出去，别把「慢」误判成「起不来」
+        return serverLoader != null ? serverLoader
+                : (tickThread() != null ? serverLoaderOnThreadContext() : null);
     }
 
     private ClassLoader serverLoaderOnThreadContext() {
@@ -226,7 +236,7 @@ public final class EmbeddedPaperHost {
     }
 
     /**
-     * 就绪判据是"起服流程走完了"，不是"能加载 org.bukkit.Bukkit"：
+     * 就绪判据是"开服流程走完了"，不是"能加载 org.bukkit.Bukkit"：
      * Bukkit.getServer() 在 world 还没加载时就已非 null，抓早了后面每一步都是假数据（已实测）。
      * 真信号在 NMS 对象上：MinecraftServer.isReady()（javap 确认 1.21.11 存在）。
      * 不满足时把原因原样交出去，不许静默 false —— 上一版问了个不存在的方法名，白等 240 秒。
@@ -518,6 +528,151 @@ public final class EmbeddedPaperHost {
         } catch (Throwable failure) {
             return null;
         }
+    }
+
+    /**
+     * 服务端自己报的构建：牌子 + Minecraft 版本 + 构建号，三格都从 {@code ServerBuildInfo} 读，
+     * 不从 {@code Bukkit.getVersion()} 那种给人看的整串里猜。loader 还没就位时回 null，
+     * 调用方照实说「未取到」，别拿条目里的目标版本冒充跑起来的东西。
+     */
+    public String publishedBuild() {
+        if (serverLoader == null) {
+            return null;
+        }
+        Thread thread = Thread.currentThread();
+        ClassLoader previous = thread.getContextClassLoader();
+        try {
+            // Paper 的 ServerBuildInfo 用 ServiceLoader 找实现，看的是线程上下文 loader；
+            // 界面线程直接问会拿应用 loader，找不到实现还会把类初始化失败钉死。
+            thread.setContextClassLoader(serverLoader);
+            Class<?> api = Class.forName("io.papermc.paper.ServerBuildInfo", true, serverLoader);
+            Object info = api.getMethod("buildInfo").invoke(null);
+            String brand = (String) api.getMethod("brandName").invoke(info);
+            String minecraft = (String) api.getMethod("minecraftVersionName").invoke(info);
+            Object rawBuild = api.getMethod("buildNumber").invoke(info);
+            String build = rawBuild instanceof java.util.OptionalInt number && number.isPresent()
+                    ? " build " + number.getAsInt()
+                    : " 构建号未公布";
+            return brand + " " + minecraft + build;
+        } catch (Throwable failure) {
+            return null;
+        } finally {
+            thread.setContextClassLoader(previous);
+        }
+    }
+
+    /** 焦点服务端对外公布的牌子：status 回包里 version.name 以它开头，ping 回来能认出这是 MSC 自己起的这台。 */
+    public static final String FOCUS_BRAND_NAME = "PaperFocus";
+
+    /**
+     * 把服务端自己报的牌子改成 {@value #FOCUS_BRAND_NAME}。
+     *
+     * <p>status 里那行名字是 Paper 现场拼的（{@code getServerModName() + " " + getServerVersion()}，
+     * javap 确认），前一半只读 {@code ServerBuildInfo.brandName()}，而那个实例被
+     * {@code ServerBuildInfo$1Holder.INSTANCE} 这个 static final Optional 缓存着。三条更体面的路都堵死：
+     * 记录的分量反射写不进去（实测 IllegalAccessException: Can not set final ... field）、
+     * {@code java.util} 没开给反射（实测 InaccessibleObjectException，动不了 Optional 里面那格）、
+     * 改 jar 里的 manifest 等于动别人下载的成品。剩下的只有一条：直接写那个静态字段，用 Unsafe 越过 final。
+     * 换出去的实例只改 brandName，brandId 和其余分量原样交给构造器 —— Paper 内部认自己还是 Paper，
+     * 变的只有对外报出去的那个词。改不动就照实说没改成，不假装生效。</p>
+     */
+    public String publishFocusBrand() {
+        if (serverLoader == null) {
+            return "服务端 loader 未发现，公布的牌子未改";
+        }
+        try {
+            Class<?> api = Class.forName("io.papermc.paper.ServerBuildInfo", true, serverLoader);
+            Object published = api.getMethod("buildInfo").invoke(null);
+            String before = (String) api.getMethod("brandName").invoke(published);
+            if (FOCUS_BRAND_NAME.equals(before)) {
+                return "服务端公布的牌子已是 " + FOCUS_BRAND_NAME + "（同一进程里起第二台时不重复改）";
+            }
+            java.lang.reflect.Field cache = brandCache(api, published);
+            sun.misc.Unsafe unsafe = unsafe();
+            unsafe.putObject(unsafe.staticFieldBase(cache), unsafe.staticFieldOffset(cache),
+                    java.util.Optional.of(withBrandName(published)));
+            String after = (String) api.getMethod("brandName")
+                    .invoke(api.getMethod("buildInfo").invoke(null));
+            return "服务端公布的牌子: " + before + " -> " + after
+                    + "（实例 " + published.getClass().getName() + "，缓存字段 "
+                    + cache.getDeclaringClass().getSimpleName() + "." + cache.getName() + "）";
+        } catch (Throwable failure) {
+            return "牌子未改，服务端仍报原来的名字：" + rootOf(failure);
+        }
+    }
+
+    /**
+     * 找到缓存牌子的那个静态字段。先扫接口自己声明的嵌套类，扫不到再按 javap 读出来的名字点名；
+     * 每一次尝试都留在话里，失败时能看见它问过谁。
+     */
+    private static java.lang.reflect.Field brandCache(Class<?> api, Object published) throws Exception {
+        List<String> tried = new ArrayList<>();
+        for (Class<?> nested : api.getDeclaredClasses()) {
+            java.lang.reflect.Field found = optionalCacheHolding(nested, published, tried);
+            if (found != null) {
+                return found;
+            }
+        }
+        String holder = api.getName() + "$1Holder";
+        try {
+            java.lang.reflect.Field found = optionalCacheHolding(
+                    Class.forName(holder, true, api.getClassLoader()), published, tried);
+            if (found != null) {
+                return found;
+            }
+        } catch (ClassNotFoundException absent) {
+            tried.add(holder + " 不存在");
+        }
+        throw new IllegalStateException("没找到缓存牌子的静态字段，试过 " + tried);
+    }
+
+    private static java.lang.reflect.Field optionalCacheHolding(Class<?> owner, Object published,
+                                                                List<String> tried) {
+        for (java.lang.reflect.Field field : owner.getDeclaredFields()) {
+            if (!java.lang.reflect.Modifier.isStatic(field.getModifiers())
+                    || field.getType() != java.util.Optional.class) {
+                continue;
+            }
+            tried.add(owner.getSimpleName() + "." + field.getName());
+            try {
+                field.setAccessible(true);
+                if (field.get(null) instanceof java.util.Optional<?> box && box.isPresent()
+                        && published.getClass().isAssignableFrom(box.get().getClass())) {
+                    return field;
+                }
+            } catch (Throwable blocked) {
+                tried.add(owner.getSimpleName() + "." + field.getName() + " 问不到: " + blocked.getClass().getSimpleName());
+            }
+        }
+        return null;
+    }
+
+    /** 照记录分量原样重建一份，只把 brandName 换掉；分量顺序按 getRecordComponents，不靠猜。 */
+    private static Object withBrandName(Object published) throws Exception {
+        Class<?> impl = published.getClass();
+        if (!impl.isRecord()) {
+            throw new IllegalStateException(impl.getName() + " 不是记录，没法只换 brandName");
+        }
+        java.lang.reflect.RecordComponent[] components = impl.getRecordComponents();
+        Class<?>[] types = new Class<?>[components.length];
+        Object[] values = new Object[components.length];
+        for (int i = 0; i < components.length; i++) {
+            types[i] = components[i].getType();
+            java.lang.reflect.Method accessor = components[i].getAccessor();
+            accessor.setAccessible(true);
+            values[i] = "brandName".equals(components[i].getName())
+                    ? FOCUS_BRAND_NAME
+                    : accessor.invoke(published);
+        }
+        java.lang.reflect.Constructor<?> constructor = impl.getDeclaredConstructor(types);
+        constructor.setAccessible(true);
+        return constructor.newInstance(values);
+    }
+
+    private static sun.misc.Unsafe unsafe() throws Exception {
+        java.lang.reflect.Field theUnsafe = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        theUnsafe.setAccessible(true);
+        return (sun.misc.Unsafe) theUnsafe.get(null);
     }
 
     /**

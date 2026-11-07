@@ -25,10 +25,13 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class PluginControl {
     private static final long TICK_TIMEOUT_MS = 15_000;
 
-    /** 一次读取的结果：列表 + 一句「读到了什么程度」的实话。 */
-    public record View(List<LivePlugin> plugins, String note) {
+    /**
+     * 一次读取的结果：列表 + 「加载器到底连上没有」+ 一句实话。
+     * connected=false 时 plugins 里可能还有上一次读到的东西，但不能再拿它当现状态。
+     */
+    public record View(List<LivePlugin> plugins, boolean connected, String note) {
         public static View unavailable(String note) {
-            return new View(List.of(), note);
+            return new View(List.of(), false, note);
         }
     }
 
@@ -58,10 +61,10 @@ public final class PluginControl {
                 plugins.add(describe(plugin));
             }
         } catch (Throwable failure) {
-            return new View(plugins, "getPlugins() 失败: " + rootOf(failure));
+            return new View(plugins, false, "getPlugins() 失败: " + rootOf(failure));
         }
         plugins.sort((a, b) -> a.name().compareToIgnoreCase(b.name()));
-        return new View(plugins, plugins.isEmpty() ? "服务端未装载任何插件（plugins/ 空或全被依赖挡住）"
+        return new View(plugins, true, plugins.isEmpty() ? "服务端未装载任何插件（plugins/ 空或全被依赖挡住）"
                 : "反射读到 " + plugins.size() + " 个已装载插件");
     }
 
@@ -134,7 +137,7 @@ public final class PluginControl {
     /**
      * 把磁盘上未装载的 jar 交给服务端装载并启用。
      *
-     * expectedName 是磁盘描述符里的 name：Paper 起服时就会扫 plugins/ 并把 jar 装进
+     * expectedName 是磁盘描述符里的 name：Paper 开服时就会扫 plugins/ 并把 jar 装进
      * plugins/.paper-remapped/，所以界面上的「载入并启用」对这类 jar 一定不是「新载入」，
      * 硬调 loadPlugin 只会换来一句 InvalidPluginException。先按名字问过再决定说什么。
      */

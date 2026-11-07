@@ -14,6 +14,7 @@ import dev.msc.ui.GuiButton;
 public final class VideoSettingsScreen extends SettingsPageScreen {
     private GuiButton panoramaButton;
     private GuiButton scaleButton;
+    private GuiButton fullscreenButton;
 
     @Override
     protected void build() {
@@ -23,7 +24,21 @@ public final class VideoSettingsScreen extends SettingsPageScreen {
         }).setTooltip(Lang.t("video.tip.panorama"));
         scaleButton = option("-", this::cycleScale).setTooltip(Lang.t("video.tip.scale"));
         addPair(panoramaButton, scaleButton);
+
+        addFullSlider(Lang.t("video.uiBrightness"), 0, 100, 1,
+                GlobalSettings.shared().uiBrightness() * 100,
+                value -> String.format(java.util.Locale.ROOT, "%.0f%%", value),
+                value -> GlobalSettings.shared().setUiBrightness(value / 100.0));
+        fullscreenButton = option("-", this::toggleFullscreen);
+        addHalf(fullscreenButton);
         notice(Lang.t("notice.video.scale"));
+    }
+
+    private void toggleFullscreen() {
+        GlobalSettings shared = GlobalSettings.shared();
+        shared.setFullscreen(!shared.fullscreen());
+        window.setFullscreen(shared.fullscreen());
+        sync();
     }
 
     private void cycleScale() {
@@ -51,6 +66,8 @@ public final class VideoSettingsScreen extends SettingsPageScreen {
         panoramaButton.setLabel(Lang.t("video.panorama",
                 Lang.t(shared.panorama() ? "common.on" : "common.off")));
         scaleButton.setLabel(Lang.t("video.scale", scaleLabel(shared.guiScale())));
+        fullscreenButton.setLabel(Lang.t("video.fullscreen") + ": "
+                + Lang.t(shared.fullscreen() ? "common.on" : "common.off"));
     }
 
     private static String scaleLabel(String value) {

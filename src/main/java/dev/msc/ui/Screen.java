@@ -27,6 +27,11 @@ public abstract class Screen {
         return height;
     }
 
+    /** 窗口标题后缀：第一人称游戏画面返回 " *Focus- 昵称"，普通界面返回 null。 */
+    public String titleSuffix() {
+        return null;
+    }
+
     /**
      * 逻辑尺寸变了（改 GUI 缩放、窗口改大小都会）：按新尺寸重排一次。
      * 不重排的话，界面还按旧的宽度画，鼠标坐标却已经是新逻辑像素的，按钮就点不到了。
@@ -53,7 +58,15 @@ public abstract class Screen {
 
     /** 每个界面在 render 末尾调一次，提示永远画在最上面。 */
     protected void renderNotices(GuiGraphics graphics, double seconds) {
-        notices.render(graphics, height, seconds);
+        notices.render(graphics, noticeFloor(), seconds);
+    }
+
+    /**
+     * 左下角浮条的底线。默认按整窗底部，由 {@link Notices} 自己让开主界面那两行原版文字；
+     * 底下摆了两排按钮的页要报得更高一些 —— 浮条压在按钮上等于把按钮咬掉一条边。
+     */
+    protected int noticeFloor() {
+        return height;
     }
 
     /**
@@ -118,6 +131,16 @@ public abstract class Screen {
 
     /** 可打印字符走这里，和按键分开：输入法与大写 shift 才不会串。 */
     public boolean keyChar(char value) {
+        return false;
+    }
+
+    /** 文件被拖进窗口：坐标是逻辑像素，落在哪个面板由界面自己判。 */
+    public boolean filesDropped(List<String> paths, int mouseX, int mouseY) {
+        return false;
+    }
+
+    /** 鼠标被捕获时的按键（世界画面用）；返回 true 表示这一下不交给普通点击。 */
+    public boolean mouseButton(int button, int action) {
         return false;
     }
 
