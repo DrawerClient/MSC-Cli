@@ -360,7 +360,7 @@ public final class PlayScreen extends Screen {
         instance.noteFocusAction("放置 " + place[0] + "," + place[1] + "," + place[2]);
         System.out.println("[交互] " + result);
         notice(result);
-        requestSnapshot();
+        world.requestChunk(floorDiv(place[0], 16), floorDiv(place[2], 16));
     }
 
     /** 沿着视线穿出目标方块的那一面，放相邻的一格。 */

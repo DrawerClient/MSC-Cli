@@ -28,6 +28,7 @@ public final class NmsWorld {
     private final Map<Object, Integer> stateColors = new IdentityHashMap<>();
     private final AtomicBoolean building = new AtomicBoolean();
     private final AtomicBoolean entityBuilding = new AtomicBoolean();
+    private final AtomicBoolean chunkBuilding = new AtomicBoolean();
     private volatile WorldSnapshot latest = new WorldSnapshot(-4, Map.of(), "尚未读取世界");
     private volatile String note = "尚未请求";
 
@@ -50,6 +51,43 @@ public final class NmsWorld {
 
     public String note() {
         return note;
+    }
+
+    /** 只重建一个区块：放置/破坏后不必把 5x5 区块全读一遍。 */
+    public void requestChunk(int chunkX, int chunkZ) {
+        if (server == null || loader == null || !chunkBuilding.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            server.getClass().getMethod("executeIfPossible", Runnable.class).invoke(server,
+                    (Runnable) () -> {
+                        try {
+                            Object level = level();
+                            if (level == null) {
+                                return;
+                            }
+                            int[][] sections = sections(level.getClass()
+                                    .getMethod("getChunk", int.class, int.class)
+                                    .invoke(level, chunkX, chunkZ));
+                            WorldSnapshot current = latest;
+                            Map<Long, int[][]> chunks = new HashMap<>(current.chunks());
+                            long key = WorldSnapshot.key(chunkX, chunkZ);
+                            if (sections == null) {
+                                chunks.remove(key);
+                            } else {
+                                chunks.put(key, sections);
+                            }
+                            latest = new WorldSnapshot(current.minSectionY(), Map.copyOf(chunks),
+                                    current.note(), current.entities());
+                        } catch (Throwable failure) {
+                            log.accept("[世界] 单区块刷新失败: " + failure);
+                        } finally {
+                            chunkBuilding.set(false);
+                        }
+                    });
+        } catch (Throwable cannotSchedule) {
+            chunkBuilding.set(false);
+        }
     }
 
     /** 只刷新实体列表，不重读区块；实体位置靠这条路径做到近实时。 */
