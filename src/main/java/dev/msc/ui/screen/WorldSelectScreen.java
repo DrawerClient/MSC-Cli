@@ -59,14 +59,14 @@ public final class WorldSelectScreen extends Screen {
                 this::join);
         createButton = new GuiButton(left + half + 2, height - 52, half,
                 Lang.t("worldselect.create"), this::create);
-        int quarter = (panel - 6) / 4;
+        int quarter = (half - 2) / 2;
         int row = height - 28;
         editButton = new GuiButton(left, row, quarter, Lang.t("worldselect.edit"), this::edit);
         deleteButton = new GuiButton(left + quarter + 2, row, quarter,
                 Lang.t("worldselect.delete"), this::deleteSave);
-        rebuildButton = new GuiButton(left + (quarter + 2) * 2, row, quarter,
+        rebuildButton = new GuiButton(left + half + 2, row, quarter,
                 Lang.t("worldselect.rebuild"), this::rebuild);
-        backButton = new GuiButton(left + (quarter + 2) * 3, row, quarter,
+        backButton = new GuiButton(left + half + 2 + quarter + 2, row, quarter,
                 Lang.t("worldselect.back"), () -> window.pop());
         reload();
     }
@@ -172,7 +172,7 @@ public final class WorldSelectScreen extends Screen {
             noticeWarn(Lang.t("menu.configdir.note"));
             return;
         }
-        window.push(new ServerEditScreen(store, null));
+        window.push(new CreateWorldScreen(store));
     }
 
     private void edit() {
