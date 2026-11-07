@@ -469,16 +469,18 @@ public final class LocalPlayerGateway implements FocusGateway {
             case CHAT -> play.sendChat(job.text());
             case COMMAND -> play.sendCommand(job.text());
             case FORWARD -> {
-                double[] offset = forwardOffset(play.claimedYRot(), job.amount());
+                double[] offset = PlayerMovement.forwardOffset(play.claimedYRot(), job.amount());
                 move(play, offset[0], 0, offset[1]);
             }
             case STRAFE -> {
-                double[] offset = rightOffset(play.claimedYRot(), job.amount());
+                double[] offset = PlayerMovement.rightOffset(play.claimedYRot(), job.amount());
                 move(play, offset[0], 0, offset[1]);
             }
             case RISE -> move(play, 0, job.amount(), 0);
-            case YAW -> play.look(wrapYaw(play.claimedYRot() + (float) job.amount()), play.claimedXRot());
-            case PITCH -> play.look(play.claimedYRot(), clampPitch(play.claimedXRot() + (float) job.amount()));
+            case YAW -> play.look(PlayerMovement.wrapYaw(play.claimedYRot() + (float) job.amount()),
+                    play.claimedXRot());
+            case PITCH -> play.look(play.claimedYRot(),
+                    PlayerMovement.clampPitch(play.claimedXRot() + (float) job.amount()));
             case FLY -> play.startFlying();
             case MOVE -> play.moveToAndLook(job.x(), job.y(), job.z(), job.yaw(), job.pitch());
             case SWING -> play.swingArm();
