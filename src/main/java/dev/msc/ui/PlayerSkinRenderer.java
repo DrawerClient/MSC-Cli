@@ -56,7 +56,8 @@ public final class PlayerSkinRenderer {
         box(-4, 24, -4, 4, 32, 4, 0, 0, false, 64, texH);
         GL11.glEnable(GL11.GL_POLYGON_OFFSET_FILL);
         GL11.glPolygonOffset(-1f, -1f);
-        boxUv(-4.5f, 23.5f, -4.5f, 4.5f, 32.5f, 4.5f, 32, 0, 8, 8, 8, false, 64, texH);
+        boxUv(-4.5f, 23.5f, -4.5f, 4.5f, 32.5f, 4.5f, 32, 0, 8, 8, 8, false, true,
+                64, texH);
         GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
         GL11.glPopMatrix();
 
@@ -109,11 +110,20 @@ public final class PlayerSkinRenderer {
     private static void boxUv(float x0, float y0, float z0, float x1, float y1, float z1,
                               int u, int v, float uw, float uh, float ud, boolean mirror,
                               int texW, int texH) {
+        boxUv(x0, y0, z0, x1, y1, z1, u, v, uw, uh, ud, mirror, false, texW, texH);
+    }
+
+    /** 外套头部左右侧在 UV 网里与 base 左右相反，swapSides 单独处理。 */
+    private static void boxUv(float x0, float y0, float z0, float x1, float y1, float z1,
+                              int u, int v, float uw, float uh, float ud, boolean mirror,
+                              boolean swapSides, int texW, int texH) {
+        int leftU = swapSides ? (int) (u + ud + uw) : u;
+        int rightU = swapSides ? u : (int) (u + ud + uw);
         // 顶点按 TL、TR、BR、BL（从外侧看）排列，UV 才不会倒/转 90°
         face(x0, y1, z1, x0, y1, z0, x0, y0, z0, x0, y0, z1,
-                u, v + ud, ud, uh, mirror, texW, texH);
+                leftU, v + ud, ud, uh, mirror, texW, texH);
         face(x1, y1, z0, x1, y1, z1, x1, y0, z1, x1, y0, z0,
-                u + ud + uw, v + ud, ud, uh, mirror, texW, texH);
+                rightU, v + ud, ud, uh, mirror, texW, texH);
         face(x0, y1, z0, x1, y1, z0, x1, y1, z1, x0, y1, z1,
                 u + ud, v, uw, ud, mirror, texW, texH);
         faceBottom(x0, y0, z1, x1, y0, z1, x1, y0, z0, x0, y0, z0,
