@@ -571,6 +571,15 @@ public final class PlayScreen extends Screen {
             notice(Lang.t(settings.debugInfoVisible() ? "notice.debug.on" : "notice.debug.off"));
             return true;
         }
+        if (key == settings.key("avatarManager")) {
+            var shot = dev.msc.ui.Backdrop.capture(window);
+            if (cursorCaptured) {
+                window.setCursorCaptured(false);
+                cursorCaptured = false;
+            }
+            window.push(new AvatarManagerScreen(shot, instance));
+            return true;
+        }
         if (key == settings.key("inventory")) {
             window.push(new InventoryScreen(gameMode, dev.msc.ui.Backdrop.capture(window)));
             return true;

@@ -12,6 +12,8 @@ import dev.msc.util.BuildInfo;
 import dev.msc.ui.screen.AccessibilitySettingsScreen;
 import dev.msc.ui.screen.ClientSettingsScreen;
 import dev.msc.ui.screen.ConfirmScreen;
+import dev.msc.ui.screen.AvatarConfigScreen;
+import dev.msc.ui.screen.AvatarManagerScreen;
 import dev.msc.ui.screen.ClientVideoSettingsScreen;
 import dev.msc.ui.screen.ControlsScreen;
 import dev.msc.ui.screen.FocusRunScreen;
@@ -134,6 +136,8 @@ public final class MscClient {
             case "settings" -> window.push(new SettingsScreen());
             case "controls" -> window.push(new ControlsScreen());
             case "clientvideo" -> window.push(new ClientVideoSettingsScreen());
+            case "avatarmanager" -> window.push(new AvatarManagerScreen(null, server));
+            case "avatarconfig" -> window.push(new AvatarConfigScreen(null, server));
             case "login" -> window.push(new LoginOptionsScreen());
             case "inventory" -> window.push(new InventoryScreen(1));
             case "survival" -> window.push(new InventoryScreen(0));

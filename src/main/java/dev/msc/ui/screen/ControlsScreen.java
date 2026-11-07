@@ -26,7 +26,7 @@ public final class ControlsScreen extends SettingsPageScreen {
             List.of("forward", "back", "left", "right", "sneak", "sprint", "jump", "fly");
     private static final List<String> INTERACT_ACTIONS =
             List.of("attack", "break", "place", "use");
-    private static final List<String> DEBUG_ACTIONS = List.of("debugInfo");
+    private static final List<String> DEBUG_ACTIONS = List.of("debugInfo", "avatarManager");
     private static final List<String> GUI_ACTIONS =
             List.of("hotbar1", "hotbar2", "hotbar3", "hotbar4", "hotbar5", "hotbar6",
                     "hotbar7", "hotbar8", "hotbar9", "hotbarCycle", "inventory");
@@ -128,8 +128,8 @@ public final class ControlsScreen extends SettingsPageScreen {
         public void setBounds(int x, int y, int width) {
             this.x = x;
             this.y = y;
-            int fieldWidth = Math.max(50, Math.min(80, width - 80 - 48));
-            field.setBounds(x + 80, y, fieldWidth);
+            int fieldWidth = 96;
+            field.setBounds(x + width - fieldWidth - 46 - 6, y, fieldWidth);
             reset.setBounds(x + width - 44, y, 44);
         }
 

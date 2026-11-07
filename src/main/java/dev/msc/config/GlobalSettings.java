@@ -35,7 +35,7 @@ public final class GlobalSettings {
             // 1000 + GLFW 鼠标键：左键攻击、右键使用
             Map.entry("attack", 1000), Map.entry("break", 1000),
             Map.entry("use", 1001), Map.entry("place", 1001),
-            Map.entry("debugInfo", 292),
+            Map.entry("debugInfo", 292), Map.entry("avatarManager", 295),
             // 1000 + GLFW_MOUSE_BUTTON_MIDDLE：鼠标键在键位表里也用整数存
             Map.entry("hotbarCycle", 1002));
     private static final GlobalSettings SHARED = load();
@@ -85,6 +85,7 @@ public final class GlobalSettings {
     /** F3 调试信息总开关；坐标可以单独常显。 */
     private boolean debugInfoVisible = true;
     private boolean coordinateAlwaysVisible = true;
+    private boolean avatarKeepSynced = true;
     private boolean touchscreen;
     private boolean autoJump = true;
     /** 焦点客户端代理实体：给同一服务端的其他客户端看。 */
@@ -168,6 +169,8 @@ public final class GlobalSettings {
                 properties.getProperty("debugInfoVisible", "true"));
         settings.coordinateAlwaysVisible = Boolean.parseBoolean(
                 properties.getProperty("coordinateAlwaysVisible", "true"));
+        settings.avatarKeepSynced = Boolean.parseBoolean(
+                properties.getProperty("avatarKeepSynced", "true"));
         settings.touchscreen = Boolean.parseBoolean(properties.getProperty("touchscreen", "false"));
         settings.autoJump = Boolean.parseBoolean(properties.getProperty("autoJump", "true"));
         settings.avatarEnabled = Boolean.parseBoolean(properties.getProperty("avatarEnabled", "false"));
@@ -222,6 +225,7 @@ public final class GlobalSettings {
         properties.setProperty("fullscreen", Boolean.toString(fullscreen));
         properties.setProperty("debugInfoVisible", Boolean.toString(debugInfoVisible));
         properties.setProperty("coordinateAlwaysVisible", Boolean.toString(coordinateAlwaysVisible));
+        properties.setProperty("avatarKeepSynced", Boolean.toString(avatarKeepSynced));
         properties.setProperty("touchscreen", Boolean.toString(touchscreen));
         properties.setProperty("autoJump", Boolean.toString(autoJump));
         properties.setProperty("avatarEnabled", Boolean.toString(avatarEnabled));
@@ -498,6 +502,15 @@ public final class GlobalSettings {
 
     public void setCoordinateAlwaysVisible(boolean value) {
         coordinateAlwaysVisible = value;
+        save();
+    }
+
+    public boolean avatarKeepSynced() {
+        return avatarKeepSynced;
+    }
+
+    public void setAvatarKeepSynced(boolean value) {
+        avatarKeepSynced = value;
         save();
     }
 

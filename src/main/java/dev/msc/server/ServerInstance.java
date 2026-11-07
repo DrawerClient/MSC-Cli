@@ -113,6 +113,8 @@ public final class ServerInstance {
     private volatile int avatarHurt;
     private volatile double[] focusLocalPose;
     private volatile long focusLocalPoseAt;
+    private volatile boolean avatarSyncRequested;
+    private volatile String avatarMode = "";
     private final java.util.concurrent.ConcurrentLinkedDeque<String> avatarEvents =
             new java.util.concurrent.ConcurrentLinkedDeque<>();
     private Thread avatarThread;
@@ -238,6 +240,20 @@ public final class ServerInstance {
         return avatarEnabled;
     }
 
+    public String avatarName() {
+        return avatarBotName;
+    }
+
+    public boolean avatarAttached() {
+        var bot = avatarBot;
+        return bot != null && bot.attached();
+    }
+
+    /** Avatar 管理页的「立即同步」：只脉冲一次，不等 50ms 周期。 */
+    public void syncAvatarNow() {
+        avatarSyncRequested = true;
+    }
+
     public float avatarHealth() {
         return avatarHealth;
     }
@@ -323,8 +339,17 @@ public final class ServerInstance {
         }
     }
 
-    private void avatarLoop() {
-        int feedbackTick = 0;
+    private static String avatarModeName(int mode) {
+        return switch (mode) {
+            case 0 -> "survival";
+            case 1 -> "creative";
+            case 2 -> "adventure";
+            case 3 -> "spectator";
+            default -> "";
+        };
+    }
+
+    private void avatarLoop() {        int feedbackTick = 0;
         while (avatarEnabled) {
             try {
                 FocusGateway gateway = focusGateway;
@@ -334,6 +359,19 @@ public final class ServerInstance {
                         && System.currentTimeMillis() - focusLocalPoseAt < 1_000 ? local
                         : gateway.playerState();
                 if (pos != null && target != null && phase == Phase.READY) {
+                    if (avatarBot != null && !avatarBot.attached()) {
+                        avatarBot = null;
+                        avatarBotName = "";
+                        avatarMode = "";
+                    }
+                    String liveMode = avatarModeName(gateway.gameMode());
+                    if (avatarBot != null && avatarBot.attached() && liveMode != null
+                            && !liveMode.isBlank() && !liveMode.equalsIgnoreCase(avatarMode)) {
+                        avatarBot.detach();
+                        avatarBot = null;
+                        avatarBotName = "";
+                        avatarMode = "";
+                    }
                     if (avatarBot == null) {
                         String base = dev.msc.config.GlobalSettings.shared().avatarName()
                                 + "_" + target.playerName();
@@ -349,6 +387,7 @@ public final class ServerInstance {
                         if (bot.attached()) {
                             avatarBot = bot;
                             avatarBotName = name;
+                            avatarMode = target.gameMode();
                             if (target.serverLoader() != null && target.nmsServer() != null) {
                                 avatarControl = new dev.msc.bridge.FocusPlayerControl(
                                         target.serverLoader(), target.nmsServer(), this::log);
@@ -358,7 +397,12 @@ public final class ServerInstance {
                         }
                     }
                     if (avatarBot != null && avatarBot.attached()) {
-                        avatarBot.moveTo(pos[0], pos[1], pos[2], (float) pos[3], (float) pos[4]);
+                        boolean keep = dev.msc.config.GlobalSettings.shared().avatarKeepSynced();
+                        if (keep || avatarSyncRequested) {
+                            avatarBot.moveTo(pos[0], pos[1], pos[2], (float) pos[3],
+                                    (float) pos[4]);
+                            avatarSyncRequested = false;
+                        }
                         if (avatarControl != null && !avatarBotName.isBlank()
                                 && feedbackTick++ % 4 == 0) {
                             var status = avatarControl.status(avatarBotName);
@@ -388,6 +432,7 @@ public final class ServerInstance {
         avatarBot = null;
         avatarControl = null;
         avatarBotName = "";
+        avatarMode = "";
         avatarHealth = -1;
         avatarFood = -1;
         avatarSaturation = 0;
