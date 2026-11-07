@@ -3,10 +3,10 @@ package dev.msc.ui;
 import org.lwjgl.opengl.GL11;
 
 /**
- * 主界面左上角的正版皮肤预览。
+ * 主界面左上角的 PaperDoll 皮肤预览。
  * UV 走 Minecraft 官方 geometry.humanoid 的 box 展开规则；左臂/左腿用 mirror=true 复用右侧 UV。
  */
-public final class PlayerSkinRenderer {
+public final class PaperDollRenderer {
     public static void render(int x, int y, int width, int height, Sprite skin, Sprite cape,
                               boolean slim, float yaw, float headYaw, float headPitch,
                               int screenWidth, int screenHeight) {
@@ -180,6 +180,6 @@ public final class PlayerSkinRenderer {
         GL11.glEnd();
     }
 
-    private PlayerSkinRenderer() {
+    private PaperDollRenderer() {
     }
 }

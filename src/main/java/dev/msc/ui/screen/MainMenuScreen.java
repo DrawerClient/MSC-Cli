@@ -24,7 +24,7 @@ import dev.msc.ui.MinecraftAssets;
 import dev.msc.ui.Panorama;
 import dev.msc.ui.ProcessPanel;
 import dev.msc.ui.Screen;
-import dev.msc.ui.PlayerSkinRenderer;
+import dev.msc.ui.PaperDollRenderer;
 import dev.msc.ui.Sprite;
 import dev.msc.ui.TextureLoader;
 import dev.msc.ui.UiTextures;
@@ -82,16 +82,16 @@ public final class MainMenuScreen extends Screen {
     private int skinIndexAtBuild;
     private int carouselIndex;
     private long lastCarouselSwap;
-    private Sprite skinTexture;
-    private Sprite capeTexture;
-    private boolean slimSkin;
-    private volatile dev.msc.auth.SkinFetcher.Assets fetchedSkin;
-    private String skinUuid = "";
-    private boolean skinRequested;
-    private volatile String skinError = "";
-    private float skinYaw = 40f;
-    private boolean draggingSkin;
-    private int lastSkinMouseX;
+    private Sprite paperDollTexture;
+    private Sprite paperDollCape;
+    private boolean paperDollSlim;
+    private volatile dev.msc.auth.SkinFetcher.Assets fetchedPaperDoll;
+    private String paperDollUuid = "";
+    private boolean paperDollRequested;
+    private volatile String paperDollError = "";
+    private float paperDollYaw = 40f;
+    private boolean draggingPaperDoll;
+    private int lastPaperDollMouseX;
     private GuiButton skinButton;
     private static final String[] SKIN_ICONS = {
             "textures/gui/skin_customization.png",
@@ -126,6 +126,9 @@ public final class MainMenuScreen extends Screen {
         int startY = buttonsTop();
         int left = centerX - GuiButton.FULL_WIDTH / 2;
         buttons.clear();
+        if (Account.current() == null) {
+            clearPaperDoll();
+        }
         buttons.add(new GuiButton(left, startY,
                 GuiButton.FULL_WIDTH, Lang.t("menu.singleplayer"),
                 this::openSingleplayer)
@@ -173,7 +176,7 @@ public final class MainMenuScreen extends Screen {
                     this::openSkin)
                     .setIcon(SKIN_ICONS[carouselIndex]);
             buttons.add(skinButton);
-            requestSkin(Account.current().uuid());
+            requestPaperDoll(Account.current().uuid());
             buttons.add(new GuiButton(48, 4, GuiButton.HEIGHT, GuiButton.HEIGHT, "",
                     () -> window.push(ConfirmScreen.danger(() -> {
                         Account.clear();
@@ -183,24 +186,36 @@ public final class MainMenuScreen extends Screen {
         builtLocale = Lang.locale();
     }
 
-    private void requestSkin(String uuid) {
-        if (uuid == null || uuid.isBlank() || skinRequested && uuid.equals(skinUuid)) {
+    private void clearPaperDoll() {
+        paperDollTexture = null;
+        paperDollCape = null;
+        paperDollSlim = false;
+        fetchedPaperDoll = null;
+        paperDollUuid = "";
+        paperDollRequested = false;
+        paperDollError = "";
+        paperDollYaw = 40f;
+        draggingPaperDoll = false;
+    }
+
+    private void requestPaperDoll(String uuid) {
+        if (uuid == null || uuid.isBlank() || paperDollRequested && uuid.equals(paperDollUuid)) {
             return;
         }
-        skinUuid = uuid;
-        skinRequested = true;
-        skinTexture = null;
-        capeTexture = null;
-        skinError = "";
+        paperDollUuid = uuid;
+        paperDollRequested = true;
+        paperDollTexture = null;
+        paperDollCape = null;
+        paperDollError = "";
         var cached = dev.msc.auth.SkinFetcher.loadCached(uuid);
         if (cached != null) {
-            fetchedSkin = cached;
+            fetchedPaperDoll = cached;
         }
         Thread worker = new Thread(() -> {
             try {
-                fetchedSkin = dev.msc.auth.SkinFetcher.fetch(uuid);
+                fetchedPaperDoll = dev.msc.auth.SkinFetcher.fetch(uuid);
             } catch (Throwable failure) {
-                skinError = failure.getMessage();
+                paperDollError = failure.getMessage();
                 System.err.println("[MSC] 皮肤加载失败: " + failure);
             }
         }, "MSC 皮肤加载");
@@ -208,24 +223,24 @@ public final class MainMenuScreen extends Screen {
         worker.start();
     }
 
-    private void applyFetchedSkin() {
-        var assets = fetchedSkin;
+    private void applyFetchedPaperDoll() {
+        var assets = fetchedPaperDoll;
         if (assets == null) {
             return;
         }
-        fetchedSkin = null;
+        fetchedPaperDoll = null;
         try {
-            slimSkin = assets.slim();
-            if (skinTexture == null) {
-                skinTexture = pngSprite(assets.skin());
+            paperDollSlim = assets.slim();
+            if (paperDollTexture == null) {
+                paperDollTexture = pngSprite(assets.skin());
             }
-            if (capeTexture == null && assets.cape() != null) {
-                capeTexture = pngSprite(assets.cape());
+            if (paperDollCape == null && assets.cape() != null) {
+                paperDollCape = pngSprite(assets.cape());
             }
-            System.err.println("[MSC] 皮肤已加载 " + skinTexture.width() + "x"
-                    + skinTexture.height() + " slim=" + slimSkin);
+            System.err.println("[MSC] 皮肤已加载 " + paperDollTexture.width() + "x"
+                    + paperDollTexture.height() + " slim=" + paperDollSlim);
         } catch (Throwable failure) {
-            skinError = failure.getMessage();
+            paperDollError = failure.getMessage();
             System.err.println("[MSC] 皮肤纹理上传失败: " + failure);
         }
     }
@@ -421,9 +436,9 @@ public final class MainMenuScreen extends Screen {
 
     @Override
     public boolean mouseDragged(int mouseX, int mouseY, int button) {
-        if (draggingSkin) {
-            skinYaw += (mouseX - lastSkinMouseX) * 1.4f;
-            lastSkinMouseX = mouseX;
+        if (draggingPaperDoll) {
+            paperDollYaw += (mouseX - lastPaperDollMouseX) * 1.4f;
+            lastPaperDollMouseX = mouseX;
             return true;
         }
         return super.mouseDragged(mouseX, mouseY, button);
@@ -431,13 +446,13 @@ public final class MainMenuScreen extends Screen {
 
     @Override
     public boolean mouseReleased(int mouseX, int mouseY, int button) {
-        draggingSkin = false;
+        draggingPaperDoll = false;
         return super.mouseReleased(mouseX, mouseY, button);
     }
 
     public void tick() {
         processes.update(server);
-        applyFetchedSkin();
+        applyFetchedPaperDoll();
         if (skinButton != null && System.currentTimeMillis() - lastCarouselSwap > 2_200) {
             carouselIndex = (carouselIndex + 1) % SKIN_ICONS.length;
             skinButton.setIcon(SKIN_ICONS[carouselIndex]);
@@ -449,12 +464,12 @@ public final class MainMenuScreen extends Screen {
     public void render(GuiGraphics graphics, int mouseX, int mouseY, double seconds) {
         drawBackground(graphics, seconds);
         graphics.fill(0, 0, width, height, 0x66000000);
-        if (skinTexture != null) {
+        if (paperDollTexture != null && Account.current() != null) {
             float headYaw = Math.max(-35f, Math.min(35f, (mouseX - 56) * 0.35f));
             float headPitch = Math.max(-20f, Math.min(20f, (mouseY - 80) * 0.25f));
-            PlayerSkinRenderer.render(8, 36, 96, 170, skinTexture, capeTexture, slimSkin,
-                    skinYaw, headYaw, headPitch, width, height);
-            drawSkinNameplate(graphics);
+            PaperDollRenderer.render(8, 36, 96, 170, paperDollTexture, paperDollCape, paperDollSlim,
+                    paperDollYaw, headYaw, headPitch, width, height);
+            drawPaperDollNameplate(graphics);
         }
         drawTitle(graphics);
         for (GuiButton button : buttons) {
@@ -474,18 +489,19 @@ public final class MainMenuScreen extends Screen {
         renderTooltips(graphics, tip, seconds);
     }
 
-    private void drawSkinNameplate(GuiGraphics graphics) {
+    private void drawPaperDollNameplate(GuiGraphics graphics) {
         var account = Account.current();
         if (account == null || account.name() == null || account.name().isBlank()) {
             return;
         }
         String name = account.name();
-        int textWidth = graphics.textWidth(name);
+        int textSize = 10;
+        int textWidth = graphics.textWidth(name, textSize);
         int centerX = 56;
-        int left = centerX - textWidth / 2 - 2;
-        int top = 64;
-        graphics.fill(left, top, textWidth + 4, 10, 0x80000000);
-        graphics.textCentered(name, centerX, top + 1, 8, 0xFFFFFFFF, true);
+        int left = centerX - textWidth / 2 - 3;
+        int top = 72;
+        graphics.fill(left, top, textWidth + 6, 14, 0x90000000);
+        graphics.textCentered(name, centerX, top + 2, textSize, 0xFFFFFFFF, true);
     }
 
     /** 有成套贴图就转天空盒；四壁凑不齐就退回静态一张（等比铺满、裁掉多余）。 */
@@ -552,10 +568,10 @@ public final class MainMenuScreen extends Screen {
 
     @Override
     public boolean mouseClicked(int mouseX, int mouseY, int button) {
-        if (skinTexture != null && button == 0 && mouseX >= 4 && mouseX < 108
-                && mouseY >= 32 && mouseY < 210) {
-            draggingSkin = true;
-            lastSkinMouseX = mouseX;
+        if (paperDollTexture != null && Account.current() != null && button == 0
+                && mouseX >= 4 && mouseX < 108 && mouseY >= 32 && mouseY < 210) {
+            draggingPaperDoll = true;
+            lastPaperDollMouseX = mouseX;
             return true;
         }
         String processAction = processes.actionAt(mouseX, mouseY);
