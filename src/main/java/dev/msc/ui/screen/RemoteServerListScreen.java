@@ -594,7 +594,8 @@ public final class RemoteServerListScreen extends Screen {
     }
 
     private void syncList() {
-        list.layout(rowLeft(), LIST_TOP, rowWidth(), listBottom() - LIST_TOP, ROW_HEIGHT);
+        list.layout(rowLeft(), LIST_TOP, listPanelWidth() - 4, listBottom() - LIST_TOP,
+                ROW_HEIGHT);
         list.setRows(entries.size());
         if (selected != revealed) {
             revealed = selected;
