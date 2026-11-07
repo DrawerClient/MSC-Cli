@@ -49,6 +49,7 @@ public final class LoginOptionsScreen extends Screen {
     private volatile String authStatus = "";
     private volatile String authName = "";
     private Thread authThread;
+    private Thread deviceThread;
 
     private int panelLeft;
     private int panelTop;
@@ -121,12 +122,32 @@ public final class LoginOptionsScreen extends Screen {
     }
 
     private void openLoginPage() {
-        try {
-            Desktop.getDesktop().browse(URI.create(MicrosoftAuth.authorizationUrl()));
-            authStatus = Lang.t("login.auth.paste");
-        } catch (Throwable cannotOpen) {
-            authStatus = Lang.t("login.auth.failed", "无法打开浏览器：" + cannotOpen.getMessage());
+        if (deviceThread != null && deviceThread.isAlive()) {
+            return;
         }
+        authStatus = "正在向 Microsoft 申请设备代码…";
+        deviceThread = new Thread(() -> {
+            try {
+                MicrosoftAuth.DeviceCode code = MicrosoftAuth.startDeviceCode(
+                        text -> authStatus = text);
+                authStatus = "在浏览器输入代码 " + code.userCode() + "（" + code.verificationUri() + "）";
+                try {
+                    Desktop.getDesktop().browse(URI.create(code.verificationUri()));
+                } catch (Throwable ignored) {
+                    // 浏览器打不开时，代码和地址仍显示在页面上
+                }
+                MicrosoftAuth.Profile profile = MicrosoftAuth.pollDeviceCode(code,
+                        text -> authStatus = text);
+                authName = profile.name();
+                onlineConfirmed = true;
+                Account.set(profile);
+                authStatus = Lang.t("login.auth.done", profile.name());
+            } catch (Throwable failure) {
+                authStatus = Lang.t("login.auth.failed", failure.getMessage());
+            }
+        }, "MSC 微软设备登录");
+        deviceThread.setDaemon(true);
+        deviceThread.start();
     }
 
     private void submitCode() {

@@ -24,7 +24,9 @@ public final class MicrosoftAuth {
     public static final String CLIENT_ID = "00000000402b5328";
     private static final String AUTHORIZE = "https://login.live.com/oauth20_authorize.srf";
     private static final String TOKEN = "https://login.live.com/oauth20_token.srf";
+    private static final String DEVICE_CODE = "https://login.live.com/oauth20_connect.srf";
     private static final String REDIRECT = "https://login.live.com/oauth20_desktop.srf";
+    private static final String DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(20))
             .followRedirects(HttpClient.Redirect.ALWAYS)
@@ -58,6 +60,61 @@ public final class MicrosoftAuth {
             throw new IllegalStateException("令牌交换失败：" + preview(body));
         }
         return exchange(accessToken, refreshToken, status);
+    }
+
+    /** 设备代码登录：浏览器不再依赖已下线的 oauth20_desktop 回调。 */
+    public record DeviceCode(String deviceCode, String userCode, String verificationUri,
+                             int interval, int expiresIn) {
+    }
+
+    public static DeviceCode startDeviceCode(Consumer<String> status) throws Exception {
+        status.accept("正在向 Microsoft 申请设备代码…");
+        String body = postForm(DEVICE_CODE, "client_id=" + CLIENT_ID
+                + "&scope=" + encode("service::user.auth.xboxlive.com::MBI_SSL")
+                + "&response_type=device_code");
+        String device = field(body, "device_code");
+        String code = field(body, "user_code");
+        String uri = field(body, "verification_uri");
+        if (device == null || code == null || uri == null) {
+            throw new IllegalStateException("设备代码申请失败：" + preview(body));
+        }
+        int interval = Math.max(5, intField(body, "interval", 5));
+        int expires = intField(body, "expires_in", 900);
+        status.accept("请打开 " + uri + " 并输入代码 " + code);
+        return new DeviceCode(device, code, uri, interval, expires);
+    }
+
+    public static Profile pollDeviceCode(DeviceCode code, Consumer<String> status)
+            throws Exception {
+        long deadline = System.currentTimeMillis() + code.expiresIn() * 1000L;
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(code.interval() * 1000L);
+            String body = postFormRaw(TOKEN, "client_id=" + CLIENT_ID
+                    + "&device_code=" + encode(code.deviceCode())
+                    + "&grant_type=" + encode(DEVICE_GRANT)
+                    + "&redirect_uri=" + encode(REDIRECT));
+            String accessToken = field(body, "access_token");
+            if (accessToken != null) {
+                String refresh = field(body, "refresh_token");
+                return exchange(accessToken, refresh, status);
+            }
+            if (body.contains("authorization_pending")) {
+                status.accept("等待在浏览器中确认…（代码 " + code.userCode() + "）");
+                continue;
+            }
+            if (body.contains("slow_down")) {
+                Thread.sleep(5_000);
+                continue;
+            }
+            throw new IllegalStateException("设备代码登录失败：" + preview(body));
+        }
+        throw new IllegalStateException("设备代码已过期，请重新登录");
+    }
+
+    private static int intField(String json, String key, int fallback) {
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("\"" + key + "\"\\s*:\\s*(\\d+)").matcher(json);
+        return matcher.find() ? Integer.parseInt(matcher.group(1)) : fallback;
     }
 
     /** 用 refresh_token 续期，避免一小时后正版登录悄悄失效。 */
@@ -149,6 +206,16 @@ public final class MicrosoftAuth {
                 .POST(HttpRequest.BodyPublishers.ofString(form))
                 .build();
         return send(request);
+    }
+
+    private static String postFormRaw(String url, String form) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(40))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .header("User-Agent", "MSC (minecraft-server-client)")
+                .POST(HttpRequest.BodyPublishers.ofString(form))
+                .build();
+        return HTTP.send(request, HttpResponse.BodyHandlers.ofString()).body();
     }
 
     private static String postJson(String url, String json) throws Exception {
