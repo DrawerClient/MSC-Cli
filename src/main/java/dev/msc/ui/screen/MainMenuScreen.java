@@ -102,6 +102,7 @@ public final class MainMenuScreen extends Screen {
     private int paperDollPressY;
     private int paperDollDragDistance;
     private float paperDollYawSpeed;
+    private float paperDollInertia;
     private long paperDollLastDragAt;
     private GuiButton skinButton;
     private static final String[] SKIN_ICONS = {
@@ -236,6 +237,7 @@ public final class MainMenuScreen extends Screen {
         paperDollIdleActive = false;
         paperDollNextIdleAt = 0L;
         paperDollYawSpeed = 0f;
+        paperDollInertia = 0f;
         paperDollDragDistance = 0;
         draggingPaperDoll = false;
     }
@@ -527,6 +529,14 @@ public final class MainMenuScreen extends Screen {
                 paperDollYawSpeed = 0f;
             }
         }
+        // 离心抬臂做二次平滑：速度先变成目标角度，再慢慢追上，避免拖一下就瞬间弹起
+        float inertiaTarget = draggingPaperDoll
+                ? Math.min(60f, paperDollYawSpeed * 0.03f) : 0f;
+        float inertiaEase = draggingPaperDoll ? 0.06f : 0.045f;
+        paperDollInertia += (inertiaTarget - paperDollInertia) * inertiaEase;
+        if (paperDollInertia < 0.05f && inertiaTarget == 0f) {
+            paperDollInertia = 0f;
+        }
         if (skinButton != null && System.currentTimeMillis() - lastCarouselSwap > 2_200) {
             carouselIndex = (carouselIndex + 1) % SKIN_ICONS.length;
             skinButton.setIcon(SKIN_ICONS[carouselIndex]);
@@ -599,14 +609,15 @@ public final class MainMenuScreen extends Screen {
                     }
                 }
             }
-            // 快速拖动时手臂被离心力甩向两侧；松开后 yawSpeed 衰减，手臂自然垂下
-            float inertia = Math.min(70f, paperDollYawSpeed * 0.06f);
+            // 离心抬臂用平滑后的值；手臂同时向后拖一点，不和躯干保持同一平面
+            float inertia = paperDollInertia;
+            float armTrail = inertia * 0.24f;
             rightLift -= inertia;
             leftLift += inertia;
-            armSwing += Math.max(-14f, Math.min(14f, paperDollYawSpeed * 0.012f));
             PaperDollRenderer.render(8, 36, 96, 170, paperDollTexture, paperDollCape,
                     paperDollSlim, paperDollYaw, headYaw, headPitch, headTilt, armSwing,
-                    rightLift, leftLift, sway, bob, bodyPitch, legSpread, width, height);
+                    armTrail, rightLift, leftLift, sway, bob, bodyPitch, legSpread, width,
+                    height);
             drawPaperDollNameplate(graphics);
         }
         drawTitle(graphics);

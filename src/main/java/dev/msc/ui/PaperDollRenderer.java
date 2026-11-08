@@ -9,7 +9,8 @@ import org.lwjgl.opengl.GL11;
 public final class PaperDollRenderer {
     public static void render(int x, int y, int width, int height, Sprite skin, Sprite cape,
                               boolean slim, float yaw, float headYaw, float headPitch,
-                              float headTilt, float armSwing, float rightLift, float leftLift,
+                              float headTilt, float armSwing, float armTrail,
+                              float rightLift, float leftLift,
                               float sway, float bob, float bodyPitch, float legSpread,
                               int screenWidth, int screenHeight) {
         if (skin == null) {
@@ -80,12 +81,12 @@ public final class PaperDollRenderer {
         box(-4, 12, -2, 4, 24, 2, 16, 16, false, 64, texH);
         // rightArm uv [40,16]（slim 手臂宽度 3）
         GL11.glPushMatrix();
-        armTransform(-5, armSwing, rightLift);
+        armTransform(-5, armSwing + armTrail, rightLift);
         box(-armEdge, 12, -2, -4, 24, 2, 40, 16, false, 64, texH);
         GL11.glPopMatrix();
         // leftArm：skinview3d 用独立的左侧 UV [32,48]，不是右侧 mirror
         GL11.glPushMatrix();
-        armTransform(5, -armSwing, leftLift);
+        armTransform(5, -armSwing + armTrail, leftLift);
         box(4, 12, -2, armEdge, 24, 2, 32, 48, false, 64, texH);
         GL11.glPopMatrix();
 
@@ -99,12 +100,12 @@ public final class PaperDollRenderer {
         float rightCenter = (-armEdge - 4f) / 2f;
         float leftCenter = (armEdge + 4f) / 2f;
         GL11.glPushMatrix();
-        armTransform(-5, armSwing, rightLift);
+        armTransform(-5, armSwing + armTrail, rightLift);
         boxUv(rightCenter - armOuter / 2f, 11.75f, -2.25f, rightCenter + armOuter / 2f,
                 24.25f, 2.25f, 40, 32, armBaseWidth, 12, 4, false, 64, texH);
         GL11.glPopMatrix();
         GL11.glPushMatrix();
-        armTransform(5, -armSwing, leftLift);
+        armTransform(5, -armSwing + armTrail, leftLift);
         boxUv(leftCenter - armOuter / 2f, 11.75f, -2.25f, leftCenter + armOuter / 2f,
                 24.25f, 2.25f, 48, 48, armBaseWidth, 12, 4, false, 64, texH);
         GL11.glPopMatrix();
