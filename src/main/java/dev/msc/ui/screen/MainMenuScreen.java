@@ -132,6 +132,10 @@ public final class MainMenuScreen extends Screen {
     private long paperDollHologramExitStart;
     private boolean paperDollHologramRed;
     private long paperDollHologramRedUntil;
+    private boolean paperDollHologramSelf;
+    private long paperDollHologramSelfStart;
+    private int paperDollHologramAutoClicks;
+    private long paperDollHologramNextAutoClick;
     private GuiButton skinButton;
     private static final String[] SKIN_ICONS = {
             "textures/gui/skin_customization.png",
@@ -248,7 +252,12 @@ public final class MainMenuScreen extends Screen {
         } else if (paperDollNextIdleAt == 0L) {
             paperDollNextIdleAt = now + 8_000L + (long) (Math.random() * 10_000L);
         } else if (now >= paperDollNextIdleAt) {
-            paperDollIdleKind = (int) (Math.random() * 7);
+            int picked = (int) (Math.random() * 8);
+            if (picked == 7) {
+                startPaperDollHologramSelf();
+                return;
+            }
+            paperDollIdleKind = picked;
             paperDollIdleDirection = Math.random() < 0.5 ? -1 : 1;
             paperDollRaiseSide = Math.random() < 0.5 ? -1 : 1;
             paperDollBodySway = randomBodySway();
@@ -287,6 +296,7 @@ public final class MainMenuScreen extends Screen {
         paperDollHologramSmashUntil = 0L;
         paperDollHologramExiting = false;
         paperDollHologramRedUntil = 0L;
+        paperDollHologramSelf = false;
         paperDollDragDistance = 0;
         draggingPaperDoll = false;
     }
@@ -416,9 +426,20 @@ public final class MainMenuScreen extends Screen {
                 if (now - paperDollHologramExitStart >= 3_500L) {
                     paperDollHologramActive = false;
                     paperDollHologramExiting = false;
+                    paperDollHologramSelf = false;
                 }
-            } else if (now >= paperDollHologramUntil) {
-                startPaperDollHologramExit(now, false);
+            } else {
+                if (paperDollHologramSelf && paperDollHologramAutoClicks > 0
+                        && now >= paperDollHologramNextAutoClick) {
+                    // 角色自己点击：不触发红屏
+                    paperDollHologramSmashUntil = now + 320L;
+                    paperDollHologramAutoClicks--;
+                    paperDollHologramNextAutoClick = now + 350L
+                            + (long) (Math.random() * 900L);
+                }
+                if (now >= paperDollHologramUntil) {
+                    startPaperDollHologramExit(now, false);
+                }
             }
             return;
         }
@@ -447,6 +468,9 @@ public final class MainMenuScreen extends Screen {
         paperDollHologramRed = red;
         if (red) {
             paperDollHologramRedUntil = now + 3_000L;
+            // 红屏后动作剩余时间视为 0，不再重新进入全息屏
+            paperDollHologramWindowUntil = 0L;
+            paperDollHologramUntil = now;
         }
     }
 
@@ -655,7 +679,12 @@ public final class MainMenuScreen extends Screen {
         if (paperDollTexture == null || Account.current() == null) {
             return;
         }
-        paperDollIdleKind = (int) (Math.random() * 7);
+        int picked = (int) (Math.random() * 8);
+        if (picked == 7) {
+            startPaperDollHologramSelf();
+            return;
+        }
+        paperDollIdleKind = picked;
         paperDollIdleDirection = Math.random() < 0.5 ? -1 : 1;
         paperDollRaiseSide = Math.random() < 0.5 ? -1 : 1;
         paperDollBodySway = randomBodySway();
@@ -755,6 +784,19 @@ public final class MainMenuScreen extends Screen {
                 pose.capeSwing = 2.5f;
                 boolean smash = now < paperDollHologramSmashUntil && !paperDollHologramExiting;
                 float raiseAngle = 90f;
+                if (paperDollHologramSelf && !paperDollHologramExiting) {
+                    float st = (now - paperDollHologramSelfStart) / 1000f;
+                    // 先举静息手，再生成屏幕，再弹性举起点击手
+                    float s0 = Math.max(0f, Math.min(1f, st / 1.0f));
+                    staticReturn = s0 * s0 * (3f - 2f * s0);
+                    float s1 = Math.max(0f, Math.min(1f, (st - 0.8f) / 1.2f));
+                    hologramOpacity = s1 * s1 * (3f - 2f * s1);
+                    float s2 = Math.max(0f, Math.min(1f, (st - 2.2f) / 0.7f));
+                    float back = s2 - 1f;
+                    clickReturn = 1f + 2.70158f * back * back * back
+                            + 1.70158f * back * back;
+                    clickReturn = Math.max(0f, clickReturn);
+                }
                 if (paperDollHologramExiting) {
                     float t = (now - paperDollHologramExitStart) / 1000f;
                     // 1) 点击手先快速落下（0.55s）
@@ -946,22 +988,43 @@ public final class MainMenuScreen extends Screen {
         graphics.textShadow(right, width - graphics.textWidth(right) - 2, height - 12, 0xFFFFFFFF);
     }
 
+    private void startPaperDollHologramSelf() {
+        long now = System.currentTimeMillis();
+        paperDollHologramActive = true;
+        paperDollHologramSelf = true;
+        paperDollHologramStart = now;
+        paperDollHologramSelfStart = now;
+        paperDollHologramUntil = now + 10_000L;
+        paperDollHologramWindowUntil = 0L;
+        paperDollHologramRaiseSide = Math.random() < 0.5 ? -1 : 1;
+        paperDollHologramBaseYaw = paperDollYaw;
+        paperDollHologramAutoClicks = 3 + (int) (Math.random() * 18);
+        paperDollHologramNextAutoClick = now + 3_000L;
+        paperDollHologramExiting = false;
+        paperDollHologramRed = false;
+        paperDollHologramSmashUntil = 0L;
+        paperDollIdleActive = false;
+    }
+
+    private void triggerHologramClick(boolean allowRed) {
+        if (!paperDollHologramActive || paperDollHologramExiting) {
+            return;
+        }
+        if (allowRed && Math.random() < 0.02) {
+            startPaperDollHologramExit(System.currentTimeMillis(), true);
+        } else {
+            paperDollHologramSmashUntil = System.currentTimeMillis() + 320L;
+        }
+    }
+
     @Override
     public boolean mouseClicked(int mouseX, int mouseY, int button) {
         if (paperDollHologramActive) {
             boolean overPaperDoll = mouseX >= 4 && mouseX < 108
                     && mouseY >= 32 && mouseY < 210;
-            if (!overPaperDoll) {
-                if (paperDollHologramExiting) {
-                    // 退出动画开始后点击手不再响应砸击
-                } else if (Math.random() < 0.02) {
-                    // 2%：红屏并立即结束动作
-                    startPaperDollHologramExit(System.currentTimeMillis(), true);
-                } else {
-                    paperDollHologramSmashUntil = System.currentTimeMillis() + 320L;
-                }
-            } else {
-                // 点纸娃娃本身不触发拖拽/按钮
+            // 点纸娃娃和点屏幕外都触发点击手；按钮仍然继续接收点击
+            triggerHologramClick(true);
+            if (overPaperDoll) {
                 return true;
             }
         }
