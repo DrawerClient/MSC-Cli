@@ -67,14 +67,14 @@ public final class PlayerEntityRenderer {
         GL11.glPushMatrix();
         armTransform(-5, armSwing + rightArmSwing + armTrail, rightLift);
         box(-armEdge, 12, -2, -4, 24, 2, 40, 16, false, 64, texH);
-        ItemRenderer.renderHeldItem(sword, swordOpacity, (-armEdge - 4) / 2f);
+        ItemRenderer.renderHeldItem(sword, swordOpacity, (-armEdge - 4) / 2f, false);
         skin.bind();
         GL11.glPopMatrix();
         // leftArm：skinview3d 用独立的左侧 UV [32,48]，不是右侧 mirror
         GL11.glPushMatrix();
         armTransform(5, -armSwing + leftArmSwing + armTrail, leftLift);
         box(4, 12, -2, armEdge, 24, 2, 32, 48, false, 64, texH);
-        ItemRenderer.renderHeldItem(sword, swordOpacity, (4 + armEdge) / 2f);
+        ItemRenderer.renderHeldItem(sword, swordOpacity, (4 + armEdge) / 2f, true);
         skin.bind();
         GL11.glPopMatrix();
 
