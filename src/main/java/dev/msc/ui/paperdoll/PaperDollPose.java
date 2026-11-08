@@ -6,6 +6,8 @@ public final class PaperDollPose {
     public float headPitchOffset;
     public float headTilt;
     public float armSwing;
+    public float rightArmSwing;
+    public float leftArmSwing;
     public float armTrail;
     public float rightLift;
     public float leftLift;

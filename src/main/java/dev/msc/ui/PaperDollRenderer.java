@@ -9,7 +9,8 @@ import org.lwjgl.opengl.GL11;
 public final class PaperDollRenderer {
     public static void render(int x, int y, int width, int height, Sprite skin, Sprite cape,
                               boolean slim, float yaw, float headYaw, float headPitch,
-                              float headTilt, float armSwing, float armTrail,
+                              float headTilt, float armSwing, float rightArmSwing,
+                              float leftArmSwing, float armTrail,
                               float rightLift, float leftLift, float capeSwing,
                               boolean hologram,
                               float sway, float bob, float bodyPitch, float legSpread,
@@ -82,7 +83,7 @@ public final class PaperDollRenderer {
         GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
         GL11.glPopMatrix();
         if (hologram) {
-            // 只跟随水平转头，保持竖直可读；俯仰锁定时也能看到整块屏
+            // 屏幕跟随水平朝向；竖直方向保持可读，避免低头时变成一条边
             GL11.glPushMatrix();
             GL11.glTranslatef(0, 28, 0);
             GL11.glRotatef(headYaw, 0, 1, 0);
@@ -95,12 +96,12 @@ public final class PaperDollRenderer {
         box(-4, 12, -2, 4, 24, 2, 16, 16, false, 64, texH);
         // rightArm uv [40,16]（slim 手臂宽度 3）
         GL11.glPushMatrix();
-        armTransform(-5, armSwing + armTrail, rightLift);
+        armTransform(-5, armSwing + rightArmSwing + armTrail, rightLift);
         box(-armEdge, 12, -2, -4, 24, 2, 40, 16, false, 64, texH);
         GL11.glPopMatrix();
         // leftArm：skinview3d 用独立的左侧 UV [32,48]，不是右侧 mirror
         GL11.glPushMatrix();
-        armTransform(5, -armSwing + armTrail, leftLift);
+        armTransform(5, -armSwing + leftArmSwing + armTrail, leftLift);
         box(4, 12, -2, armEdge, 24, 2, 32, 48, false, 64, texH);
         GL11.glPopMatrix();
 
@@ -114,12 +115,12 @@ public final class PaperDollRenderer {
         float rightCenter = (-armEdge - 4f) / 2f;
         float leftCenter = (armEdge + 4f) / 2f;
         GL11.glPushMatrix();
-        armTransform(-5, armSwing + armTrail, rightLift);
+        armTransform(-5, armSwing + rightArmSwing + armTrail, rightLift);
         boxUv(rightCenter - armOuter / 2f, 11.75f, -2.25f, rightCenter + armOuter / 2f,
                 24.25f, 2.25f, 40, 32, armBaseWidth, 12, 4, false, 64, texH);
         GL11.glPopMatrix();
         GL11.glPushMatrix();
-        armTransform(5, -armSwing + armTrail, leftLift);
+        armTransform(5, -armSwing + leftArmSwing + armTrail, leftLift);
         boxUv(leftCenter - armOuter / 2f, 11.75f, -2.25f, leftCenter + armOuter / 2f,
                 24.25f, 2.25f, 48, 48, armBaseWidth, 12, 4, false, 64, texH);
         GL11.glPopMatrix();
@@ -188,19 +189,19 @@ public final class PaperDollRenderer {
         // 全息屏压在头部前面，不让深度测试把薄薄一层吃掉
         GL11.glDisable(GL11.GL_DEPTH_TEST);
         // 16:9 悬浮屏，比头略大，贴在脸正前方
-        panelQuad(-6.4f, 24.3f, 6.4f, 31.5f, 6.25f, 0.02f, 0.10f, 0.14f, 0.68f);
+        panelQuad(-6.4f, 24.3f, 6.4f, 31.5f, 6.25f, 0.16f, 0.38f, 0.48f, 0.48f);
         // 边框
-        panelQuad(-6.4f, 24.3f, 6.4f, 24.55f, 6.26f, 0.15f, 0.85f, 0.95f, 0.85f);
-        panelQuad(-6.4f, 31.25f, 6.4f, 31.5f, 6.26f, 0.15f, 0.85f, 0.95f, 0.85f);
-        panelQuad(-6.4f, 24.3f, -6.15f, 31.5f, 6.26f, 0.15f, 0.85f, 0.95f, 0.85f);
-        panelQuad(6.15f, 24.3f, 6.4f, 31.5f, 6.26f, 0.15f, 0.85f, 0.95f, 0.85f);
+        panelQuad(-6.4f, 24.3f, 6.4f, 24.55f, 6.26f, 0.35f, 0.95f, 1.0f, 0.95f);
+        panelQuad(-6.4f, 31.25f, 6.4f, 31.5f, 6.26f, 0.35f, 0.95f, 1.0f, 0.95f);
+        panelQuad(-6.4f, 24.3f, -6.15f, 31.5f, 6.26f, 0.35f, 0.95f, 1.0f, 0.95f);
+        panelQuad(6.15f, 24.3f, 6.4f, 31.5f, 6.26f, 0.35f, 0.95f, 1.0f, 0.95f);
         // 软件界面式的分栏/列表
-        panelQuad(-6.0f, 24.8f, -1.8f, 30.8f, 6.27f, 0.10f, 0.42f, 0.50f, 0.42f);
-        panelQuad(-1.5f, 24.8f, 6.0f, 25.15f, 6.27f, 0.45f, 0.75f, 0.85f, 0.55f);
-        panelQuad(-1.5f, 26.0f, 6.0f, 26.35f, 6.27f, 0.30f, 0.55f, 0.65f, 0.50f);
-        panelQuad(-1.5f, 27.2f, 6.0f, 27.55f, 6.27f, 0.30f, 0.55f, 0.65f, 0.50f);
-        panelQuad(-1.5f, 28.4f, 6.0f, 28.75f, 6.27f, 0.30f, 0.55f, 0.65f, 0.50f);
-        panelQuad(-1.5f, 29.6f, 6.0f, 29.95f, 6.27f, 0.30f, 0.55f, 0.65f, 0.50f);
+        panelQuad(-6.0f, 24.8f, -1.8f, 30.8f, 6.27f, 0.20f, 0.60f, 0.70f, 0.55f);
+        panelQuad(-1.5f, 24.8f, 6.0f, 25.15f, 6.27f, 0.65f, 0.90f, 1.0f, 0.75f);
+        panelQuad(-1.5f, 26.0f, 6.0f, 26.35f, 6.27f, 0.45f, 0.75f, 0.85f, 0.68f);
+        panelQuad(-1.5f, 27.2f, 6.0f, 27.55f, 6.27f, 0.45f, 0.75f, 0.85f, 0.68f);
+        panelQuad(-1.5f, 28.4f, 6.0f, 28.75f, 6.27f, 0.45f, 0.75f, 0.85f, 0.68f);
+        panelQuad(-1.5f, 29.6f, 6.0f, 29.95f, 6.27f, 0.45f, 0.75f, 0.85f, 0.68f);
         GL11.glEnable(GL11.GL_DEPTH_TEST);
         GL11.glColor4f(1f, 1f, 1f, 1f);
         GL11.glEnable(GL11.GL_TEXTURE_2D);

@@ -723,17 +723,20 @@ public final class MainMenuScreen extends Screen {
                 pose.bob = 0f;
                 pose.headTilt = 0f;
                 pose.armSwing = 0f;
+                pose.rightArmSwing = 0f;
+                pose.leftArmSwing = 0f;
                 pose.armTrail = 0f;
                 pose.rightLift = 0f;
                 pose.leftLift = 0f;
                 pose.capeSwing = 2.5f;
                 boolean smash = now < paperDollHologramSmashUntil;
                 if (paperDollHologramRaiseSide < 0) {
+                    // 左手举向全息屏，右手向身体正前方抬 90°
                     pose.leftLift = smash ? 135f : 80f;
-                    pose.rightLift = -150f;
+                    pose.rightArmSwing = -90f;
                 } else {
                     pose.rightLift = smash ? -135f : -80f;
-                    pose.leftLift = 150f;
+                    pose.leftArmSwing = -90f;
                 }
             } else if (paperDollAuraActive) {
                 double t = (now - paperDollAuraStart) / 1000.0;
@@ -763,7 +766,7 @@ public final class MainMenuScreen extends Screen {
             float headPitch;
             if (paperDollHologramActive) {
                 headYaw = Math.max(-35f, Math.min(35f, (mouseX - 56) * 0.35f));
-                headPitch = 45f; // 锁定低头
+                headPitch = 35f; // 低头 35°（比 45° 抬高 10°）
             } else {
                 headYaw = Math.max(-35f, Math.min(35f, (mouseX - 56) * 0.35f))
                         + pose.headYawOffset;
@@ -772,9 +775,9 @@ public final class MainMenuScreen extends Screen {
             }
             PaperDollRenderer.render(8, 36, 96, 170, paperDollTexture, paperDollCape,
                     paperDollSlim, paperDollYaw, headYaw, headPitch, pose.headTilt,
-                    pose.armSwing, pose.armTrail, pose.rightLift, pose.leftLift,
-                    pose.capeSwing, paperDollHologramActive, pose.sway, pose.bob,
-                    pose.bodyPitch, pose.legSpread, width, height);
+                    pose.armSwing, pose.rightArmSwing, pose.leftArmSwing, pose.armTrail,
+                    pose.rightLift, pose.leftLift, pose.capeSwing, paperDollHologramActive,
+                    pose.sway, pose.bob, pose.bodyPitch, pose.legSpread, width, height);
             drawPaperDollNameplate(graphics);
         }
         drawTitle(graphics);
