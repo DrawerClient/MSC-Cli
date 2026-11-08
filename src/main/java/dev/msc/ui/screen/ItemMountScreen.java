@@ -85,7 +85,7 @@ public final class ItemMountScreen extends Screen {
         chooseButton = new GuiButton(width - 94, 6, 88, 15, Lang.t("render.chooseItem"),
                 this::chooseItem);
 
-        int top = 140;
+        int top = 152;
         for (int i = 0; i < 6; i++) {
             final int index = i;
             boolean rotation = i < 3;
@@ -95,7 +95,7 @@ public final class ItemMountScreen extends Screen {
             int column = i / 3;
             int row = i % 3;
             int left = 6 + column * (width / 2 - 2);
-            int y = top + row * 23;
+            int y = top + row * 21;
             sliders[i] = new GuiSlider("", min, max, step, values[i],
                     value -> rotation ? String.format(java.util.Locale.ROOT, "%.0f", value)
                             : String.format(java.util.Locale.ROOT, "%.2f", value),
@@ -240,8 +240,8 @@ public final class ItemMountScreen extends Screen {
 
         boolean hand = mount == ItemMountSettings.Mount.LEFT_HAND
                 || mount == ItemMountSettings.Mount.RIGHT_HAND;
-        float rightSwing = mount == ItemMountSettings.Mount.RIGHT_HAND ? 90f : 0f;
-        float leftSwing = mount == ItemMountSettings.Mount.LEFT_HAND ? 90f : 0f;
+        float rightSwing = mount == ItemMountSettings.Mount.RIGHT_HAND ? -90f : 0f;
+        float leftSwing = mount == ItemMountSettings.Mount.LEFT_HAND ? -90f : 0f;
         ItemRenderer.setPreview(mount, pose);
         if (skin != null) {
             PaperDollRenderer.render(previewLeft + 4, previewTop + 4, previewWidth - 8, previewHeight - 8,
@@ -258,7 +258,7 @@ public final class ItemMountScreen extends Screen {
         }
         chooseButton.render(graphics, mouseX, mouseY);
         for (int i = 0; i < 6; i++) {
-            graphics.text(Lang.t(AXES[i]) + ":", 6 + (i / 3) * (width / 2 - 2), 146 + (i % 3) * 23, UiColors.WHITE);
+            graphics.text(Lang.t(AXES[i]) + ":", 6 + (i / 3) * (width / 2 - 2), 158 + (i % 3) * 21, UiColors.WHITE);
             sliders[i].render(graphics, mouseX, mouseY);
             fields[i].render(graphics, mouseX, mouseY);
         }
