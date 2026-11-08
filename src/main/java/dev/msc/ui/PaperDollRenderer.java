@@ -13,7 +13,7 @@ public final class PaperDollRenderer {
                               float leftArmSwing, float armTrail,
                               float rightLift, float leftLift, float capeSwing,
                               boolean hologram, float hologramFlash, boolean hologramFlashRed,
-                              int hologramSide,
+                              int hologramSide, float hologramOpacity,
                               float sway, float bob, float bodyPitch, float legSpread,
                               int screenWidth, int screenHeight) {
         if (skin == null) {
@@ -84,7 +84,7 @@ public final class PaperDollRenderer {
         GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
         if (hologram) {
             // 和脸同俯仰/同朝向，贴在脸正前方
-            hologramPanel(hologramFlash, hologramFlashRed, hologramSide);
+            hologramPanel(hologramFlash, hologramFlashRed, hologramSide, hologramOpacity);
         }
         GL11.glPopMatrix();
 
@@ -178,7 +178,10 @@ public final class PaperDollRenderer {
         GL11.glTranslatef(-pivotX, -22, 0);
     }
 
-    private static void hologramPanel(float flash, boolean redFlash, int side) {
+    private static float panelAlpha = 1f;
+
+    private static void hologramPanel(float flash, boolean redFlash, int side, float opacity) {
+        panelAlpha = Math.max(0f, Math.min(1f, opacity));
         GL11.glDisable(GL11.GL_TEXTURE_2D);
         GL11.glEnable(GL11.GL_BLEND);
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
@@ -220,11 +223,12 @@ public final class PaperDollRenderer {
         GL11.glEnable(GL11.GL_DEPTH_TEST);
         GL11.glColor4f(1f, 1f, 1f, 1f);
         GL11.glEnable(GL11.GL_TEXTURE_2D);
+        panelAlpha = 1f;
     }
 
     private static void panelQuad(float x0, float y0, float x1, float y1, float z,
                                   float r, float g, float b, float a) {
-        GL11.glColor4f(r, g, b, a);
+        GL11.glColor4f(r, g, b, a * panelAlpha);
         GL11.glBegin(GL11.GL_QUADS);
         GL11.glVertex3f(x0, y0, z);
         GL11.glVertex3f(x1, y0, z);

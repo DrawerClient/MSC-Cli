@@ -86,6 +86,8 @@ public final class GlobalSettings {
     private boolean debugInfoVisible = true;
     private boolean coordinateAlwaysVisible = true;
     private boolean avatarKeepSynced = true;
+    /** 全屏动效（红色闪屏等）；默认关闭，可访问性里开。 */
+    private boolean clientEffects = false;
     private int skinIndex;
     private boolean touchscreen;
     private boolean autoJump = true;
@@ -172,6 +174,8 @@ public final class GlobalSettings {
                 properties.getProperty("coordinateAlwaysVisible", "true"));
         settings.avatarKeepSynced = Boolean.parseBoolean(
                 properties.getProperty("avatarKeepSynced", "true"));
+        settings.clientEffects = Boolean.parseBoolean(
+                properties.getProperty("clientEffects", "false"));
         settings.skinIndex = integer(properties.getProperty("skinIndex", "0"), 0, 0, 2);
         settings.touchscreen = Boolean.parseBoolean(properties.getProperty("touchscreen", "false"));
         settings.autoJump = Boolean.parseBoolean(properties.getProperty("autoJump", "true"));
@@ -228,6 +232,7 @@ public final class GlobalSettings {
         properties.setProperty("debugInfoVisible", Boolean.toString(debugInfoVisible));
         properties.setProperty("coordinateAlwaysVisible", Boolean.toString(coordinateAlwaysVisible));
         properties.setProperty("avatarKeepSynced", Boolean.toString(avatarKeepSynced));
+        properties.setProperty("clientEffects", Boolean.toString(clientEffects));
         properties.setProperty("skinIndex", Integer.toString(skinIndex));
         properties.setProperty("touchscreen", Boolean.toString(touchscreen));
         properties.setProperty("autoJump", Boolean.toString(autoJump));
@@ -510,6 +515,15 @@ public final class GlobalSettings {
 
     public boolean avatarKeepSynced() {
         return avatarKeepSynced;
+    }
+
+    public boolean clientEffects() {
+        return clientEffects;
+    }
+
+    public void setClientEffects(boolean value) {
+        clientEffects = value;
+        save();
     }
 
     public void setAvatarKeepSynced(boolean value) {
