@@ -818,6 +818,7 @@ public final class MainMenuScreen extends Screen {
             long now = System.currentTimeMillis();
             if (now - paperDollAuraStart >= paperDollAuraDuration) {
                 paperDollAuraActive = false;
+                paperDollSwordOpacity = 0f;
                 paperDollNextIdleAt = now + 12_000L + (long) (Math.random() * 20_000L);
             } else {
                 // 保持松手前的旋转方向继续转；最后 3 秒平滑减速、手臂下垂

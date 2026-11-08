@@ -244,7 +244,7 @@ public final class ItemMountScreen extends Screen {
         float leftSwing = mount == ItemMountSettings.Mount.LEFT_HAND ? -90f : 0f;
         ItemRenderer.setPreview(mount, pose);
         if (skin != null) {
-            PaperDollRenderer.render(previewLeft + 4, previewTop + 4, previewWidth - 8, previewHeight - 8,
+            PaperDollRenderer.render(previewLeft + 4, previewTop - 16, previewWidth - 8, previewHeight - 8,
                     skin, null, false, previewYaw, 0f, 0f, 0f, 0f,
                     rightSwing, leftSwing, 0f, 0f, 0f, 0f, false, 0f, false, 1, 1f,
                     hand ? item : null, hand ? 1f : 0f, 0f, 0f, 0f, 0f, width, height);
