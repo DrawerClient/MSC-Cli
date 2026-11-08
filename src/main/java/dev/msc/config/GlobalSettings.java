@@ -88,6 +88,10 @@ public final class GlobalSettings {
     private boolean avatarKeepSynced = true;
     /** 全屏动效（红色闪屏等）；默认关闭，可访问性里开。 */
     private boolean clientEffects = false;
+    /** 纸娃娃动作音效；默认开启。 */
+    private boolean paperDollSounds = true;
+    /** 主界面白噪音（预留）。 */
+    private boolean whiteNoise = false;
     private int skinIndex;
     private boolean touchscreen;
     private boolean autoJump = true;
@@ -176,6 +180,10 @@ public final class GlobalSettings {
                 properties.getProperty("avatarKeepSynced", "true"));
         settings.clientEffects = Boolean.parseBoolean(
                 properties.getProperty("clientEffects", "false"));
+        settings.paperDollSounds = Boolean.parseBoolean(
+                properties.getProperty("paperDollSounds", "true"));
+        settings.whiteNoise = Boolean.parseBoolean(
+                properties.getProperty("whiteNoise", "false"));
         settings.skinIndex = integer(properties.getProperty("skinIndex", "0"), 0, 0, 2);
         settings.touchscreen = Boolean.parseBoolean(properties.getProperty("touchscreen", "false"));
         settings.autoJump = Boolean.parseBoolean(properties.getProperty("autoJump", "true"));
@@ -233,6 +241,8 @@ public final class GlobalSettings {
         properties.setProperty("coordinateAlwaysVisible", Boolean.toString(coordinateAlwaysVisible));
         properties.setProperty("avatarKeepSynced", Boolean.toString(avatarKeepSynced));
         properties.setProperty("clientEffects", Boolean.toString(clientEffects));
+        properties.setProperty("paperDollSounds", Boolean.toString(paperDollSounds));
+        properties.setProperty("whiteNoise", Boolean.toString(whiteNoise));
         properties.setProperty("skinIndex", Integer.toString(skinIndex));
         properties.setProperty("touchscreen", Boolean.toString(touchscreen));
         properties.setProperty("autoJump", Boolean.toString(autoJump));
@@ -519,6 +529,24 @@ public final class GlobalSettings {
 
     public boolean clientEffects() {
         return clientEffects;
+    }
+
+    public boolean paperDollSounds() {
+        return paperDollSounds;
+    }
+
+    public void setPaperDollSounds(boolean value) {
+        paperDollSounds = value;
+        save();
+    }
+
+    public boolean whiteNoise() {
+        return whiteNoise;
+    }
+
+    public void setWhiteNoise(boolean value) {
+        whiteNoise = value;
+        save();
     }
 
     public void setClientEffects(boolean value) {

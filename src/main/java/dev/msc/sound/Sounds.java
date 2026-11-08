@@ -93,11 +93,17 @@ public final class Sounds {
 
     /** PaperDoll 点击全息屏：绿屏的普通点击声。 */
     public void playPaperDollClick() {
+        if (!GlobalSettings.shared().paperDollSounds()) {
+            return;
+        }
         playEffect("paperdoll/click");
     }
 
     /** PaperDoll 红屏警报。 */
     public void playPaperDollAlarm() {
+        if (!GlobalSettings.shared().paperDollSounds()) {
+            return;
+        }
         playEffect("paperdoll/alarm");
     }
 

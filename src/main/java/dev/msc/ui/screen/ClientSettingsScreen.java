@@ -33,6 +33,9 @@ public final class ClientSettingsScreen extends SettingsPageScreen {
                 tooltipButton.setTooltip(Lang.t("client.tip.tooltips")));
         addHalf(option(Lang.t("client.video"), () -> window.push(new ClientVideoSettingsScreen()))
                 .setTooltip(Lang.t("client.tip.video")));
+        addHalf(option(Lang.t("settings.clientEffects"),
+                () -> window.push(new AccessibilitySettingsScreen()))
+                .setTooltip(Lang.t("settings.tip.clientEffects")));
     }
 
     @Override

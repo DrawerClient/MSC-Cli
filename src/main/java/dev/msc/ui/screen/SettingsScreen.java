@@ -39,6 +39,9 @@ public final class SettingsScreen extends SettingsPageScreen {
                         .setTooltip(Lang.t("settings.tip.client")),
                 option(Lang.t("settings.security"), () -> window.push(new SecuritySettingsScreen()))
                         .setTooltip(Lang.t("settings.tip.security")));
+        addHalf(option(Lang.t("settings.clientEffects"),
+                () -> window.push(new AccessibilitySettingsScreen()))
+                .setTooltip(Lang.t("settings.tip.clientEffects")));
         notice(Lang.t("notice.settings.file", GlobalSettings.shared().file()));
     }
 

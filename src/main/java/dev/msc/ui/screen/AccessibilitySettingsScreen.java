@@ -33,12 +33,21 @@ public final class AccessibilitySettingsScreen extends SettingsPageScreen {
                 () -> speedSlider.applyValue(GlobalSettings.DEFAULT_PANORAMA_SPEED))
                         .setTooltip(Lang.t("access.tip.reset"));
         addPair(speedSlider, resetButton);
-        GuiButton effects = option(Lang.t("access.effects", Lang.t(shared.clientEffects()
-                ? "common.on" : "common.off")), () -> {
-            shared.setClientEffects(!shared.clientEffects());
+        addHalf(toggle("access.effects.ui", shared.clientEffects(),
+                () -> shared.setClientEffects(!shared.clientEffects())));
+        addHalf(toggle("access.effects.sound", shared.paperDollSounds(),
+                () -> shared.setPaperDollSounds(!shared.paperDollSounds())));
+        addHalf(toggle("access.effects.whiteNoise", shared.whiteNoise(),
+                () -> shared.setWhiteNoise(!shared.whiteNoise())));
+        addHalf(toggle("access.effects.panorama", shared.panorama(),
+                () -> shared.setPanorama(!shared.panorama())));
+    }
+
+    private GuiButton toggle(String labelKey, boolean on, Runnable flip) {
+        return option(Lang.t(labelKey, Lang.t(on ? "common.on" : "common.off")), () -> {
+            flip.run();
             init();
-        }).setTooltip(Lang.t("access.tip.effects"));
-        addHalf(effects);
+        }).setTooltip(Lang.t(labelKey + ".tip"));
     }
 
     /** 转速的写法：一位小数，单位跟着语言走（中文「度/秒」，英文 °/s）。 */
