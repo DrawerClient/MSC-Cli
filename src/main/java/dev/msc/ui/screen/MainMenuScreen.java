@@ -504,6 +504,9 @@ public final class MainMenuScreen extends Screen {
 
     @Override
     public boolean mouseDragged(int mouseX, int mouseY, int button) {
+        if (paperDollSpecialActive) {
+            return true;
+        }
         if (draggingPaperDoll) {
             int dx = mouseX - lastPaperDollMouseX;
             if (dx != 0) {
@@ -721,7 +724,9 @@ public final class MainMenuScreen extends Screen {
             }
             // 离心抬臂用平滑后的值；手臂同时向后拖一点，不和躯干保持同一平面
             float inertia = paperDollSpecialActive ? 0f : paperDollInertia;
-            float armTrail = inertia * 0.24f;
+            float armTrail = paperDollSpecialActive
+                    ? 8f * paperDollSpecialSpinDirection
+                    : inertia * 0.24f * paperDollLastSpinDirection;
             rightLift -= inertia;
             leftLift += inertia;
             PaperDollRenderer.render(8, 36, 96, 170, paperDollTexture, paperDollCape,
@@ -829,8 +834,11 @@ public final class MainMenuScreen extends Screen {
     public boolean mouseClicked(int mouseX, int mouseY, int button) {
         if (paperDollTexture != null && Account.current() != null && button == 0
                 && mouseX >= 4 && mouseX < 108 && mouseY >= 32 && mouseY < 210) {
+            if (paperDollSpecialActive) {
+                // 特殊抽动动画一旦触发，本轮不能被再次拖拽打断
+                return true;
+            }
             draggingPaperDoll = true;
-            paperDollSpecialActive = false;
             paperDollNearMaxSince = 0L;
             paperDollIdleActive = false;
             paperDollIdleKind = -1;
