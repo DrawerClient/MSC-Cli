@@ -206,6 +206,11 @@ public final class MainMenuScreen extends Screen {
 
         loggedInAtBuild = Account.current() != null;
         skinIndexAtBuild = GlobalSettings.shared().skinIndex();
+        if (dev.msc.auth.SkinFetcher.avatarAssets() != null) {
+            fetchedPaperDoll = dev.msc.auth.SkinFetcher.avatarAssets();
+            paperDollUuid = "avatar";
+            paperDollRequested = true;
+        }
         if (!loggedInAtBuild) {
             buttons.add(new GuiButton(4, 4, GuiButton.HEIGHT, GuiButton.HEIGHT, "",
                     () -> window.push(new LoginOptionsScreen()))
@@ -220,8 +225,9 @@ public final class MainMenuScreen extends Screen {
                     this::openSkin)
                     .setIcon(SKIN_ICONS[carouselIndex]);
             buttons.add(skinButton);
-            requestPaperDoll(Account.current().uuid());
-            buttons.add(new GuiButton(48, 4, GuiButton.HEIGHT, GuiButton.HEIGHT, "",
+            if (dev.msc.auth.SkinFetcher.avatarAssets() == null) {
+                requestPaperDoll(Account.current().uuid());
+            }            buttons.add(new GuiButton(48, 4, GuiButton.HEIGHT, GuiButton.HEIGHT, "",
                     () -> window.push(ConfirmScreen.danger(() -> {
                         Account.clear();
                         init();
@@ -762,7 +768,8 @@ public final class MainMenuScreen extends Screen {
     public void render(GuiGraphics graphics, int mouseX, int mouseY, double seconds) {
         drawBackground(graphics, seconds);
         graphics.fill(0, 0, width, height, 0x66000000);
-        if (paperDollTexture != null && Account.current() != null) {
+        if (paperDollTexture != null && (Account.current() != null
+                || dev.msc.auth.SkinFetcher.avatarAssets() != null)) {
             long now = System.currentTimeMillis();
             double clock = now / 1000.0;
             PaperDollPose pose = new PaperDollPose();
@@ -922,10 +929,12 @@ public final class MainMenuScreen extends Screen {
 
     private void drawPaperDollNameplate(GuiGraphics graphics) {
         var account = Account.current();
-        if (account == null || account.name() == null || account.name().isBlank()) {
+        if ((account == null || account.name() == null || account.name().isBlank())
+                && dev.msc.auth.SkinFetcher.avatarAssets() == null) {
             return;
         }
-        String name = account.name();
+        String name = account == null || account.name() == null || account.name().isBlank()
+                ? "Avatar" : account.name();
         int textSize = 10;
         int textWidth = graphics.textWidth(name, textSize);
         int centerX = 56;
@@ -1051,7 +1060,8 @@ public final class MainMenuScreen extends Screen {
                 return true;
             }
         }
-        if (paperDollTexture != null && Account.current() != null && button == 0
+        if (paperDollTexture != null && (Account.current() != null
+                || dev.msc.auth.SkinFetcher.avatarAssets() != null) && button == 0
                 && mouseX >= 4 && mouseX < 108 && mouseY >= 32 && mouseY < 210) {
             if (paperDollAuraActive) {
                 // 特殊抽动动画一旦触发，本轮不能被再次拖拽打断

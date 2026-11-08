@@ -92,6 +92,7 @@ public final class NetworkSkinScreen extends Screen {
                 status = Lang.t("net.skin.ready", name);
             } catch (Throwable failure) {
                 status = Lang.t("net.skin.failed", failure.getMessage());
+                System.err.println("[NetworkSkin] " + failure);
             } finally {
                 loading = false;
             }
@@ -144,10 +145,13 @@ public final class NetworkSkinScreen extends Screen {
             graphics.textCentered("\u00a7e" + Lang.t("net.skin.nameLabel"), width / 2, 40, 8,
                     UiColors.GOLD, true);
             nameField.render(graphics, mouseX, mouseY);
+            if (nameField.value().isEmpty()) {
+                graphics.text(Lang.t("net.skin.placeholder"), 20, 69, 0xFF808080);
+            }
             queryButton.render(graphics, mouseX, mouseY);
             if (!status.isEmpty()) {
-                graphics.textCentered(graphics.fit(status, width - 40), width / 2, 76, 8,
-                        UiColors.HINT, false);
+                graphics.textCentered(graphics.fit(status, width - 40), width / 2, 90, 8,
+                        UiColors.GOLD, false);
             }
             if (skin != null && result != null) {
                 PaperDollRenderer.render(width / 2 - 90, 100, 180, 300, skin, cape, result.slim(), 25f,
@@ -204,13 +208,15 @@ public final class NetworkSkinScreen extends Screen {
     }
 
     private void use() {
-        if (result == null || Account.current() == null) {
-            noticeWarn(Lang.t("net.skin.needLogin"));
+        if (result == null) {
             return;
         }
-        SkinFetcher.cache(Account.current().uuid(),
-                new SkinFetcher.Assets(result.skin(), result.cape(), result.slim()),
-                result.name());
+        SkinFetcher.Assets assets = new SkinFetcher.Assets(result.skin(), result.cape(),
+                result.slim());
+        SkinFetcher.setAvatar(assets);
+        if (Account.current() != null) {
+            SkinFetcher.cache(Account.current().uuid(), assets, result.name());
+        }
         notice(Lang.t("net.skin.used", result.name()));
     }
 

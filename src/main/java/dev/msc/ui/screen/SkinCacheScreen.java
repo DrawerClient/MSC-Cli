@@ -154,15 +154,14 @@ public final class SkinCacheScreen extends Screen {
         if (selected < 0 || selected >= entries.size()) {
             return;
         }
-        if (Account.current() == null) {
-            noticeWarn(Lang.t("net.skin.needLogin"));
-            return;
-        }
         try {
             Entry entry = entries.get(selected);
             byte[] bytes = Files.readAllBytes(entry.path());
-            SkinFetcher.cache(Account.current().uuid(),
-                    new SkinFetcher.Assets(bytes, null, entry.slim()), entry.label());
+            SkinFetcher.Assets assets = new SkinFetcher.Assets(bytes, null, entry.slim());
+            SkinFetcher.setAvatar(assets);
+            if (Account.current() != null) {
+                SkinFetcher.cache(Account.current().uuid(), assets, entry.label());
+            }
             notice(Lang.t("cache.used", entry.label()));
         } catch (Exception failure) {
             noticeWarn(Lang.t("cache.loadFailed", failure.getMessage()));

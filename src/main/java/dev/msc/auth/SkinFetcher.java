@@ -24,10 +24,26 @@ public final class SkinFetcher {
 
     /** 用正版昵称换 UUID；找不到返回 null。 */
     public static String lookupUuid(String name) throws Exception {
-        String raw = get("https://api.mojang.com/users/profiles/minecraft/"
-                + java.net.URLEncoder.encode(name, StandardCharsets.UTF_8));
+        String encoded = java.net.URLEncoder.encode(name, StandardCharsets.UTF_8);
+        String raw;
+        try {
+            raw = get("https://api.mojang.com/users/profiles/minecraft/" + encoded);
+        } catch (Exception first) {
+            raw = get("https://api.minecraftservices.com/minecraft/profile/lookup/name/"
+                    + encoded);
+        }
         Matcher matcher = Pattern.compile("\"id\"\\s*:\\s*\"([0-9a-fA-F]{32})\"").matcher(raw);
         return matcher.find() ? matcher.group(1) : null;
+    }
+
+    private static volatile Assets avatarAssets;
+
+    public static void setAvatar(Assets assets) {
+        avatarAssets = assets;
+    }
+
+    public static Assets avatarAssets() {
+        return avatarAssets;
     }
 
     /** 把查询到的皮肤写入本地缓存，主界面会直接复用。 */
