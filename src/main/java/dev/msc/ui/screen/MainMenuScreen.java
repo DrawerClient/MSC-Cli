@@ -95,6 +95,7 @@ public final class MainMenuScreen extends Screen {
     private long paperDollLastClickAt;
     private boolean paperDollDoubleClick;
     private Sprite paperDollSword;
+    private String paperDollSwordPath = "";
     private float paperDollSwordOpacity;
     private long paperDollSwordSampleAt;
     private float paperDollYaw = 40f;
@@ -340,6 +341,29 @@ public final class MainMenuScreen extends Screen {
         }
     }
 
+    private void loadPaperDollSword() {
+        String path = dev.msc.config.ItemMountSettings.shared().itemPath();
+        if (path == null || path.isBlank()) {
+            path = "textures/item/iron_sword.png";
+        }
+        if (path.equals(paperDollSwordPath) && paperDollSword != null) {
+            return;
+        }
+        paperDollSwordPath = path;
+        paperDollSword = path.startsWith("textures/")
+                ? dev.msc.ui.UiTextures.texture(path).orElse(null)
+                : loadSwordFile(path);
+    }
+
+    private Sprite loadSwordFile(String path) {
+        try {
+            return dev.msc.ui.TextureLoader.fromPng(java.nio.file.Files.readAllBytes(
+                    java.nio.file.Path.of(path))).orElse(null);
+        } catch (Exception failure) {
+            return null;
+        }
+    }
+
     private void requestPaperDoll(String uuid) {
         if (uuid == null || uuid.isBlank() || paperDollRequested && uuid.equals(paperDollUuid)) {
             return;
@@ -438,6 +462,7 @@ public final class MainMenuScreen extends Screen {
      */
     @Override
     public void onResume() {
+        dev.msc.engine.render.ItemRenderer.clearPreview();
         if (!Lang.locale().equals(builtLocale) || panoramaSetting != GlobalSettings.shared().panorama()
                 || loggedInAtBuild != (Account.current() != null)
                 || skinIndexAtBuild != GlobalSettings.shared().skinIndex()) {
@@ -756,12 +781,10 @@ public final class MainMenuScreen extends Screen {
                 : Math.max(0L, swordNow - paperDollSwordSampleAt);
         paperDollSwordSampleAt = swordNow;
         if (paperDollTexture != null) {
-            if (paperDollSword == null) {
-                paperDollSword = dev.msc.ui.UiTextures
-                        .texture("textures/item/iron_sword.png").orElse(null);
-            }
+            loadPaperDollSword();
+            if (paperDollSword != null) {
             if (paperDollAuraActive) {
-                // aura 期间保持铁剑，退出淡出时再随 taper 消失
+        // aura 期间保持铁剑，退出淡出时再随 taper 消失
             } else if (draggingPaperDoll && paperDollInertia >= 85f) {
                 paperDollSwordOpacity = Math.min(1f,
                         paperDollSwordOpacity + swordDelta / 5_000f);
@@ -771,6 +794,7 @@ public final class MainMenuScreen extends Screen {
                 if (paperDollInertia < 5f) {
                     paperDollSwordOpacity = 0f;
                 }
+            }
             }
         }
         // 离心抬臂做二次平滑：速度先变成目标角度，再慢慢追上，避免拖一下就瞬间弹起
