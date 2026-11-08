@@ -40,12 +40,8 @@ public final class SkinScreen extends Screen {
 
     private void activate(int index) {
         if (index == 0) {
-            try {
-                java.awt.Desktop.getDesktop().browse(java.net.URI.create(
-                        "https://www.minecraft.net/msaprofile/mygames/editskin"));
-            } catch (Throwable unavailable) {
-                noticeWarn(Lang.t("skin.page.failed"));
-            }
+            window.push(new LinkConfirmScreen(
+                    "https://www.minecraft.net/msaprofile/mygames/editskin"));
             return;
         }
         if (index == 1) {

@@ -50,6 +50,7 @@ public final class LoginOptionsScreen extends Screen {
     private volatile String authStatus = "";
     private volatile String authName = "";
     private volatile String deviceCode = "";
+    private volatile String pendingLink;
     private Thread authThread;
     private Thread deviceThread;
 
@@ -150,11 +151,7 @@ public final class LoginOptionsScreen extends Screen {
                         text -> authStatus = text);
                 deviceCode = code.userCode();
                 authStatus = "在浏览器输入代码 " + code.userCode() + "（" + code.verificationUri() + "）";
-                try {
-                    Desktop.getDesktop().browse(URI.create(code.verificationUri()));
-                } catch (Throwable ignored) {
-                    // 浏览器打不开时，代码和地址仍显示在页面上
-                }
+                pendingLink = code.verificationUri();
                 MicrosoftAuth.Profile profile = MicrosoftAuth.pollDeviceCode(code,
                         text -> authStatus = text);
                 authName = profile.name();
@@ -288,6 +285,11 @@ public final class LoginOptionsScreen extends Screen {
     @Override
     public void tick() {
         sync();
+        String link = pendingLink;
+        if (link != null) {
+            pendingLink = null;
+            window.push(new LinkConfirmScreen(link));
+        }
     }
 
     private void sync() {

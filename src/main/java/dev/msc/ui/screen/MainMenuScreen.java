@@ -248,7 +248,7 @@ public final class MainMenuScreen extends Screen {
     }
 
     private boolean paperDollContains(int mouseX, int mouseY) {
-        return mouseX >= 0 && mouseX < 120 && mouseY >= 26 && mouseY < 220;
+        return mouseX >= 0 && mouseX < 120 && mouseY >= 38 && mouseY < 228;
     }
 
     private void updatePaperDollIdle() {
