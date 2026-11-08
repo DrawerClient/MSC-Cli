@@ -423,7 +423,7 @@ public final class MainMenuScreen extends Screen {
         long now = System.currentTimeMillis();
         if (paperDollHologramActive) {
             if (paperDollHologramExiting) {
-                if (now - paperDollHologramExitStart >= 3_500L) {
+                if (now - paperDollHologramExitStart >= 4_500L) {
                     paperDollHologramActive = false;
                     paperDollHologramExiting = false;
                     paperDollHologramSelf = false;
@@ -873,6 +873,14 @@ public final class MainMenuScreen extends Screen {
                 float local = (float) Math.IEEEremainder(targetYaw - paperDollYaw, 360.0);
                 headYaw = Math.max(-45f, Math.min(45f, local));
                 headPitch = 35f; // 低头 35°（比 45° 抬高 10°）
+                if (paperDollHologramExiting) {
+                    // 归位最后一段：俯仰从锁定的 35° 缓动到静息时鼠标高度
+                    float t = (now - paperDollHologramExitStart) / 1000f;
+                    float blend = Math.max(0f, Math.min(1f, (t - 3.4f) / 1.0f));
+                    blend = blend * blend * (3f - 2f * blend);
+                    float idlePitch = Math.max(-20f, Math.min(20f, (mouseY - 80) * 0.25f));
+                    headPitch = 35f + (idlePitch - 35f) * blend;
+                }
             } else {
                 headYaw = Math.max(-35f, Math.min(35f, (mouseX - 56) * 0.35f))
                         + pose.headYawOffset;
