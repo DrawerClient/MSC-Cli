@@ -97,6 +97,12 @@ public final class MainMenuScreen extends Screen {
     private long paperDollIdleStart;
     private long paperDollIdleDuration;
     private long paperDollNextIdleAt;
+    private long paperDollPressAt;
+    private int paperDollPressX;
+    private int paperDollPressY;
+    private int paperDollDragDistance;
+    private float paperDollYawSpeed;
+    private long paperDollLastDragAt;
     private GuiButton skinButton;
     private static final String[] SKIN_ICONS = {
             "textures/gui/skin_customization.png",
@@ -209,7 +215,7 @@ public final class MainMenuScreen extends Screen {
         } else if (paperDollNextIdleAt == 0L) {
             paperDollNextIdleAt = now + 8_000L + (long) (Math.random() * 10_000L);
         } else if (now >= paperDollNextIdleAt) {
-            paperDollIdleKind = (int) (Math.random() * 6);
+            paperDollIdleKind = (int) (Math.random() * 7);
             paperDollIdleActive = true;
             paperDollIdleStart = now;
             paperDollIdleDuration = 2_600L + (long) (Math.random() * 1_800L);
@@ -229,6 +235,9 @@ public final class MainMenuScreen extends Screen {
         paperDollIdleKind = -1;
         paperDollIdleActive = false;
         paperDollNextIdleAt = 0L;
+        paperDollYawSpeed = 0f;
+        paperDollDragDistance = 0;
+        draggingPaperDoll = false;
     }
 
     private void requestPaperDoll(String uuid) {
@@ -470,7 +479,14 @@ public final class MainMenuScreen extends Screen {
     @Override
     public boolean mouseDragged(int mouseX, int mouseY, int button) {
         if (draggingPaperDoll) {
-            paperDollYaw += (mouseX - lastPaperDollMouseX) * 1.4f;
+            int dx = mouseX - lastPaperDollMouseX;
+            long now = System.currentTimeMillis();
+            long elapsed = Math.max(1L, now - paperDollLastDragAt);
+            paperDollYaw += dx * 1.4f;
+            paperDollDragDistance += Math.abs(dx);
+            paperDollYawSpeed = Math.min(1_200f,
+                    Math.abs(dx * 1.4f) * 1_000f / elapsed);
+            paperDollLastDragAt = now;
             lastPaperDollMouseX = mouseX;
             return true;
         }
@@ -479,14 +495,38 @@ public final class MainMenuScreen extends Screen {
 
     @Override
     public boolean mouseReleased(int mouseX, int mouseY, int button) {
+        if (draggingPaperDoll && button == 0) {
+            // 只有“按下-松开”没有明显位移才算点击；拖动过就不触发动作
+            if (paperDollDragDistance < 4
+                    && System.currentTimeMillis() - paperDollPressAt < 500L) {
+                triggerPaperDollAction();
+            }
+        }
         draggingPaperDoll = false;
         return super.mouseReleased(mouseX, mouseY, button);
+    }
+
+    private void triggerPaperDollAction() {
+        if (paperDollTexture == null || Account.current() == null) {
+            return;
+        }
+        paperDollIdleKind = (int) (Math.random() * 7);
+        paperDollIdleActive = true;
+        paperDollIdleStart = System.currentTimeMillis();
+        paperDollIdleDuration = 2_600L + (long) (Math.random() * 1_800L);
+        paperDollNextIdleAt = 0L;
     }
 
     public void tick() {
         processes.update(server);
         applyFetchedPaperDoll();
         updatePaperDollIdle();
+        if (!draggingPaperDoll && paperDollYawSpeed != 0f) {
+            paperDollYawSpeed *= 0.86f;
+            if (Math.abs(paperDollYawSpeed) < 0.2f) {
+                paperDollYawSpeed = 0f;
+            }
+        }
         if (skinButton != null && System.currentTimeMillis() - lastCarouselSwap > 2_200) {
             carouselIndex = (carouselIndex + 1) % SKIN_ICONS.length;
             skinButton.setIcon(SKIN_ICONS[carouselIndex]);
@@ -509,6 +549,15 @@ public final class MainMenuScreen extends Screen {
             float bob = 0;
             float bodyPitch = 0;
             float legSpread = 0;
+            float headTilt = 0;
+            // 静息也有极轻的呼吸/手臂摆动，不是一张完全静止的截图
+            double clock = now / 1000.0;
+            sway = (float) Math.sin(clock * 0.7) * 0.6f;
+            bob = (float) Math.sin(clock * 1.3) * 0.15f;
+            armSwing = (float) Math.sin(clock * 1.1) * 1.5f;
+            rightLift = -Math.abs((float) Math.sin(clock * 1.2)) * 0.8f;
+            leftLift = Math.abs((float) Math.sin(clock * 1.2)) * 0.8f;
+            headTilt = (float) Math.sin(clock * 0.8) * 1.5f;
             if (paperDollIdleActive) {
                 double elapsed = (now - paperDollIdleStart) / 1000.0;
                 float progress = Math.max(0f, Math.min(1f,
@@ -520,7 +569,13 @@ public final class MainMenuScreen extends Screen {
                         sway = (float) Math.sin(elapsed * 1.5) * 3.5f * envelope;
                         bob = (float) Math.sin(elapsed * 1.5) * 0.35f * envelope;
                     }
-                    case 1 -> armSwing = (float) Math.sin(elapsed * 5.0) * 25f * envelope;
+                    case 1 -> {
+                        armSwing = (float) Math.sin(elapsed * 5.0) * 25f * envelope;
+                        // 稍微带一点外摆，避免像钟摆一样直直前后来回
+                        float arc = Math.abs((float) Math.sin(elapsed * 5.0)) * 7f * envelope;
+                        rightLift -= arc;
+                        leftLift += arc;
+                    }
                     case 2 -> rightLift = -((110f + (float) Math.sin(elapsed * 7.0) * 8f) * envelope);
                     case 3 -> {
                         armSwing = (float) Math.sin(elapsed * 2.0) * 3f * envelope;
@@ -533,6 +588,7 @@ public final class MainMenuScreen extends Screen {
                         sway = (float) Math.sin(elapsed * 1.2) * 2f * envelope;
                         bob = 0.6f * envelope;
                     }
+                    case 6 -> headTilt = 18f * envelope; // 歪头
                     default -> {
                         // 双腿微分开、身体前倾，双臂垂在身侧随风轻摆
                         bodyPitch = 12f * envelope;
@@ -543,9 +599,14 @@ public final class MainMenuScreen extends Screen {
                     }
                 }
             }
+            // 快速拖动时手臂被离心力甩向两侧；松开后 yawSpeed 衰减，手臂自然垂下
+            float inertia = Math.min(70f, paperDollYawSpeed * 0.06f);
+            rightLift -= inertia;
+            leftLift += inertia;
+            armSwing += Math.max(-14f, Math.min(14f, paperDollYawSpeed * 0.012f));
             PaperDollRenderer.render(8, 36, 96, 170, paperDollTexture, paperDollCape,
-                    paperDollSlim, paperDollYaw, headYaw, headPitch, armSwing, rightLift,
-                    leftLift, sway, bob, bodyPitch, legSpread, width, height);
+                    paperDollSlim, paperDollYaw, headYaw, headPitch, headTilt, armSwing,
+                    rightLift, leftLift, sway, bob, bodyPitch, legSpread, width, height);
             drawPaperDollNameplate(graphics);
         }
         drawTitle(graphics);
@@ -649,6 +710,12 @@ public final class MainMenuScreen extends Screen {
                 && mouseX >= 4 && mouseX < 108 && mouseY >= 32 && mouseY < 210) {
             draggingPaperDoll = true;
             lastPaperDollMouseX = mouseX;
+            paperDollPressAt = System.currentTimeMillis();
+            paperDollPressX = mouseX;
+            paperDollPressY = mouseY;
+            paperDollDragDistance = 0;
+            paperDollYawSpeed = 0f;
+            paperDollLastDragAt = paperDollPressAt;
             return true;
         }
         String processAction = processes.actionAt(mouseX, mouseY);

@@ -9,7 +9,7 @@ import org.lwjgl.opengl.GL11;
 public final class PaperDollRenderer {
     public static void render(int x, int y, int width, int height, Sprite skin, Sprite cape,
                               boolean slim, float yaw, float headYaw, float headPitch,
-                              float armSwing, float rightLift, float leftLift,
+                              float headTilt, float armSwing, float rightLift, float leftLift,
                               float sway, float bob, float bodyPitch, float legSpread,
                               int screenWidth, int screenHeight) {
         if (skin == null) {
@@ -66,6 +66,7 @@ public final class PaperDollRenderer {
         GL11.glTranslatef(0, 28, 0);
         GL11.glRotatef(headYaw, 0, 1, 0);
         GL11.glRotatef(headPitch, 1, 0, 0);
+        GL11.glRotatef(headTilt, 0, 0, 1);
         GL11.glTranslatef(0, -28, 0);
         boxUv(-4, 24, -4, 4, 32, 4, 0, 0, 8, 8, 8, false, true, 64, texH);
         GL11.glEnable(GL11.GL_POLYGON_OFFSET_FILL);
