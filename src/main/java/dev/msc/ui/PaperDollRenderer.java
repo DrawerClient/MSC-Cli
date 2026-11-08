@@ -81,16 +81,11 @@ public final class PaperDollRenderer {
         boxUv(-4.5f, 23.5f, -4.5f, 4.5f, 32.5f, 4.5f, 32, 0, 8, 8, 8, false, true,
                 64, texH);
         GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
-        GL11.glPopMatrix();
         if (hologram) {
-            // 屏幕跟随水平朝向；竖直方向保持可读，避免低头时变成一条边
-            GL11.glPushMatrix();
-            GL11.glTranslatef(0, 28, 0);
-            GL11.glRotatef(headYaw, 0, 1, 0);
-            GL11.glTranslatef(0, -28, 0);
+            // 和脸同俯仰/同朝向，贴在脸正前方
             hologramPanel();
-            GL11.glPopMatrix();
         }
+        GL11.glPopMatrix();
 
         // body: origin [-4,12,-2], size [8,12,4], uv [16,16]
         box(-4, 12, -2, 4, 24, 2, 16, 16, false, 64, texH);

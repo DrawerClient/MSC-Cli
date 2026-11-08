@@ -730,12 +730,17 @@ public final class MainMenuScreen extends Screen {
                 pose.leftLift = 0f;
                 pose.capeSwing = 2.5f;
                 boolean smash = now < paperDollHologramSmashUntil;
+                float raiseAngle = 145f;
+                if (smash) {
+                    float p = 1f - (paperDollHologramSmashUntil - now) / 320f;
+                    raiseAngle = 145f - 10f * (float) Math.sin(Math.PI * p);
+                }
                 if (paperDollHologramRaiseSide < 0) {
-                    // 左手举向全息屏，右手向身体正前方抬 90°
-                    pose.leftLift = smash ? 135f : 80f;
+                    // 左手举向全息屏（点击时 145° -> 135° -> 145°），右手向身体正前方抬 90°
+                    pose.leftLift = raiseAngle;
                     pose.rightArmSwing = -90f;
                 } else {
-                    pose.rightLift = smash ? -135f : -80f;
+                    pose.rightLift = -raiseAngle;
                     pose.leftArmSwing = -90f;
                 }
             } else if (paperDollAuraActive) {
@@ -881,10 +886,12 @@ public final class MainMenuScreen extends Screen {
             boolean overPaperDoll = mouseX >= 4 && mouseX < 108
                     && mouseY >= 32 && mouseY < 210;
             if (!overPaperDoll) {
-                // 点纸娃娃以外的任何地方 -> 砸全息屏
-                paperDollHologramSmashUntil = System.currentTimeMillis() + 420L;
+                // 点纸娃娃以外的任何地方 -> 砸全息屏，但点击仍继续传给按钮
+                paperDollHologramSmashUntil = System.currentTimeMillis() + 320L;
+            } else {
+                // 点纸娃娃本身不触发拖拽/按钮
+                return true;
             }
-            return true;
         }
         if (paperDollTexture != null && Account.current() != null && button == 0
                 && mouseX >= 4 && mouseX < 108 && mouseY >= 32 && mouseY < 210) {
