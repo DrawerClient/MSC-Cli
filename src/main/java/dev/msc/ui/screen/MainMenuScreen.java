@@ -522,8 +522,10 @@ public final class MainMenuScreen extends Screen {
             long elapsed = Math.max(1L, now - paperDollLastDragAt);
             paperDollYaw += dx * 1.4f;
             paperDollDragDistance += Math.abs(dx);
-            paperDollYawSpeed = Math.min(1_200f,
+            float instantSpeed = Math.min(1_200f,
                     Math.abs(dx * 1.4f) * 1_000f / elapsed);
+            // 低通一下，避免快速移动时单帧速度尖峰把手臂瞬间弹到顶
+            paperDollYawSpeed += (instantSpeed - paperDollYawSpeed) * 0.25f;
             paperDollLastDragAt = now;
             lastPaperDollMouseX = mouseX;
             return true;
@@ -542,9 +544,9 @@ public final class MainMenuScreen extends Screen {
                 long dragFor = now - paperDollDragStartedAt;
                 System.out.println("[PaperDoll] release nearMax=" + paperDollNearMaxMs
                         + "ms drag=" + dragFor + "ms maxInertia=" + paperDollMaxInertia);
-                if (paperDollNearMaxMs >= 5_000L
-                        || (dragFor >= 5_000L && paperDollMaxInertia >= 55f)) {
-                    long duration = Math.max(paperDollNearMaxMs, dragFor);
+                if (paperDollNearMaxMs >= 3_000L
+                        || (dragFor >= 3_000L && paperDollMaxInertia >= 55f)) {
+                    long duration = Math.max(10_000L, Math.max(paperDollNearMaxMs, dragFor));
                     System.out.println("[PaperDoll] 特殊动画触发 nearMax="
                             + paperDollNearMaxMs + "ms drag=" + dragFor
                             + "ms maxInertia=" + paperDollMaxInertia);
@@ -564,7 +566,7 @@ public final class MainMenuScreen extends Screen {
     private void startPaperDollSpecial(long duration, long now) {
         paperDollSpecialActive = true;
         paperDollSpecialStart = now;
-        paperDollSpecialDuration = Math.max(5_000L, duration);
+        paperDollSpecialDuration = Math.max(10_000L, duration);
         paperDollSpecialSpinDirection = paperDollLastSpinDirection;
         paperDollSpecialSpinSpeed = Math.max(220f, Math.min(720f, paperDollYawSpeed));
         paperDollSpecialSpinSpeed = Math.min(720f, paperDollSpecialSpinSpeed);
@@ -601,9 +603,14 @@ public final class MainMenuScreen extends Screen {
             }
         }
         // 离心抬臂做二次平滑：速度先变成目标角度，再慢慢追上，避免拖一下就瞬间弹起
+        // 上升速度随持续拖拽时间逐渐提高：一开始只轻轻抬，越转越快
+        long dragForNow = paperDollDragStartedAt == 0L
+                ? 0L : System.currentTimeMillis() - paperDollDragStartedAt;
+        float dragRamp = Math.min(1f, dragForNow / 2_500f);
         float inertiaTarget = draggingPaperDoll
-                ? Math.min(90f, 10f + paperDollYawSpeed * 0.30f) : 0f;
-        float inertiaEase = draggingPaperDoll ? 0.06f : 0.045f;
+                ? Math.min(90f, paperDollYawSpeed * 0.30f * (0.35f + 0.65f * dragRamp)) : 0f;
+        float inertiaEase = draggingPaperDoll
+                ? 0.008f + 0.045f * dragRamp : 0.045f;
         paperDollInertia += (inertiaTarget - paperDollInertia) * inertiaEase;
         if (paperDollInertia < 0.05f && inertiaTarget == 0f) {
             paperDollInertia = 0f;
@@ -618,9 +625,13 @@ public final class MainMenuScreen extends Screen {
                 paperDollSpecialActive = false;
                 paperDollNextIdleAt = now + 12_000L + (long) (Math.random() * 20_000L);
             } else {
-                // 保持松手前的旋转方向继续转
-                paperDollYaw += paperDollSpecialSpinDirection * paperDollSpecialSpinSpeed * 0.05f;
-                paperDollInertia = Math.min(90f, paperDollInertia + 2f);
+                // 保持松手前的旋转方向继续转；最后 3 秒平滑减速、手臂下垂
+                long remaining = paperDollSpecialDuration - (now - paperDollSpecialStart);
+                float taper = Math.max(0f, Math.min(1f, remaining / 3_000f));
+                taper = taper * taper * (3f - 2f * taper);
+                paperDollYaw += paperDollSpecialSpinDirection * paperDollSpecialSpinSpeed
+                        * taper * 0.05f;
+                paperDollInertia = 90f * taper;
             }
         } else if (draggingPaperDoll) {
             // 累计“手臂接近平举”的时长；正反拖拽都算，短暂掉下去也不清零
@@ -633,8 +644,7 @@ public final class MainMenuScreen extends Screen {
                 paperDollNearMaxMs += Math.max(0L, now - paperDollNearMaxSample);
             }
             paperDollNearMaxSample = now;
-        } else {
-            paperDollNearMaxMs = 0L;
+        } else {            paperDollNearMaxMs = 0L;
             paperDollNearMaxSample = 0L;
         }
         if (skinButton != null && System.currentTimeMillis() - lastCarouselSwap > 2_200) {
@@ -672,16 +682,19 @@ public final class MainMenuScreen extends Screen {
             headTilt = (float) Math.sin(clock * 0.8) * 1.5f;
             if (paperDollSpecialActive) {
                 double t = (now - paperDollSpecialStart) / 1000.0;
+                long remaining = paperDollSpecialDuration - (now - paperDollSpecialStart);
+                float taper = Math.max(0f, Math.min(1f, remaining / 3_000f));
+                taper = taper * taper * (3f - 2f * taper);
                 // 全身抽动：所有旋转都绕肩/颈/腰的根部，根部始终连着身体
-                armSwing = (float) Math.sin(t * 31.0) * 10f;
-                rightLift = -90f + (float) Math.sin(t * 47.0) * 12f;
-                leftLift = 90f + (float) Math.sin(t * 43.0 + 0.7) * 12f;
-                headTilt += (float) Math.sin(t * 29.0) * 10f;
-                headYaw += (float) Math.sin(t * 33.0) * 8f;
-                headPitch += (float) Math.sin(t * 23.0 + 0.4) * 6f;
-                sway += (float) Math.sin(t * 41.0) * 2f;
-                bodyPitch += (float) Math.sin(t * 37.0) * 2f;
-                capeSwing = 10f + (float) Math.sin(t * 25.0) * 5f;
+                armSwing = (float) Math.sin(t * 31.0) * 10f * taper;
+                rightLift = (-90f + (float) Math.sin(t * 47.0) * 12f) * taper;
+                leftLift = (90f + (float) Math.sin(t * 43.0 + 0.7) * 12f) * taper;
+                headTilt += (float) Math.sin(t * 29.0) * 10f * taper;
+                headYaw += (float) Math.sin(t * 33.0) * 8f * taper;
+                headPitch += (float) Math.sin(t * 23.0 + 0.4) * 6f * taper;
+                sway += (float) Math.sin(t * 41.0) * 2f * taper;
+                bodyPitch += (float) Math.sin(t * 37.0) * 2f * taper;
+                capeSwing = (10f + (float) Math.sin(t * 25.0) * 5f) * taper;
             } else if (paperDollIdleActive && !draggingPaperDoll) {
                 double elapsed = (now - paperDollIdleStart) / 1000.0;
                 float progress = Math.max(0f, Math.min(1f,
