@@ -12,7 +12,7 @@ public final class PaperDollRenderer {
                               float headTilt, float armSwing, float rightArmSwing,
                               float leftArmSwing, float armTrail,
                               float rightLift, float leftLift, float capeSwing,
-                              boolean hologram,
+                              boolean hologram, float hologramFlash,
                               float sway, float bob, float bodyPitch, float legSpread,
                               int screenWidth, int screenHeight) {
         if (skin == null) {
@@ -83,7 +83,7 @@ public final class PaperDollRenderer {
         GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
         if (hologram) {
             // 和脸同俯仰/同朝向，贴在脸正前方
-            hologramPanel();
+            hologramPanel(hologramFlash);
         }
         GL11.glPopMatrix();
 
@@ -177,7 +177,7 @@ public final class PaperDollRenderer {
         GL11.glTranslatef(-pivotX, -22, 0);
     }
 
-    private static void hologramPanel() {
+    private static void hologramPanel(float flash) {
         GL11.glDisable(GL11.GL_TEXTURE_2D);
         GL11.glEnable(GL11.GL_BLEND);
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
@@ -195,6 +195,11 @@ public final class PaperDollRenderer {
         panelQuad(-1.5f, 27.2f, 6.0f, 27.55f, 7.37f, 0.45f, 0.75f, 0.85f, 0.68f);
         panelQuad(-1.5f, 28.4f, 6.0f, 28.75f, 7.37f, 0.45f, 0.75f, 0.85f, 0.68f);
         panelQuad(-1.5f, 29.6f, 6.0f, 29.95f, 7.37f, 0.45f, 0.75f, 0.85f, 0.68f);
+        if (flash > 0f) {
+            // 手指按到底的瞬间，整块屏变绿一下
+            panelQuad(-6.4f, 24.3f, 6.4f, 31.5f, 7.38f, 0.20f, 1.0f, 0.35f,
+                    0.55f * Math.min(1f, flash));
+        }
         GL11.glEnable(GL11.GL_DEPTH_TEST);
         GL11.glColor4f(1f, 1f, 1f, 1f);
         GL11.glEnable(GL11.GL_TEXTURE_2D);

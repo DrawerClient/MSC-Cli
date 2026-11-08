@@ -711,6 +711,7 @@ public final class MainMenuScreen extends Screen {
             double clock = now / 1000.0;
             PaperDollPose pose = new PaperDollPose();
             PaperDollAnimations.IDLE_MICRO.apply(pose, clock, 0f, 1f, 1f, 1, 1);
+            float hologramFlash = 0f;
             if (paperDollHologramActive) {
                 // 全息屏姿态：只留头部水平跟随，俯仰锁在低头 45°
                 pose.sway = 0f;
@@ -728,6 +729,7 @@ public final class MainMenuScreen extends Screen {
                 if (smash) {
                     float p = 1f - (paperDollHologramSmashUntil - now) / 320f;
                     raiseAngle = 90f - 10f * (float) Math.sin(Math.PI * p);
+                    hologramFlash = (float) Math.sin(Math.PI * p);
                 }
                 if (paperDollHologramRaiseSide < 0) {
                     // 点击手前举 90° 后再向上 50°；按下时 90->80 再回来
@@ -787,7 +789,8 @@ public final class MainMenuScreen extends Screen {
                     paperDollSlim, paperDollYaw, headYaw, headPitch, pose.headTilt,
                     pose.armSwing, pose.rightArmSwing, pose.leftArmSwing, pose.armTrail,
                     pose.rightLift, pose.leftLift, pose.capeSwing, paperDollHologramActive,
-                    pose.sway, pose.bob, pose.bodyPitch, pose.legSpread, width, height);
+                    hologramFlash, pose.sway, pose.bob, pose.bodyPitch, pose.legSpread,
+                    width, height);
             drawPaperDollNameplate(graphics);
         }
         drawTitle(graphics);
