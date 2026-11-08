@@ -26,12 +26,11 @@ public final class SecuritySettingsScreen extends SettingsPageScreen {
         secureButton = option("-",
                 () -> shared.setDefaultEnforceSecureProfile(!shared.defaultEnforceSecureProfile()))
                 .setTooltip(Lang.t("security.tip.secure"));
-        addPair(onlineButton, secureButton);
-        focusIdentityButton = option("-", () -> {
+        focusIdentityButton = addButton("-", () -> {
             shared.setFocusIdentity((shared.focusIdentity() + 1) % 4);
             sync();
         }).setTooltip(Lang.t("security.tip.focusIdentity"));
-        addHalf(focusIdentityButton);
+        addPair(onlineButton, secureButton);
         // 「不代勾」是这一页最要紧的一句，用 §c 标出来：它是拦程序自己的规则，不是补充说明
         addLabel(Lang.t("security.eula.never"), UiColors.WARNING).center();
         notice(Lang.t("notice.security.defaults"));
