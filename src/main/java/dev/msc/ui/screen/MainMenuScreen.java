@@ -199,6 +199,10 @@ public final class MainMenuScreen extends Screen {
     }
 
     private void updatePaperDollIdle() {
+        if (draggingPaperDoll) {
+            // 拖拽期间只有头部跟随鼠标，其他待机动作不能抢占拖拽
+            return;
+        }
         if (paperDollTexture == null || Account.current() == null) {
             paperDollIdleKind = -1;
             paperDollIdleActive = false;
@@ -531,8 +535,8 @@ public final class MainMenuScreen extends Screen {
         }
         // 离心抬臂做二次平滑：速度先变成目标角度，再慢慢追上，避免拖一下就瞬间弹起
         float inertiaTarget = draggingPaperDoll
-                ? Math.min(60f, paperDollYawSpeed * 0.03f) : 0f;
-        float inertiaEase = draggingPaperDoll ? 0.06f : 0.045f;
+                ? Math.min(88f, paperDollYawSpeed * 0.075f) : 0f;
+        float inertiaEase = draggingPaperDoll ? 0.035f : 0.045f;
         paperDollInertia += (inertiaTarget - paperDollInertia) * inertiaEase;
         if (paperDollInertia < 0.05f && inertiaTarget == 0f) {
             paperDollInertia = 0f;
@@ -568,7 +572,7 @@ public final class MainMenuScreen extends Screen {
             rightLift = -Math.abs((float) Math.sin(clock * 1.2)) * 0.8f;
             leftLift = Math.abs((float) Math.sin(clock * 1.2)) * 0.8f;
             headTilt = (float) Math.sin(clock * 0.8) * 1.5f;
-            if (paperDollIdleActive) {
+            if (paperDollIdleActive && !draggingPaperDoll) {
                 double elapsed = (now - paperDollIdleStart) / 1000.0;
                 float progress = Math.max(0f, Math.min(1f,
                         (float) (now - paperDollIdleStart) / paperDollIdleDuration));
@@ -720,6 +724,8 @@ public final class MainMenuScreen extends Screen {
         if (paperDollTexture != null && Account.current() != null && button == 0
                 && mouseX >= 4 && mouseX < 108 && mouseY >= 32 && mouseY < 210) {
             draggingPaperDoll = true;
+            paperDollIdleActive = false;
+            paperDollIdleKind = -1;
             lastPaperDollMouseX = mouseX;
             paperDollPressAt = System.currentTimeMillis();
             paperDollPressX = mouseX;
