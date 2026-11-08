@@ -59,8 +59,8 @@ public final class ItemMountScreen extends Screen {
     private boolean restoring;
     private int previewLeft;
     private int previewTop;
-    private int previewWidth = 210;
-    private int previewHeight = 92;
+    private int previewWidth = 112;
+    private int previewHeight = 126;
     private float previewYaw = 25f;
     private boolean draggingPreview;
     private int lastMouseX;
@@ -68,9 +68,12 @@ public final class ItemMountScreen extends Screen {
     @Override
     protected void init() {
         itemPath = settings.itemPath();
+        if (itemPath == null || itemPath.isBlank()) {
+            itemPath = "textures/item/iron_sword.png";
+        }
         mount = ItemMountSettings.Mount.RIGHT_HAND;
         applyPose(settings.pose(mount));
-        skin = UiTextures.texture("textures/entity/player/wide/steve.png").orElse(null);
+        skin = UiTextures.texture("textures/entity/steve.png").orElse(null);
         loadItem();
 
         int rightX = width - 94;
@@ -82,20 +85,23 @@ public final class ItemMountScreen extends Screen {
         chooseButton = new GuiButton(width - 94, 6, 88, 15, Lang.t("render.chooseItem"),
                 this::chooseItem);
 
-        int left = 6;
-        int top = 122;
+        int top = 140;
         for (int i = 0; i < 6; i++) {
             final int index = i;
             boolean rotation = i < 3;
             double min = rotation ? -180 : -8;
             double max = rotation ? 180 : 8;
             double step = rotation ? 1 : 0.01;
+            int column = i / 3;
+            int row = i % 3;
+            int left = 6 + column * (width / 2 - 2);
+            int y = top + row * 23;
             sliders[i] = new GuiSlider("", min, max, step, values[i],
                     value -> rotation ? String.format(java.util.Locale.ROOT, "%.0f", value)
                             : String.format(java.util.Locale.ROOT, "%.2f", value),
                     value -> onSlider(index, value));
-            sliders[i].setBounds(left + 62, top + i * 12, 220);
-            fields[i] = new GuiTextField(left + 286, top + i * 12 - 2, 52,
+            sliders[i].setBounds(left + 47, y, 96);
+            fields[i] = new GuiTextField(left + 149, y, 47,
                     format(values[i], rotation));
             fields[i].onSubmit(() -> readField(index));
         }
@@ -227,8 +233,8 @@ public final class ItemMountScreen extends Screen {
         renderDirtBackground(graphics);
         graphics.textCentered(Lang.t("render.itemMount.title"), width / 2, 4, 8,
                 UiColors.WHITE, true);
-        previewLeft = Math.max(6, width / 2 - previewWidth / 2 - 36);
-        previewTop = 22;
+        previewLeft = width / 2 - previewWidth / 2 + 22;
+        previewTop = 10;
         graphics.fill(previewLeft, previewTop, previewWidth, previewHeight, 0x60000000);
         graphics.outline(previewLeft, previewTop, previewWidth, previewHeight, UiColors.EDGE);
 
@@ -238,13 +244,13 @@ public final class ItemMountScreen extends Screen {
         float leftSwing = mount == ItemMountSettings.Mount.LEFT_HAND ? 90f : 0f;
         ItemRenderer.setPreview(mount, pose);
         if (skin != null) {
-            PaperDollRenderer.render(previewLeft, previewTop, previewWidth, previewHeight,
+            PaperDollRenderer.render(previewLeft + 4, previewTop + 4, previewWidth - 8, previewHeight - 8,
                     skin, null, false, previewYaw, 0f, 0f, 0f, 0f,
                     rightSwing, leftSwing, 0f, 0f, 0f, 0f, false, 0f, false, 1, 1f,
                     hand ? item : null, hand ? 1f : 0f, 0f, 0f, 0f, 0f, width, height);
         }
         ItemRenderer.clearPreview();
-        graphics.text(previewYawLabel(), previewLeft + 4, previewTop + previewHeight + 2,
+        graphics.text(previewYawLabel(), previewLeft + 4, previewTop + previewHeight - 10,
                 UiColors.HINT);
 
         for (GuiButton button : mountButtons) {
@@ -252,7 +258,7 @@ public final class ItemMountScreen extends Screen {
         }
         chooseButton.render(graphics, mouseX, mouseY);
         for (int i = 0; i < 6; i++) {
-            graphics.text(Lang.t(AXES[i]) + ":", 6, 124 + i * 12, UiColors.WHITE);
+            graphics.text(Lang.t(AXES[i]) + ":", 6 + (i / 3) * (width / 2 - 2), 146 + (i % 3) * 23, UiColors.WHITE);
             sliders[i].render(graphics, mouseX, mouseY);
             fields[i].render(graphics, mouseX, mouseY);
         }
