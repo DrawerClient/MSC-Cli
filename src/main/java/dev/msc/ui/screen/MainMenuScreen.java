@@ -219,10 +219,6 @@ public final class MainMenuScreen extends Screen {
                     }))).setIcon("textures/gui/import.png"));
         }
         builtLocale = Lang.locale();
-        if (Boolean.getBoolean("msc.paperdoll.hologram")) {
-            paperDollHologramWindowUntil = System.currentTimeMillis() + 15_000L;
-            System.out.println("[PaperDoll] hologram window forced");
-        }
     }
 
     private void updatePaperDollIdle() {
@@ -396,10 +392,6 @@ public final class MainMenuScreen extends Screen {
 
     private void noteMainMenuInteraction() {
         if (Account.current() == null) {
-            return;
-        }
-        if (Boolean.getBoolean("msc.paperdoll.hologram")) {
-            paperDollHologramWindowUntil = System.currentTimeMillis() + 15_000L;
             return;
         }
         if (paperDollAuraActive) {
