@@ -184,6 +184,7 @@ public final class Sounds {
                     return;
                 }
                 Collections.shuffle(items, random);
+                boolean any = false;
                 for (SoundFiles.Item item : items) {
                     if (!whiteNoiseWanted) {
                         return;
@@ -198,10 +199,15 @@ public final class Sounds {
                     try {
                         double gain = GlobalSettings.shared().whiteNoiseVolume() / 100.0
                                 * GlobalSettings.shared().loudnessOf(SoundVolume.MASTER);
+                        any = true;
                         clip.play(gain, () -> !whiteNoiseWanted, 2.0);
                     } catch (RuntimeException broken) {
                         note(broken.getMessage());
                     }
+                }
+                if (!any) {
+                    whiteNoiseWanted = false;
+                    return;
                 }
             }
         } finally {

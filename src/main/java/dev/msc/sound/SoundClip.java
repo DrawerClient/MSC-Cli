@@ -33,6 +33,9 @@ public record SoundClip(String origin, AudioFormat format, byte[] pcm) {
                         stream.decodeAll(1.0));
             }
         }
+        if (item.name().toLowerCase().endsWith(".mp3")) {
+            return decodeMp3(item.origin(), raw);
+        }
         try (AudioInputStream in = AudioSystem.getAudioInputStream(new ByteArrayInputStream(raw))) {
             return new SoundClip(item.origin(), in.getFormat(), in.readAllBytes());
         } catch (UnsupportedAudioFileException unsupported) {
@@ -105,6 +108,41 @@ public record SoundClip(String origin, AudioFormat format, byte[] pcm) {
             to[at + 1] = (byte) (scaled >> 8);
         }
         return take - take % 2;
+    }
+
+    private static SoundClip decodeMp3(String origin, byte[] raw) throws IOException {
+        try {
+            javazoom.jl.decoder.Bitstream bitstream = new javazoom.jl.decoder.Bitstream(
+                    new ByteArrayInputStream(raw));
+            javazoom.jl.decoder.Decoder decoder = new javazoom.jl.decoder.Decoder();
+            java.io.ByteArrayOutputStream pcm = new java.io.ByteArrayOutputStream();
+            javazoom.jl.decoder.Header header;
+            int channels = 2;
+            int sampleRate = 44100;
+            while ((header = bitstream.readFrame()) != null) {
+                javazoom.jl.decoder.SampleBuffer buffer =
+                        (javazoom.jl.decoder.SampleBuffer) decoder.decodeFrame(header, bitstream);
+                channels = decoder.getOutputChannels();
+                sampleRate = decoder.getOutputFrequency();
+                short[] samples = buffer.getBuffer();
+                int length = buffer.getBufferLength();
+                for (int i = 0; i < length; i++) {
+                    short sample = samples[i];
+                    pcm.write(sample & 0xFF);
+                    pcm.write((sample >> 8) & 0xFF);
+                }
+                bitstream.closeFrame();
+            }
+            if (pcm.size() == 0) {
+                throw new SoundFormatException("MP3 没有可解码的音频帧");
+            }
+            return new SoundClip(origin,
+                    new AudioFormat(sampleRate, 16, channels, true, false), pcm.toByteArray());
+        } catch (SoundFormatException format) {
+            throw format;
+        } catch (Exception failure) {
+            throw new SoundFormatException("MP3 解码失败: " + failure.getMessage());
+        }
     }
 
     public boolean gainable() {
