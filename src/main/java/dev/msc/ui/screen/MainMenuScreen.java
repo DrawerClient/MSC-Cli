@@ -108,7 +108,8 @@ public final class MainMenuScreen extends Screen {
     private float paperDollYawSpeed;
     private float paperDollInertia;
     private long paperDollLastDragAt;
-    private long paperDollNearMaxSince;
+    private long paperDollNearMaxMs;
+    private long paperDollNearMaxSample;
     private int paperDollLastSpinDirection = 1;
     private boolean paperDollSpecialActive;
     private long paperDollSpecialStart;
@@ -259,7 +260,8 @@ public final class MainMenuScreen extends Screen {
         paperDollNextIdleAt = 0L;
         paperDollYawSpeed = 0f;
         paperDollInertia = 0f;
-        paperDollNearMaxSince = 0L;
+        paperDollNearMaxMs = 0L;
+        paperDollNearMaxSample = 0L;
         paperDollSpecialActive = false;
         paperDollSpecialStart = 0L;
         paperDollDragDistance = 0;
@@ -532,9 +534,8 @@ public final class MainMenuScreen extends Screen {
             // 只有“按下-松开”没有明显位移才算点击；拖动过就不触发动作
             if (paperDollDragDistance < 4 && now - paperDollPressAt < 500L) {
                 triggerPaperDollAction();
-            } else if (paperDollNearMaxSince > 0
-                    && now - paperDollNearMaxSince >= 10_000L) {
-                startPaperDollSpecial(now - paperDollNearMaxSince, now);
+            } else if (paperDollNearMaxMs >= 10_000L) {
+                startPaperDollSpecial(paperDollNearMaxMs, now);
             }
         }
         draggingPaperDoll = false;
@@ -554,7 +555,8 @@ public final class MainMenuScreen extends Screen {
         paperDollSpecialSpinSpeed = Math.max(220f, Math.min(720f, paperDollYawSpeed));
         paperDollSpecialSpinSpeed = Math.min(720f, paperDollSpecialSpinSpeed);
         paperDollInertia = 90f;
-        paperDollNearMaxSince = 0L;
+        paperDollNearMaxMs = 0L;
+        paperDollNearMaxSample = 0L;
         paperDollIdleActive = false;
         paperDollIdleKind = -1;
     }
@@ -606,16 +608,18 @@ public final class MainMenuScreen extends Screen {
                 paperDollInertia = Math.min(90f, paperDollInertia + 2f);
             }
         } else if (draggingPaperDoll) {
-            // 连续贴近最大抬臂角度超过 10 秒才解锁“抽动”动作
-            if (paperDollInertia >= 78f) {
-                if (paperDollNearMaxSince == 0L) {
-                    paperDollNearMaxSince = System.currentTimeMillis();
-                }
-            } else {
-                paperDollNearMaxSince = 0L;
+            // 累计“手臂接近平举”的时长；正反拖拽都算，短暂掉下去也不清零
+            long now = System.currentTimeMillis();
+            if (paperDollNearMaxSample == 0L) {
+                paperDollNearMaxSample = now;
             }
+            if (paperDollInertia >= 68f) {
+                paperDollNearMaxMs += Math.max(0L, now - paperDollNearMaxSample);
+            }
+            paperDollNearMaxSample = now;
         } else {
-            paperDollNearMaxSince = 0L;
+            paperDollNearMaxMs = 0L;
+            paperDollNearMaxSample = 0L;
         }
         if (skinButton != null && System.currentTimeMillis() - lastCarouselSwap > 2_200) {
             carouselIndex = (carouselIndex + 1) % SKIN_ICONS.length;
@@ -843,7 +847,8 @@ public final class MainMenuScreen extends Screen {
                 return true;
             }
             draggingPaperDoll = true;
-            paperDollNearMaxSince = 0L;
+            paperDollNearMaxMs = 0L;
+            paperDollNearMaxSample = 0L;
             paperDollIdleActive = false;
             paperDollIdleKind = -1;
             lastPaperDollMouseX = mouseX;
