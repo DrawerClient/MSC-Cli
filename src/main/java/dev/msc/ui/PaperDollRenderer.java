@@ -200,12 +200,14 @@ public final class PaperDollRenderer {
         panelQuad(-1.5f, 28.4f, 6.0f, 28.75f, 9.22f, 0.45f, 0.75f, 0.85f, 0.68f);
         panelQuad(-1.5f, 29.6f, 6.0f, 29.95f, 9.22f, 0.45f, 0.75f, 0.85f, 0.68f);
         if (flash > 0f) {
-            // 左手砸屏变绿，右手砸屏变红
+            // 左手砸屏变绿，右手砸屏变红；正反两面各一层，背面也看得到
             float alpha = 0.55f * Math.min(1f, flash);
             if (redFlash) {
                 panelQuad(-6.4f, 24.3f, 6.4f, 31.5f, 9.23f, 1.0f, 0.18f, 0.12f, alpha);
+                panelQuad(-6.4f, 24.3f, 6.4f, 31.5f, 9.18f, 1.0f, 0.18f, 0.12f, alpha);
             } else {
                 panelQuad(-6.4f, 24.3f, 6.4f, 31.5f, 9.23f, 0.20f, 1.0f, 0.35f, alpha);
+                panelQuad(-6.4f, 24.3f, 6.4f, 31.5f, 9.18f, 0.20f, 1.0f, 0.35f, alpha);
             }
         }
         // 点击手一侧的上角：类似编译/运行条的绿色三角
