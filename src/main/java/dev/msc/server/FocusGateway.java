@@ -46,6 +46,11 @@ public interface FocusGateway {
         return "焦点客户端未接入，聊天无法发送；接入点是 ServerInstance.setFocusGateway(FocusGateway)";
     }
 
+    /** 焦点客户端收到的服务器聊天/命令反馈。 */
+    default List<String> recentChat() {
+        return List.of();
+    }
+
     /** 向前走这么多格（负数后退）。没接入的照实说没接。 */
     default String moveForward(double blocks) {
         return notAttached("走动");

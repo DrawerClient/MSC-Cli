@@ -64,6 +64,9 @@ public final class PlayScreen extends Screen {
     private boolean chatOpen;
     private final GuiTextField chatField = new GuiTextField(0, 0, 100, "").transparentChrome();
     private boolean suppressChatChar;
+    private long chatFeedbackUntil;
+    private int chatFeedbackCursor;
+    private boolean chatFeedbackFromServerLog;
     private final Deque<String> chatLog = new ArrayDeque<>();
     private long lastPacket;
     private long lastSnapshot;
@@ -530,6 +533,13 @@ public final class PlayScreen extends Screen {
                 result = line.startsWith("/")
                         ? gateway.sendCommand(line.substring(1)) : gateway.sendChat(prefix + line);
             }
+            if (line.startsWith("/")) {
+                chatFeedbackFromServerLog = identity >= 2;
+                chatFeedbackCursor = chatFeedbackFromServerLog
+                        ? instance.tail(200).size()
+                        : instance.focusGateway().recentChat().size();
+                chatFeedbackUntil = System.currentTimeMillis() + 4_000L;
+            }
             if (!line.startsWith("/")) {
                 chatLog.addLast(line);
                 while (chatLog.size() > 100) {
@@ -544,6 +554,30 @@ public final class PlayScreen extends Screen {
             }
         }
         closeChat(true);
+    }
+
+    private void pollCommandFeedback() {
+        if (chatFeedbackUntil == 0L) {
+            return;
+        }
+        if (System.currentTimeMillis() > chatFeedbackUntil) {
+            chatFeedbackUntil = 0L;
+            return;
+        }
+        java.util.List<String> lines = chatFeedbackFromServerLog
+                ? instance.tail(200) : instance.focusGateway().recentChat();
+        if (lines.size() < chatFeedbackCursor) {
+            chatFeedbackCursor = 0;
+        }
+        while (chatFeedbackCursor < lines.size()) {
+            String line = lines.get(chatFeedbackCursor++);
+            if (line != null && !line.isBlank()) {
+                chatLog.addLast(line);
+                while (chatLog.size() > 100) {
+                    chatLog.removeFirst();
+                }
+            }
+        }
     }
 
     private void drawChat(GuiGraphics graphics) {

@@ -16,6 +16,7 @@ import dev.msc.ui.UiColors;
 public final class SecuritySettingsScreen extends SettingsPageScreen {
     private GuiButton onlineButton;
     private GuiButton secureButton;
+    private GuiButton focusIdentityButton;
 
     @Override
     protected void build() {
@@ -26,6 +27,11 @@ public final class SecuritySettingsScreen extends SettingsPageScreen {
                 () -> shared.setDefaultEnforceSecureProfile(!shared.defaultEnforceSecureProfile()))
                 .setTooltip(Lang.t("security.tip.secure"));
         addPair(onlineButton, secureButton);
+        focusIdentityButton = option("-", () -> {
+            shared.setFocusIdentity((shared.focusIdentity() + 1) % 4);
+            sync();
+        }).setTooltip(Lang.t("security.tip.focusIdentity"));
+        addHalf(focusIdentityButton);
         // 「不代勾」是这一页最要紧的一句，用 §c 标出来：它是拦程序自己的规则，不是补充说明
         addLabel(Lang.t("security.eula.never"), UiColors.WARNING).center();
         notice(Lang.t("notice.security.defaults"));
@@ -38,6 +44,8 @@ public final class SecuritySettingsScreen extends SettingsPageScreen {
                 Lang.t(shared.defaultOnlineMode() ? "common.on" : "common.off")));
         secureButton.setLabel(Lang.t("security.secure",
                 Lang.t(shared.defaultEnforceSecureProfile() ? "common.on" : "common.off")));
+        focusIdentityButton.setLabel(Lang.t("security.focusIdentity",
+                Lang.t("security.focusIdentity." + shared.focusIdentity())));
     }
 
     @Override

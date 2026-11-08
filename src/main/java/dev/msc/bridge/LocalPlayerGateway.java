@@ -237,6 +237,12 @@ public final class LocalPlayerGateway implements FocusGateway {
         return queue("聊天", Intent.CHAT, message, 0);
     }
 
+    @Override
+    public java.util.List<String> recentChat() {
+        PlaySession play = session;
+        return play == null ? java.util.List.of() : play.chatLines();
+    }
+
     /** 向前走这么多格（负数后退）：沿当前视角的水平方向，坐标由泵线程按服务端认的那份算。 */
     @Override
     public String moveForward(double blocks) {
