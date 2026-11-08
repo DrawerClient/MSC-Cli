@@ -97,6 +97,7 @@ public final class MainMenuScreen extends Screen {
     private long paperDollIdleStart;
     private long paperDollIdleDuration;
     private long paperDollNextIdleAt;
+    private int paperDollIdleDirection = 1;
     private long paperDollPressAt;
     private int paperDollPressX;
     private int paperDollPressY;
@@ -221,6 +222,7 @@ public final class MainMenuScreen extends Screen {
             paperDollNextIdleAt = now + 8_000L + (long) (Math.random() * 10_000L);
         } else if (now >= paperDollNextIdleAt) {
             paperDollIdleKind = (int) (Math.random() * 7);
+            paperDollIdleDirection = Math.random() < 0.5 ? -1 : 1;
             paperDollIdleActive = true;
             paperDollIdleStart = now;
             paperDollIdleDuration = 2_600L + (long) (Math.random() * 1_800L);
@@ -238,6 +240,7 @@ public final class MainMenuScreen extends Screen {
         paperDollYaw = 40f;
         draggingPaperDoll = false;
         paperDollIdleKind = -1;
+        paperDollIdleDirection = 1;
         paperDollIdleActive = false;
         paperDollNextIdleAt = 0L;
         paperDollYawSpeed = 0f;
@@ -517,6 +520,7 @@ public final class MainMenuScreen extends Screen {
             return;
         }
         paperDollIdleKind = (int) (Math.random() * 7);
+        paperDollIdleDirection = Math.random() < 0.5 ? -1 : 1;
         paperDollIdleActive = true;
         paperDollIdleStart = System.currentTimeMillis();
         paperDollIdleDuration = 2_600L + (long) (Math.random() * 1_800L);
@@ -580,7 +584,8 @@ public final class MainMenuScreen extends Screen {
                 envelope *= envelope;
                 switch (paperDollIdleKind) {
                     case 0 -> {
-                        sway = (float) Math.sin(elapsed * 1.5) * 3.5f * envelope;
+                        sway = paperDollIdleDirection
+                                * (float) Math.sin(elapsed * 1.5) * 3.5f * envelope;
                         bob = (float) Math.sin(elapsed * 1.5) * 0.35f * envelope;
                     }
                     case 1 -> {
@@ -599,14 +604,16 @@ public final class MainMenuScreen extends Screen {
                         // 伸懒腰：双臂向两侧上方举起，身体轻微后仰
                         rightLift = -155f * envelope;
                         leftLift = 155f * envelope;
-                        sway = (float) Math.sin(elapsed * 1.2) * 2f * envelope;
+                        sway = paperDollIdleDirection
+                                * (float) Math.sin(elapsed * 1.2) * 2f * envelope;
                         bob = 0.6f * envelope;
                     }
-                    case 6 -> headTilt = 18f * envelope; // 歪头
+                    case 6 -> headTilt = paperDollIdleDirection * 18f * envelope; // 歪头
                     default -> {
                         // 双腿微分开、身体前倾，双臂垂在身侧随风轻摆
-                        bodyPitch = 12f * envelope;
+                        bodyPitch = paperDollIdleDirection * 12f * envelope;
                         legSpread = 7f * envelope;
+                        sway = paperDollIdleDirection * 2f * envelope;
                         armSwing = (float) Math.sin(elapsed * 1.8) * 6f * envelope;
                         rightLift = (float) Math.sin(elapsed * 1.3) * -2f * envelope;
                         leftLift = (float) Math.sin(elapsed * 1.3) * 2f * envelope;
