@@ -30,6 +30,7 @@ public final class GuiTextField implements RowWidget {
     /** 上一次绘制用的画布：点选光标位置要靠它量字宽。 */
     private GuiGraphics lastGraphics;
     private boolean dragging;
+    private boolean chrome = true;
 
     public GuiTextField(int x, int y, int width, String initial) {
         this.x = x;
@@ -48,6 +49,12 @@ public final class GuiTextField implements RowWidget {
     }
 
     /** 挂一行悬浮说明（这一栏到底填什么，指上去才说）。 */
+    /** 聊天栏等外部自绘背景的输入框：只留文字、选区和光标，不画黑框。 */
+    public GuiTextField transparentChrome() {
+        chrome = false;
+        return this;
+    }
+
     public GuiTextField setTooltip(String tooltip) {
         this.tooltip = tooltip;
         return this;
@@ -100,8 +107,10 @@ public final class GuiTextField implements RowWidget {
 
     public void render(GuiGraphics graphics, double seconds) {
         lastGraphics = graphics;
-        graphics.fill(x, y, width, HEIGHT, focused ? 0xFFFFFFA0 : 0xFFA0A0A0);
-        graphics.fill(x + 1, y + 1, width - 2, HEIGHT - 2, 0xFF000000);
+        if (chrome) {
+            graphics.fill(x, y, width, HEIGHT, focused ? 0xFFFFFFA0 : 0xFFA0A0A0);
+            graphics.fill(x + 1, y + 1, width - 2, HEIGHT - 2, 0xFF000000);
+        }
         graphics.scissor(x + 3, y + 2, width - 6, HEIGHT - 4);
         int start = Math.min(anchor, cursor);
         int end = Math.max(anchor, cursor);

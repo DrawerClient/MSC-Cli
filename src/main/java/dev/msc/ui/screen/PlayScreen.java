@@ -62,7 +62,7 @@ public final class PlayScreen extends Screen {
     private long lastStatus;
     private int hotbarSlot;
     private boolean chatOpen;
-    private final GuiTextField chatField = new GuiTextField(0, 0, 100, "");
+    private final GuiTextField chatField = new GuiTextField(0, 0, 100, "").transparentChrome();
     private boolean suppressChatChar;
     private final Deque<String> chatLog = new ArrayDeque<>();
     private long lastPacket;
@@ -492,7 +492,7 @@ public final class PlayScreen extends Screen {
 
     private void openChat(String prefix) {
         chatOpen = true;
-        chatField.setBounds(6, height - 54, width - 16);
+        chatField.setBounds(2, height - 44, width - 12);
         chatField.setValue(prefix);
         chatField.setFocused(true);
         suppressChatChar = true;
@@ -550,7 +550,7 @@ public final class PlayScreen extends Screen {
         var settings = dev.msc.config.GlobalSettings.shared();
         int keep = settings.chatKeepCount();
         int opacity = Math.round(settings.chatOpacity() / 100f * 0xD0);
-        int base = height - 34;
+        int base = height - 52;
         java.util.List<String> lines = new java.util.ArrayList<>(chatLog);
         int shown = chatOpen ? lines.size() : Math.min(keep, lines.size());
         for (int i = 0; i < shown; i++) {
@@ -563,6 +563,8 @@ public final class PlayScreen extends Screen {
             graphics.text(fitted, left, y, 0xFFFFFFFF);
         }
         if (chatOpen) {
+            int y = height - 44;
+            graphics.fill(4, y - 2, width - 8, 18, opacity << 24);
             chatField.render(graphics, System.nanoTime() / 1_000_000_000.0);
         }
     }
