@@ -739,7 +739,8 @@ public final class MainMenuScreen extends Screen {
             PaperDollAnimations.IDLE_MICRO.apply(pose, clock, 0f, 1f, 1f, 1, 1);
             float hologramFlash = 0f;
             float hologramOpacity = 1f;
-            float armReturn = 1f;
+            float clickReturn = 1f;
+            float staticReturn = 1f;
             if (paperDollHologramActive) {
                 // 全息屏姿态：只留头部水平跟随，俯仰锁在低头 45°
                 pose.sway = 0f;
@@ -752,15 +753,30 @@ public final class MainMenuScreen extends Screen {
                 pose.rightLift = 0f;
                 pose.leftLift = 0f;
                 pose.capeSwing = 2.5f;
-                boolean smash = now < paperDollHologramSmashUntil;
+                boolean smash = now < paperDollHologramSmashUntil && !paperDollHologramExiting;
                 float raiseAngle = 90f;
                 if (paperDollHologramExiting) {
-                    float p = Math.max(0f, Math.min(1f,
-                            (float) (now - paperDollHologramExitStart) / 3_500f));
-                    armReturn = 1f - p;
-                    hologramOpacity = armReturn
-                            * (0.35f + 0.65f * Math.abs((float) Math.sin(p * 3.0 * Math.PI)));
-                    hologramFlash = Math.abs((float) Math.sin(p * 3.0 * Math.PI));
+                    float t = (now - paperDollHologramExitStart) / 1000f;
+                    // 1) 点击手先快速落下（0.55s）
+                    float clickP = Math.max(0f, Math.min(1f, t / 0.55f));
+                    clickP = clickP * clickP * (3f - 2f * clickP);
+                    clickReturn = 1f - clickP;
+                    // 2) 手落下后屏幕才开始闪 3 下并淡出（0.55s -> 3.0s）
+                    float screenP = Math.max(0f, Math.min(1f, (t - 0.55f) / 2.45f));
+                    if (t <= 0.55f) {
+                        hologramOpacity = 1f;
+                        hologramFlash = 0f;
+                    } else {
+                        hologramOpacity = (1f - screenP)
+                                * (0.35f + 0.65f * Math.abs((float) Math.sin(
+                                screenP * 3.0 * Math.PI)));
+                        hologramFlash = Math.abs((float) Math.sin(
+                                screenP * 3.0 * Math.PI));
+                    }
+                    // 3) 屏幕完全消失后，静息手再快速落下（3.0s -> 3.4s）
+                    float staticP = Math.max(0f, Math.min(1f, (t - 3.0f) / 0.4f));
+                    staticP = staticP * staticP * (3f - 2f * staticP);
+                    staticReturn = 1f - staticP;
                 }
                 if (smash) {
                     float p = 1f - (paperDollHologramSmashUntil - now) / 320f;
@@ -769,16 +785,16 @@ public final class MainMenuScreen extends Screen {
                 }
                 if (paperDollHologramRaiseSide < 0) {
                     // 点击手前举 90° 后再向上 50°，整体再向下 15°
-                    pose.leftArmSwing = -(raiseAngle + 35f) * armReturn;
-                    pose.leftLift = -12f * armReturn;
+                    pose.leftArmSwing = -(raiseAngle + 35f) * clickReturn;
+                    pose.leftLift = -12f * clickReturn;
                     // 静息手前举 90° 后向下 15°
-                    pose.rightArmSwing = -75f * armReturn;
-                    pose.rightLift = 12f * armReturn;
+                    pose.rightArmSwing = -75f * staticReturn;
+                    pose.rightLift = 12f * staticReturn;
                 } else {
-                    pose.rightArmSwing = -(raiseAngle + 35f) * armReturn;
-                    pose.rightLift = 12f * armReturn;
-                    pose.leftArmSwing = -75f * armReturn;
-                    pose.leftLift = -12f * armReturn;
+                    pose.rightArmSwing = -(raiseAngle + 35f) * clickReturn;
+                    pose.rightLift = 12f * clickReturn;
+                    pose.leftArmSwing = -75f * staticReturn;
+                    pose.leftLift = -12f * staticReturn;
                 }
             } else if (paperDollAuraActive) {
                 double t = (now - paperDollAuraStart) / 1000.0;
@@ -936,7 +952,9 @@ public final class MainMenuScreen extends Screen {
             boolean overPaperDoll = mouseX >= 4 && mouseX < 108
                     && mouseY >= 32 && mouseY < 210;
             if (!overPaperDoll) {
-                if (Math.random() < 0.02) {
+                if (paperDollHologramExiting) {
+                    // 退出动画开始后点击手不再响应砸击
+                } else if (Math.random() < 0.02) {
                     // 2%：红屏并立即结束动作
                     startPaperDollHologramExit(System.currentTimeMillis(), true);
                 } else {
