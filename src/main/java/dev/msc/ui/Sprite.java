@@ -59,6 +59,30 @@ public final class Sprite implements AutoCloseable {
         return id;
     }
 
+    /** 读整张 RGBA 为 ARGB 数组；物品侧面按实际不透明轮廓取色时用。 */
+    public int[] pixels() {
+        if (format != FORMAT_RGBA) {
+            return new int[width * height];
+        }
+        ByteBuffer pixels = allocate(width * height * 4);
+        try {
+            bind();
+            GL11.glGetTexImage(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA,
+                    GL11.GL_UNSIGNED_BYTE, pixels);
+            int[] argb = new int[width * height];
+            for (int i = 0; i < argb.length; i++) {
+                int base = i * 4;
+                argb[i] = ((pixels.get(base + 3) & 0xFF) << 24)
+                        | ((pixels.get(base) & 0xFF) << 16)
+                        | ((pixels.get(base + 1) & 0xFF) << 8)
+                        | (pixels.get(base + 2) & 0xFF);
+            }
+            return argb;
+        } finally {
+            MemoryUtil.memFree(pixels);
+        }
+    }
+
     /** 取单个像素的颜色（0xRRGGBB）；读不到就返回 0x808080。 */
     public int pixelColor(int x, int y) {
         if (format != FORMAT_RGBA || x < 0 || y < 0 || x >= width || y >= height) {

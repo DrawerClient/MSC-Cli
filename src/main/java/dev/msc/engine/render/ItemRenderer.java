@@ -10,6 +10,7 @@ public final class ItemRenderer {
     }
 
     private static final java.util.Map<Integer, int[]> SWORD_BOUNDS = new java.util.HashMap<>();
+    private static final java.util.Map<Integer, int[]> SWORD_PIXELS = new java.util.HashMap<>();
     private static ItemMountSettings.Mount previewMount;
     private static ItemMountSettings.Pose previewPose;
 
@@ -59,12 +60,84 @@ public final class ItemRenderer {
         // 正反两面同贴图同方向；厚度侧边使用紧邻边缘的 1px 贴图条
         swordQuad(x0, y0, z, x1, y1, z, u0, v0, u1, v1);
         swordQuad(x0, y0, -z, x1, y1, -z, u0, v0, u1, v1);
-        swordQuad(x0, y0, -z, x0, y1, z, u0, v0, u0, v1);
-        swordQuad(x1, y0, z, x1, y1, -z, u1, v0, u1, v1);
-        swordQuad(x0, y1, z, x1, y1, -z, u0, v0, u1, v0);
-        swordQuad(x0, y0, -z, x1, y0, z, u0, v1, u1, v1);
+        // 侧面必须沿真实不透明轮廓取色；直接采包围盒边缘会全是透明像素
+        int[] pixels = SWORD_PIXELS.computeIfAbsent(item.textureId(), id -> item.pixels());
+        GL11.glDisable(GL11.GL_TEXTURE_2D);
+        GL11.glColor4f(1f, 1f, 1f, Math.min(1f, opacity));
+        float centerX = (bounds[0] + bounds[2] + 1) / 2f;
+        float centerY = (bounds[1] + bounds[3] + 1) / 2f;
+        GL11.glBegin(GL11.GL_QUADS);
+        for (int py = bounds[1]; py <= bounds[3]; py++) {
+            int left = -1;
+            int right = -1;
+            for (int px = bounds[0]; px <= bounds[2]; px++) {
+                if ((pixels[py * item.width() + px] >>> 24) > 8) {
+                    if (left < 0) left = px;
+                    right = px;
+                }
+            }
+            if (left < 0) continue;
+            float top = (centerY - py) * 0.9f;
+            float bottom = (centerY - py - 1) * 0.9f;
+            int lc = pixels[py * item.width() + left];
+            GL11.glColor4f(((lc >> 16) & 0xFF) / 255f, ((lc >> 8) & 0xFF) / 255f,
+                    (lc & 0xFF) / 255f, Math.min(1f, opacity));
+            float lx = (left - centerX) * 0.9f;
+            sideQuad(lx, top, bottom, z);
+            int rc = pixels[py * item.width() + right];
+            GL11.glColor4f(((rc >> 16) & 0xFF) / 255f, ((rc >> 8) & 0xFF) / 255f,
+                    (rc & 0xFF) / 255f, Math.min(1f, opacity));
+            float rx = (right - centerX + 1) * 0.9f;
+            sideQuad(rx, top, bottom, z);
+        }
+        for (int px = bounds[0]; px <= bounds[2]; px++) {
+            int top = -1;
+            int bottom = -1;
+            for (int py = bounds[1]; py <= bounds[3]; py++) {
+                if ((pixels[py * item.width() + px] >>> 24) > 8) {
+                    if (top < 0) top = py;
+                    bottom = py;
+                }
+            }
+            if (top < 0) continue;
+            float left = (px - centerX) * 0.9f;
+            float right = (px - centerX + 1) * 0.9f;
+            int tc = pixels[top * item.width() + px];
+            GL11.glColor4f(((tc >> 16) & 0xFF) / 255f, ((tc >> 8) & 0xFF) / 255f,
+                    (tc & 0xFF) / 255f, Math.min(1f, opacity));
+            float ty = (centerY - top) * 0.9f;
+            topSideQuad(left, right, ty, z);
+            int bc = pixels[bottom * item.width() + px];
+            GL11.glColor4f(((bc >> 16) & 0xFF) / 255f, ((bc >> 8) & 0xFF) / 255f,
+                    (bc & 0xFF) / 255f, Math.min(1f, opacity));
+            float by = (centerY - bottom - 1) * 0.9f;
+            bottomSideQuad(left, right, by, z);
+        }
+        GL11.glEnd();
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
         GL11.glColor4f(1f, 1f, 1f, 1f);
         GL11.glPopMatrix();
+    }
+
+    private static void sideQuad(float x, float top, float bottom, float z) {
+        GL11.glVertex3f(x, top, -z);
+        GL11.glVertex3f(x, top, z);
+        GL11.glVertex3f(x, bottom, z);
+        GL11.glVertex3f(x, bottom, -z);
+    }
+
+    private static void topSideQuad(float left, float right, float y, float z) {
+        GL11.glVertex3f(left, y, z);
+        GL11.glVertex3f(right, y, z);
+        GL11.glVertex3f(right, y, -z);
+        GL11.glVertex3f(left, y, -z);
+    }
+
+    private static void bottomSideQuad(float left, float right, float y, float z) {
+        GL11.glVertex3f(left, y, -z);
+        GL11.glVertex3f(right, y, -z);
+        GL11.glVertex3f(right, y, z);
+        GL11.glVertex3f(left, y, z);
     }
 
     private static void swordQuad(float x0, float y0, float z0, float x1, float y1, float z1,
