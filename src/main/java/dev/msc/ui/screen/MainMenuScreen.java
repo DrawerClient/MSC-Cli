@@ -728,18 +728,18 @@ public final class MainMenuScreen extends Screen {
                 float raiseAngle = 90f;
                 if (smash) {
                     float p = 1f - (paperDollHologramSmashUntil - now) / 320f;
-                    raiseAngle = 90f - 10f * (float) Math.sin(Math.PI * p);
+                    raiseAngle = 90f - 15f * (float) Math.sin(Math.PI * p);
                     hologramFlash = (float) Math.sin(Math.PI * p);
                 }
                 if (paperDollHologramRaiseSide < 0) {
-                    // 点击手前举 90° 后再向上 50°；按下时 90->80 再回来
-                    pose.leftArmSwing = -(raiseAngle + 50f);
+                    // 点击手前举 90° 后再向上 50°，整体再向下 15°
+                    pose.leftArmSwing = -(raiseAngle + 35f);
                     pose.leftLift = -12f;
                     // 静息手前举 90° 后向下 15°
                     pose.rightArmSwing = -75f;
                     pose.rightLift = 12f;
                 } else {
-                    pose.rightArmSwing = -(raiseAngle + 50f);
+                    pose.rightArmSwing = -(raiseAngle + 35f);
                     pose.rightLift = 12f;
                     pose.leftArmSwing = -75f;
                     pose.leftLift = -12f;
@@ -789,8 +789,8 @@ public final class MainMenuScreen extends Screen {
                     paperDollSlim, paperDollYaw, headYaw, headPitch, pose.headTilt,
                     pose.armSwing, pose.rightArmSwing, pose.leftArmSwing, pose.armTrail,
                     pose.rightLift, pose.leftLift, pose.capeSwing, paperDollHologramActive,
-                    hologramFlash, pose.sway, pose.bob, pose.bodyPitch, pose.legSpread,
-                    width, height);
+                    hologramFlash, paperDollHologramRaiseSide > 0,
+                    pose.sway, pose.bob, pose.bodyPitch, pose.legSpread, width, height);
             drawPaperDollNameplate(graphics);
         }
         drawTitle(graphics);
