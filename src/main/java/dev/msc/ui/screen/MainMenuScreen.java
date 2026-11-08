@@ -585,11 +585,15 @@ public final class MainMenuScreen extends Screen {
         }
         // 离心抬臂做二次平滑：速度先变成目标角度，再慢慢追上，避免拖一下就瞬间弹起
         float inertiaTarget = draggingPaperDoll
-                ? Math.min(90f, paperDollYawSpeed * 0.075f) : 0f;
-        float inertiaEase = draggingPaperDoll ? 0.035f : 0.045f;
+                ? Math.min(90f, 10f + paperDollYawSpeed * 0.30f) : 0f;
+        float inertiaEase = draggingPaperDoll ? 0.06f : 0.045f;
         paperDollInertia += (inertiaTarget - paperDollInertia) * inertiaEase;
         if (paperDollInertia < 0.05f && inertiaTarget == 0f) {
             paperDollInertia = 0f;
+        }
+        if (inertiaTarget >= 89f && paperDollInertia > 86f) {
+            // 指数平滑会无限逼近 90，最后几度直接补上，避免“永远差一点”
+            paperDollInertia = Math.min(90f, paperDollInertia + 0.45f);
         }
         if (paperDollSpecialActive) {
             long now = System.currentTimeMillis();
