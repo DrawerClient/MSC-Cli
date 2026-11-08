@@ -432,6 +432,7 @@ public final class MainMenuScreen extends Screen {
                 if (paperDollHologramSelf && paperDollHologramAutoClicks > 0
                         && now >= paperDollHologramNextAutoClick) {
                     // 角色自己点击：不触发红屏
+                    dev.msc.sound.Sounds.shared().playPaperDollClick();
                     paperDollHologramSmashUntil = now + 320L;
                     paperDollHologramAutoClicks--;
                     paperDollHologramNextAutoClick = now + 350L
@@ -1019,8 +1020,10 @@ public final class MainMenuScreen extends Screen {
             return;
         }
         if (allowRed && Math.random() < 0.02) {
+            dev.msc.sound.Sounds.shared().playPaperDollAlarm();
             startPaperDollHologramExit(System.currentTimeMillis(), true);
         } else {
+            dev.msc.sound.Sounds.shared().playPaperDollClick();
             paperDollHologramSmashUntil = System.currentTimeMillis() + 320L;
         }
     }

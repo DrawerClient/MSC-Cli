@@ -86,6 +86,54 @@ public final class Sounds {
         });
     }
 
+    /** PaperDoll 点击全息屏：绿屏的普通点击声。 */
+    public void playPaperDollClick() {
+        playEffect("paperdoll/click");
+    }
+
+    /** PaperDoll 红屏警报。 */
+    public void playPaperDollAlarm() {
+        playEffect("paperdoll/alarm");
+    }
+
+    private void playEffect(String category) {
+        if (silent()) {
+            return;
+        }
+        double gain = GlobalSettings.shared().loudnessOf(SoundVolume.UI);
+        if (gain <= 0.0005) {
+            return;
+        }
+        List<SoundFiles.Item> items = SoundFiles.list(category);
+        if (items.isEmpty()) {
+            note("sound/" + category + " 中没有音频文件");
+            return;
+        }
+        SoundFiles.Item item = items.get(0);
+        SoundClip clip = decoded.get(item.origin());
+        if (clip == null) {
+            if (unusable.contains(item.origin())) {
+                return;
+            }
+            try {
+                clip = SoundClip.decode(item);
+                decoded.put(item.origin(), clip);
+            } catch (IOException | RuntimeException broken) {
+                unusable.add(item.origin());
+                note(item.name() + ": " + broken.getMessage());
+                return;
+            }
+        }
+        SoundClip ready = clip;
+        oneShot.submit(() -> {
+            try {
+                ready.play(gain);
+            } catch (RuntimeException broken) {
+                note(broken.getMessage());
+            }
+        });
+    }
+
     /**
      * 主界面背景音乐：把 `sound/music/menu` 里的全部洗一遍牌轮着放，轮完再洗一次。
      * 幂等 —— 主界面每次 init 都会调，已经开着就什么都不做。
