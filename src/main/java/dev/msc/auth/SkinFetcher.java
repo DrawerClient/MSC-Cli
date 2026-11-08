@@ -22,8 +22,20 @@ public final class SkinFetcher {
             .followRedirects(HttpClient.Redirect.ALWAYS)
             .build();
 
-    public static Assets fetch(String uuid) throws Exception {
-        Exception last = null;
+    /** 用正版昵称换 UUID；找不到返回 null。 */
+    public static String lookupUuid(String name) throws Exception {
+        String raw = get("https://api.mojang.com/users/profiles/minecraft/"
+                + java.net.URLEncoder.encode(name, StandardCharsets.UTF_8));
+        Matcher matcher = Pattern.compile("\"id\"\\s*:\\s*\"([0-9a-fA-F]{32})\"").matcher(raw);
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
+    /** 把查询到的皮肤写入本地缓存，主界面会直接复用。 */
+    public static void cache(String uuid, Assets assets) {
+        saveCache(uuid, assets);
+    }
+
+    public static Assets fetch(String uuid) throws Exception {        Exception last = null;
         for (int attempt = 0; attempt < 3; attempt++) {
             try {
                 Assets assets = fetchOnce(uuid);

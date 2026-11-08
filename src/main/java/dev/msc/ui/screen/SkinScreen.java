@@ -29,8 +29,7 @@ public final class SkinScreen extends Screen {
             int x = width / 2 - 150 + index * 102;
             final int chosen = index;
             GuiButton button = new GuiButton(x, y, 96, Lang.t("skin.option." + index), () -> {
-                GlobalSettings.shared().setSkinIndex(chosen);
-                init();
+                activate(chosen);
             });
             button.render(graphics, mouseX, mouseY);
         }
@@ -39,14 +38,31 @@ public final class SkinScreen extends Screen {
         done.render(graphics, mouseX, mouseY);
     }
 
+    private void activate(int index) {
+        if (index == 0) {
+            try {
+                java.awt.Desktop.getDesktop().browse(java.net.URI.create(
+                        "https://www.minecraft.net/msaprofile/mygames/editskin"));
+            } catch (Throwable unavailable) {
+                noticeWarn(Lang.t("skin.page.failed"));
+            }
+            return;
+        }
+        if (index == 1) {
+            window.push(new NetworkSkinScreen());
+            return;
+        }
+        GlobalSettings.shared().setSkinIndex(index);
+        init();
+    }
+
     @Override
     public boolean mouseClicked(int mouseX, int mouseY, int button) {
         int y = 124;
         for (int index = 0; index < ICONS.length; index++) {
             int x = width / 2 - 150 + index * 102;
             if (mouseX >= x && mouseX < x + 96 && mouseY >= y && mouseY < y + 20) {
-                GlobalSettings.shared().setSkinIndex(index);
-                init();
+                activate(index);
                 return true;
             }
         }

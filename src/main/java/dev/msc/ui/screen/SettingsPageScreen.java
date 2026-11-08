@@ -40,6 +40,7 @@ public abstract class SettingsPageScreen extends Screen {
 
     protected final RowBlock rows = new RowBlock();
     private GuiButton doneButton;
+    private RowWidget pendingHalf;
     private int panelTop;
     private int panelBottom;
     /** 建这一页时用的语言：从语言选择页回来要按新语言重建，否则按钮停在旧语言上。 */
@@ -57,8 +58,13 @@ public abstract class SettingsPageScreen extends Screen {
     @Override
     protected void init() {
         rows.clear();
+        pendingHalf = null;
         doneButton = new GuiButton(0, 0, RowBlock.WIDE_WIDTH, Lang.t("common.done"), () -> window.pop());
         build();
+        if (pendingHalf != null) {
+            rows.half(pendingHalf);
+            pendingHalf = null;
+        }
         layoutRows();
         builtLocale = Lang.locale();
     }
@@ -83,7 +89,13 @@ public abstract class SettingsPageScreen extends Screen {
 
     /** 单枚占左半格，右边空着（原版音乐页最后那条「声音/语音」）。 */
     protected void addHalf(RowWidget widget) {
-        rows.half(widget);
+        // 连续两个半长控件自动拼成一行：先左后右，避免每枚都单独占左半边
+        if (pendingHalf == null) {
+            pendingHalf = widget;
+        } else {
+            rows.pair(pendingHalf, widget);
+            pendingHalf = null;
+        }
     }
 
     /** 一枚按选项宽度居中的按钮（原版「显示字幕」那一格）。 */
