@@ -127,6 +127,7 @@ public final class MainMenuScreen extends Screen {
     private long paperDollHologramUntil;
     private long paperDollHologramSmashUntil;
     private int paperDollHologramRaiseSide = 1;
+    private float paperDollHologramBaseYaw;
     private GuiButton skinButton;
     private static final String[] SKIN_ICONS = {
             "textures/gui/skin_customization.png",
@@ -416,6 +417,7 @@ public final class MainMenuScreen extends Screen {
             paperDollHologramStart = now;
             paperDollHologramUntil = paperDollHologramWindowUntil;
             paperDollHologramRaiseSide = Math.random() < 0.5 ? -1 : 1;
+            paperDollHologramBaseYaw = paperDollYaw;
             paperDollHologramSmashUntil = 0L;
             System.out.println("[PaperDoll] hologram active until " + paperDollHologramUntil);
             paperDollIdleActive = false;
@@ -722,13 +724,13 @@ public final class MainMenuScreen extends Screen {
                 pose.leftLift = 0f;
                 pose.capeSwing = 2.5f;
                 boolean smash = now < paperDollHologramSmashUntil;
-                float raiseAngle = 145f;
+                float raiseAngle = 90f;
                 if (smash) {
                     float p = 1f - (paperDollHologramSmashUntil - now) / 320f;
-                    raiseAngle = 145f - 10f * (float) Math.sin(Math.PI * p);
+                    raiseAngle = 90f - 10f * (float) Math.sin(Math.PI * p);
                 }
                 if (paperDollHologramRaiseSide < 0) {
-                    // 左手举向全息屏（点击时 145° -> 135° -> 145°），右手向身体正前方抬 90°
+                    // 左手沿体侧举起（点击时 90° -> 80° -> 90°），右手向身体正前方抬 90°
                     pose.leftLift = raiseAngle;
                     pose.rightArmSwing = -90f;
                 } else {
@@ -762,7 +764,13 @@ public final class MainMenuScreen extends Screen {
             float headYaw;
             float headPitch;
             if (paperDollHologramActive) {
-                headYaw = Math.max(-35f, Math.min(35f, (mouseX - 56) * 0.35f));
+                float targetYaw = paperDollHologramBaseYaw
+                        + Math.max(-45f, Math.min(45f, (mouseX - 56) * 0.45f));
+                float diff = (float) Math.IEEEremainder(targetYaw - paperDollYaw, 360.0);
+                // 身体带四肢缓动追上头部朝向
+                paperDollYaw += diff * 0.06f;
+                float local = (float) Math.IEEEremainder(targetYaw - paperDollYaw, 360.0);
+                headYaw = Math.max(-45f, Math.min(45f, local));
                 headPitch = 35f; // 低头 35°（比 45° 抬高 10°）
             } else {
                 headYaw = Math.max(-35f, Math.min(35f, (mouseX - 56) * 0.35f))

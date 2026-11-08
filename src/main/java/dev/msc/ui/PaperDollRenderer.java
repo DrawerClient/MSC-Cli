@@ -184,19 +184,19 @@ public final class PaperDollRenderer {
         // 全息屏压在头部前面，不让深度测试把薄薄一层吃掉
         GL11.glDisable(GL11.GL_DEPTH_TEST);
         // 16:9 悬浮屏，比头略大，贴在脸正前方
-        panelQuad(-6.4f, 24.3f, 6.4f, 31.5f, 6.25f, 0.16f, 0.38f, 0.48f, 0.48f);
+        panelQuad(-6.4f, 24.3f, 6.4f, 31.5f, 7.35f, 0.16f, 0.38f, 0.48f, 0.48f);
         // 边框
-        panelQuad(-6.4f, 24.3f, 6.4f, 24.55f, 6.26f, 0.35f, 0.95f, 1.0f, 0.95f);
-        panelQuad(-6.4f, 31.25f, 6.4f, 31.5f, 6.26f, 0.35f, 0.95f, 1.0f, 0.95f);
-        panelQuad(-6.4f, 24.3f, -6.15f, 31.5f, 6.26f, 0.35f, 0.95f, 1.0f, 0.95f);
-        panelQuad(6.15f, 24.3f, 6.4f, 31.5f, 6.26f, 0.35f, 0.95f, 1.0f, 0.95f);
+        panelQuad(-6.4f, 24.3f, 6.4f, 24.55f, 7.36f, 0.35f, 0.95f, 1.0f, 0.95f);
+        panelQuad(-6.4f, 31.25f, 6.4f, 31.5f, 7.36f, 0.35f, 0.95f, 1.0f, 0.95f);
+        panelQuad(-6.4f, 24.3f, -6.15f, 31.5f, 7.36f, 0.35f, 0.95f, 1.0f, 0.95f);
+        panelQuad(6.15f, 24.3f, 6.4f, 31.5f, 7.36f, 0.35f, 0.95f, 1.0f, 0.95f);
         // 软件界面式的分栏/列表
-        panelQuad(-6.0f, 24.8f, -1.8f, 30.8f, 6.27f, 0.20f, 0.60f, 0.70f, 0.55f);
-        panelQuad(-1.5f, 24.8f, 6.0f, 25.15f, 6.27f, 0.65f, 0.90f, 1.0f, 0.75f);
-        panelQuad(-1.5f, 26.0f, 6.0f, 26.35f, 6.27f, 0.45f, 0.75f, 0.85f, 0.68f);
-        panelQuad(-1.5f, 27.2f, 6.0f, 27.55f, 6.27f, 0.45f, 0.75f, 0.85f, 0.68f);
-        panelQuad(-1.5f, 28.4f, 6.0f, 28.75f, 6.27f, 0.45f, 0.75f, 0.85f, 0.68f);
-        panelQuad(-1.5f, 29.6f, 6.0f, 29.95f, 6.27f, 0.45f, 0.75f, 0.85f, 0.68f);
+        panelQuad(-6.0f, 24.8f, -1.8f, 30.8f, 7.37f, 0.20f, 0.60f, 0.70f, 0.55f);
+        panelQuad(-1.5f, 24.8f, 6.0f, 25.15f, 7.37f, 0.65f, 0.90f, 1.0f, 0.75f);
+        panelQuad(-1.5f, 26.0f, 6.0f, 26.35f, 7.37f, 0.45f, 0.75f, 0.85f, 0.68f);
+        panelQuad(-1.5f, 27.2f, 6.0f, 27.55f, 7.37f, 0.45f, 0.75f, 0.85f, 0.68f);
+        panelQuad(-1.5f, 28.4f, 6.0f, 28.75f, 7.37f, 0.45f, 0.75f, 0.85f, 0.68f);
+        panelQuad(-1.5f, 29.6f, 6.0f, 29.95f, 7.37f, 0.45f, 0.75f, 0.85f, 0.68f);
         GL11.glEnable(GL11.GL_DEPTH_TEST);
         GL11.glColor4f(1f, 1f, 1f, 1f);
         GL11.glEnable(GL11.GL_TEXTURE_2D);
