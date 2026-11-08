@@ -32,14 +32,18 @@ public final class SkinFetcher {
 
     /** 把查询到的皮肤写入本地缓存，主界面会直接复用。 */
     public static void cache(String uuid, Assets assets) {
-        saveCache(uuid, assets);
+        saveCache(uuid, assets, null);
+    }
+
+    public static void cache(String uuid, Assets assets, String name) {
+        saveCache(uuid, assets, name);
     }
 
     public static Assets fetch(String uuid) throws Exception {        Exception last = null;
         for (int attempt = 0; attempt < 3; attempt++) {
             try {
                 Assets assets = fetchOnce(uuid);
-                saveCache(uuid, assets);
+                saveCache(uuid, assets, null);
                 return assets;
             } catch (Exception failure) {
                 last = failure;
@@ -52,12 +56,21 @@ public final class SkinFetcher {
     /** 本地缓存：网络抖一下时模型不消失。 */
     public static Assets loadCached(String uuid) {
         try {
-            Path skin = cacheDir().resolve(uuid + ".png");
+            Path dir = cacheDir();
+            Path skin = dir.resolve(uuid + ".png");
             if (!Files.isRegularFile(skin)) {
-                return null;
+                try (var files = Files.list(dir)) {
+                    skin = files.filter(path -> path.getFileName().toString()
+                                    .endsWith("_" + uuid + ".png"))
+                            .findFirst().orElse(null);
+                }
+                if (skin == null || !Files.isRegularFile(skin)) {
+                    return null;
+                }
             }
-            Path cape = cacheDir().resolve(uuid + ".cape.png");
-            boolean slim = Files.isRegularFile(cacheDir().resolve(uuid + ".slim"));
+            String base = skin.getFileName().toString().replace(".png", "");
+            Path cape = dir.resolve(base + ".cape.png");
+            boolean slim = Files.isRegularFile(dir.resolve(base + ".slim"));
             return new Assets(Files.readAllBytes(skin),
                     Files.isRegularFile(cape) ? Files.readAllBytes(cape) : null, slim);
         } catch (Exception ignored) {
@@ -65,16 +78,19 @@ public final class SkinFetcher {
         }
     }
 
-    private static void saveCache(String uuid, Assets assets) {
+    private static void saveCache(String uuid, Assets assets, String name) {
         try {
             Path dir = cacheDir();
             Files.createDirectories(dir);
-            Files.write(dir.resolve(uuid + ".png"), assets.skin());
+            String prefix = name == null || name.isBlank() ? uuid
+                    : name.replaceAll("[^A-Za-z0-9_-]", "_") + "_" + uuid;
+            Path skin = dir.resolve(prefix + ".png");
+            Files.write(skin, assets.skin());
             if (assets.cape() != null) {
-                Files.write(dir.resolve(uuid + ".cape.png"), assets.cape());
+                Files.write(dir.resolve(prefix + ".cape.png"), assets.cape());
             }
             if (assets.slim()) {
-                Files.writeString(dir.resolve(uuid + ".slim"), "1");
+                Files.writeString(dir.resolve(prefix + ".slim"), "1");
             }
         } catch (Exception ignored) {
             // 缓存只是加速/兜底，写不进去不影响登录

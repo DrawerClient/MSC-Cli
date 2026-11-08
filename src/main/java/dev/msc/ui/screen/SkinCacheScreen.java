@@ -162,7 +162,7 @@ public final class SkinCacheScreen extends Screen {
             Entry entry = entries.get(selected);
             byte[] bytes = Files.readAllBytes(entry.path());
             SkinFetcher.cache(Account.current().uuid(),
-                    new SkinFetcher.Assets(bytes, null, entry.slim()));
+                    new SkinFetcher.Assets(bytes, null, entry.slim()), entry.label());
             notice(Lang.t("cache.used", entry.label()));
         } catch (Exception failure) {
             noticeWarn(Lang.t("cache.loadFailed", failure.getMessage()));
@@ -181,17 +181,17 @@ public final class SkinCacheScreen extends Screen {
         for (int row = first; row < Math.min(entries.size(), first + visible); row++) {
             int y = panelTop + (row - first) * 26;
             if (row == selected) {
-                graphics.fill(panelLeft, y, panelWidth - 10, 26, 0xFF365A7A);
+                graphics.fill(panelLeft + 2, y + 1, panelWidth - 14, 24, 0xFF365A7A);
             }
             Entry entry = entries.get(row);
-            graphics.text(entry.label(), panelLeft + 6, y + 8,
+            graphics.text(entry.label(), panelLeft + 8, y + 8,
                     row == selected ? UiColors.WHITE : UiColors.HINT);
         }
         graphics.endScissor();
         scroll.render(graphics, mouseX, mouseY);
 
         if (skin != null && selected >= 0 && selected < entries.size()) {
-            PaperDollRenderer.render(width / 2 + 8, 94, 150, 300, skin, cape,
+            PaperDollRenderer.render(width / 2 + 8, 50, 150, 260, skin, cape,
                     entries.get(selected).slim(), 25f, 0f, 0f, 0f, 0f, 0f, 0f, 0f,
                     0f, 0f, 2.5f, false, 0f, false, 1, 1f, 0f, 0f, 0f, 0f,
                     width, height);

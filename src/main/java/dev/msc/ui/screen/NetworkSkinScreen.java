@@ -58,8 +58,8 @@ public final class NetworkSkinScreen extends Screen {
         tabSites = new GuiButton(start + (TAB_WIDTH + gap) * 2, TAB_Y, TAB_WIDTH,
                 Lang.t("net.skin.sites"), () -> mode = 2);
 
-        nameField = new GuiTextField(width / 2 - 110, 58, 160, "");
-        queryButton = new GuiButton(width / 2 + 54, 58, 56, Lang.t("net.skin.query"), this::query);
+        nameField = new GuiTextField(16, 64, 160, "");
+        queryButton = new GuiButton(180, 64, 60, Lang.t("net.skin.query"), this::query);
 
         int bottom = height - 30;
         int bw = (width - 16 - 6 * 3) / 4;
@@ -150,10 +150,10 @@ public final class NetworkSkinScreen extends Screen {
                         UiColors.HINT, false);
             }
             if (skin != null && result != null) {
-                PaperDollRenderer.render(10, 96, 150, 300, skin, cape, result.slim(), 25f,
+                PaperDollRenderer.render(width / 2 - 90, 100, 180, 300, skin, cape, result.slim(), 25f,
                         0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 2.5f, false, 0f,
                         false, 1, 1f, 0f, 0f, 0f, 0f, width, height);
-                int tx = width / 2 + 20;
+                int tx = width / 2 + 40;
                 graphics.text("\u00a7e" + Lang.t("net.skin.detail.name", result.name()),
                         tx, 110, UiColors.GOLD);
                 graphics.text("\u00a7e" + Lang.t("net.skin.detail.uuid", result.uuid()),
@@ -209,7 +209,8 @@ public final class NetworkSkinScreen extends Screen {
             return;
         }
         SkinFetcher.cache(Account.current().uuid(),
-                new SkinFetcher.Assets(result.skin(), result.cape(), result.slim()));
+                new SkinFetcher.Assets(result.skin(), result.cape(), result.slim()),
+                result.name());
         notice(Lang.t("net.skin.used", result.name()));
     }
 
