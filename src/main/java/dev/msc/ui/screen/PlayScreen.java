@@ -520,7 +520,9 @@ public final class PlayScreen extends Screen {
             int identity = dev.msc.config.GlobalSettings.shared().focusIdentity();
             if (identity >= 2) {
                 if (line.startsWith("/")) {
-                    result = instance.console(line.substring(1));
+                    result = identity == 3
+                            ? runFocusCommand(line.substring(1))
+                            : instance.console(line.substring(1));
                 } else {
                     String prefix = identity == 3 ? "[FOCUS] " : "[Console] ";
                     String json = "{\"text\":\"" + (prefix + line)
@@ -554,6 +556,59 @@ public final class PlayScreen extends Screen {
             }
         }
         closeChat(true);
+    }
+
+    /** Focus 身份：命令在焦点视角坐标执行；/tp 只移动 Focus 窗口视野。 */
+    private String runFocusCommand(String command) {
+        if (command.startsWith("tp ")) {
+            String handled = focusTeleportCommand(command.substring(3).trim());
+            if (handled != null) {
+                return handled;
+            }
+        }
+        var target = instance.focusTarget();
+        if (target == null || target.playerName() == null || target.playerName().isBlank()) {
+            return instance.console(command);
+        }
+        return instance.console("execute at " + target.playerName() + " run " + command);
+    }
+
+    private String focusTeleportCommand(String args) {
+        String[] parts = args.trim().split("\\s+");
+        if (parts.length == 0) {
+            return "用法：/tp <x> <y> <z> 或 /tp <玩家>";
+        }
+        double[] target = null;
+        if (parts.length == 1) {
+            target = instance.playerPosition(parts[0]);
+            if (target == null) {
+                return "未找到在线玩家：" + parts[0];
+            }
+        } else if (parts.length >= 3) {
+            int base = parts.length - 3;
+            try {
+                target = new double[]{coordinate(parts[base], x), coordinate(parts[base + 1], y),
+                        coordinate(parts[base + 2], z)};
+            } catch (NumberFormatException ignored) {
+                return "坐标格式无效：" + args;
+            }
+        }
+        if (target == null) {
+            return "用法：/tp <x> <y> <z> 或 /tp <玩家>";
+        }
+        x = target[0];
+        y = target[1];
+        z = target[2];
+        instance.noteFocusPose(x, y, z, yaw, pitch);
+        world.requestChunk(floorDiv((int) Math.floor(x), 16), floorDiv((int) Math.floor(z), 16));
+        return String.format("Focus 视野已传送至 (%.2f, %.2f, %.2f)", x, y, z);
+    }
+
+    private static double coordinate(String token, double current) {
+        if (token.startsWith("~")) {
+            return token.length() == 1 ? current : current + Double.parseDouble(token.substring(1));
+        }
+        return Double.parseDouble(token);
     }
 
     private void pollCommandFeedback() {

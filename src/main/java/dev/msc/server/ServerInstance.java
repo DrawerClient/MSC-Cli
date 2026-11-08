@@ -244,6 +244,12 @@ public final class ServerInstance {
         return avatarBotName;
     }
 
+    /** Focus 视角执行 tp 时查询目标玩家坐标。 */
+    public double[] playerPosition(String playerName) {
+        dev.msc.bridge.FocusPlayerControl control = avatarControl;
+        return control == null ? null : control.position(playerName);
+    }
+
     public boolean avatarAttached() {
         var bot = avatarBot;
         return bot != null && bot.attached();

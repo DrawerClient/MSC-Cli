@@ -199,6 +199,12 @@ public final class FocusPlayerControl {
      * 直接改服务端这边的代理玩家位置。只发客户端移动包时，服务端碰撞/纠偏会把代理留在原地，
      * 观感就是 AVT 和 MSC 玩家各站一处；这里在 tick 线程上把代理真正传送到焦点坐标。
      */
+    /** 查询在线玩家当前服务端坐标；找不到返回 null。 */
+    public double[] position(String playerName) {
+        View view = findByName(playerName);
+        return view == null ? null : new double[]{view.x(), view.y(), view.z()};
+    }
+
     public String teleport(String playerName, double x, double y, double z, float yaw, float pitch) {
         return onTick("同步 " + playerName, () -> {
             View view = findByName(playerName);
