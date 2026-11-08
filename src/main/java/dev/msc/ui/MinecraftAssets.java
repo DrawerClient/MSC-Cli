@@ -255,6 +255,13 @@ public final class MinecraftAssets {
                 return Optional.of(new Blob("MSC 内置 msc/" + logicalPath, in.readAllBytes()));
             }
         } catch (IOException unreadable) {
+            // 再试旧路径 /msc/（字体、unifont 仍沿用旧位置）
+        }
+        try (InputStream in = MinecraftAssets.class.getResourceAsStream("/msc/" + logicalPath)) {
+            if (in != null) {
+                return Optional.of(new Blob("MSC 旧路径 msc/" + logicalPath, in.readAllBytes()));
+            }
+        } catch (IOException unreadable) {
             // 再试打包的 1.18 assets
         }
         try (InputStream in = MinecraftAssets.class.getResourceAsStream("/msc/assets/" + logicalPath)) {
