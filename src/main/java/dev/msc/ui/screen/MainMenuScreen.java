@@ -92,6 +92,8 @@ public final class MainMenuScreen extends Screen {
     private String paperDollUuid = "";
     private boolean paperDollRequested;
     private volatile String paperDollError = "";
+    private long paperDollLastClickAt;
+    private boolean paperDollDoubleClick;
     private float paperDollYaw = 40f;
     private boolean draggingPaperDoll;
     private int lastPaperDollMouseX;
@@ -200,9 +202,14 @@ public final class MainMenuScreen extends Screen {
                 GuiButton.FULL_WIDTH - LANGUAGE_WIDTH - 2, Lang.t("menu.settings"),
                 () -> window.push(new SettingsScreen()))
                         .setTooltip(Lang.t("menu.tip.settings")));
-        buttons.add(new GuiButton(left, startY + BUTTON_SPACING * 5,
-                GuiButton.FULL_WIDTH, Lang.t("menu.quit"), this::confirmQuit)
-                        .setDangerTooltip(Lang.t("menu.tip.quit")));
+        buttons.add(new GuiButton(left, startY + BUTTON_SPACING * 5, LANGUAGE_WIDTH,
+                "", () -> window.push(new AccessibilitySettingsScreen()))
+                .setIcon("textures/gui/accessibility.png")
+                .setTooltip(Lang.t("client.accessibility")));
+        buttons.add(new GuiButton(left + LANGUAGE_WIDTH + 2,
+                startY + BUTTON_SPACING * 5, GuiButton.FULL_WIDTH - LANGUAGE_WIDTH - 2,
+                Lang.t("menu.quit"), this::confirmQuit)
+                .setDangerTooltip(Lang.t("menu.tip.quit")));
 
         loggedInAtBuild = Account.current() != null;
         skinIndexAtBuild = GlobalSettings.shared().skinIndex();
@@ -236,12 +243,20 @@ public final class MainMenuScreen extends Screen {
         builtLocale = Lang.locale();
     }
 
+    private boolean paperDollAvailable() {
+        return Account.current() != null || dev.msc.auth.SkinFetcher.avatarAssets() != null;
+    }
+
+    private boolean paperDollContains(int mouseX, int mouseY) {
+        return mouseX >= 0 && mouseX < 120 && mouseY >= 26 && mouseY < 220;
+    }
+
     private void updatePaperDollIdle() {
         if (draggingPaperDoll || paperDollAuraActive || paperDollHologramActive) {
             // 拖拽/特殊抽动/全息屏期间只有头部跟随鼠标，其他待机动作不能抢占
             return;
         }
-        if (paperDollTexture == null || Account.current() == null) {
+        if (paperDollTexture == null || !paperDollAvailable()) {
             paperDollIdleKind = -1;
             paperDollIdleActive = false;
             paperDollNextIdleAt = 0L;
@@ -305,6 +320,21 @@ public final class MainMenuScreen extends Screen {
         paperDollHologramSelf = false;
         paperDollDragDistance = 0;
         draggingPaperDoll = false;
+    }
+
+    private void refreshPaperDoll() {
+        paperDollTexture = null;
+        paperDollCape = null;
+        fetchedPaperDoll = null;
+        paperDollUuid = "";
+        paperDollRequested = false;
+        if (dev.msc.auth.SkinFetcher.avatarAssets() != null) {
+            fetchedPaperDoll = dev.msc.auth.SkinFetcher.avatarAssets();
+            paperDollUuid = "avatar";
+            paperDollRequested = true;
+        } else if (Account.current() != null) {
+            requestPaperDoll(Account.current().uuid());
+        }
     }
 
     private void requestPaperDoll(String uuid) {
@@ -414,7 +444,7 @@ public final class MainMenuScreen extends Screen {
     }
 
     private void noteMainMenuInteraction() {
-        if (Account.current() == null) {
+        if (Account.current() == null && dev.msc.auth.SkinFetcher.avatarAssets() == null) {
             return;
         }
         if (paperDollAuraActive) {
@@ -451,7 +481,7 @@ public final class MainMenuScreen extends Screen {
             return;
         }
         if (paperDollHologramWindowUntil > now && !paperDollAuraActive
-                && !draggingPaperDoll && Account.current() != null) {
+                && !draggingPaperDoll && paperDollAvailable()) {
             paperDollHologramActive = true;
             paperDollHologramStart = now;
             paperDollHologramUntil = paperDollHologramWindowUntil;
@@ -639,6 +669,11 @@ public final class MainMenuScreen extends Screen {
 
     @Override
     public boolean mouseReleased(int mouseX, int mouseY, int button) {
+        if (paperDollDoubleClick) {
+            paperDollDoubleClick = false;
+            draggingPaperDoll = false;
+            return true;
+        }
         if (draggingPaperDoll && button == 0) {
             long now = System.currentTimeMillis();
             // 只有“按下-松开”没有明显位移才算点击；拖动过就不触发动作
@@ -683,7 +718,7 @@ public final class MainMenuScreen extends Screen {
     }
 
     private void triggerPaperDollAction() {
-        if (paperDollTexture == null || Account.current() == null) {
+        if (paperDollTexture == null || !paperDollAvailable()) {
             return;
         }
         int picked = (int) (Math.random() * 8);
@@ -1052,21 +1087,29 @@ public final class MainMenuScreen extends Screen {
     @Override
     public boolean mouseClicked(int mouseX, int mouseY, int button) {
         if (paperDollHologramActive) {
-            boolean overPaperDoll = mouseX >= 4 && mouseX < 108
-                    && mouseY >= 32 && mouseY < 210;
+            boolean overPaperDoll = paperDollContains(mouseX, mouseY);
             // 点纸娃娃和点屏幕外都触发点击手；按钮仍然继续接收点击
             triggerHologramClick(true);
             if (overPaperDoll) {
                 return true;
             }
         }
-        if (paperDollTexture != null && (Account.current() != null
-                || dev.msc.auth.SkinFetcher.avatarAssets() != null) && button == 0
-                && mouseX >= 4 && mouseX < 108 && mouseY >= 32 && mouseY < 210) {
+        if (paperDollTexture != null && paperDollAvailable() && button == 0
+                && paperDollContains(mouseX, mouseY)) {
             if (paperDollAuraActive) {
                 // 特殊抽动动画一旦触发，本轮不能被再次拖拽打断
                 return true;
             }
+            long clickNow = System.currentTimeMillis();
+            if (clickNow - paperDollLastClickAt < 350L
+                    && clickNow - paperDollLastClickAt > 40L) {
+                paperDollLastClickAt = clickNow;
+                paperDollDoubleClick = true;
+                draggingPaperDoll = false;
+                refreshPaperDoll();
+                return true;
+            }
+            paperDollLastClickAt = clickNow;
             draggingPaperDoll = true;
             paperDollNearMaxMs = 0L;
             paperDollNearMaxSample = 0L;

@@ -142,8 +142,6 @@ public final class NetworkSkinScreen extends Screen {
             button.render(graphics, mouseX, mouseY);
         }
         if (mode == 0) {
-            graphics.textCentered("\u00a7e" + Lang.t("net.skin.nameLabel"), width / 2, 40, 8,
-                    UiColors.GOLD, true);
             nameField.render(graphics, mouseX, mouseY);
             if (nameField.value().isEmpty()) {
                 graphics.text(Lang.t("net.skin.placeholder"), 20, 69, 0xFF808080);
