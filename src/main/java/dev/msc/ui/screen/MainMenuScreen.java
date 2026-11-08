@@ -94,6 +94,9 @@ public final class MainMenuScreen extends Screen {
     private volatile String paperDollError = "";
     private long paperDollLastClickAt;
     private boolean paperDollDoubleClick;
+    private Sprite paperDollSword;
+    private float paperDollSwordOpacity;
+    private long paperDollSwordSampleAt;
     private float paperDollYaw = 40f;
     private boolean draggingPaperDoll;
     private int lastPaperDollMouseX;
@@ -748,6 +751,28 @@ public final class MainMenuScreen extends Screen {
                 paperDollYawSpeed = 0f;
             }
         }
+        long swordNow = System.currentTimeMillis();
+        long swordDelta = paperDollSwordSampleAt == 0L ? 0L
+                : Math.max(0L, swordNow - paperDollSwordSampleAt);
+        paperDollSwordSampleAt = swordNow;
+        if (paperDollTexture != null) {
+            if (paperDollSword == null) {
+                paperDollSword = dev.msc.ui.UiTextures
+                        .texture("textures/item/iron_sword.png").orElse(null);
+            }
+            if (paperDollAuraActive) {
+                // aura 期间保持铁剑，退出淡出时再随 taper 消失
+            } else if (draggingPaperDoll && paperDollInertia >= 85f) {
+                paperDollSwordOpacity = Math.min(1f,
+                        paperDollSwordOpacity + swordDelta / 5_000f);
+            } else if (paperDollInertia < 85f) {
+                paperDollSwordOpacity = Math.max(0f,
+                        paperDollSwordOpacity - swordDelta / 5_000f);
+                if (paperDollInertia < 5f) {
+                    paperDollSwordOpacity = 0f;
+                }
+            }
+        }
         // 离心抬臂做二次平滑：速度先变成目标角度，再慢慢追上，避免拖一下就瞬间弹起
         // 上升速度随持续拖拽时间逐渐提高：一开始只轻轻抬，越转越快
         long dragForNow = paperDollDragStartedAt == 0L
@@ -931,12 +956,19 @@ public final class MainMenuScreen extends Screen {
                 headPitch = Math.max(-20f, Math.min(20f, (mouseY - 80) * 0.25f))
                         + pose.headPitchOffset;
             }
+            float swordOpacity = paperDollSwordOpacity;
+            if (paperDollAuraActive) {
+                long remaining = paperDollAuraDuration - (now - paperDollAuraStart);
+                float taper = Math.max(0f, Math.min(1f, remaining / 3_000f));
+                swordOpacity *= taper * taper;
+            }
             PaperDollRenderer.render(8, 36, 96, 170, paperDollTexture, paperDollCape,
                     paperDollSlim, paperDollYaw, headYaw, headPitch, pose.headTilt,
                     pose.armSwing, pose.rightArmSwing, pose.leftArmSwing, pose.armTrail,
                     pose.rightLift, pose.leftLift, pose.capeSwing, paperDollHologramActive,
                     hologramFlash, paperDollHologramRed,
                     -paperDollHologramRaiseSide, hologramOpacity,
+                    paperDollSword, paperDollHologramActive ? 0f : swordOpacity,
                     pose.sway, pose.bob, pose.bodyPitch, pose.legSpread, width, height);
             drawPaperDollNameplate(graphics);
         }

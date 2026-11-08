@@ -14,6 +14,7 @@ public final class PaperDollRenderer {
                               float rightLift, float leftLift, float capeSwing,
                               boolean hologram, float hologramFlash, boolean hologramFlashRed,
                               int hologramSide, float hologramOpacity,
+                              Sprite sword, float swordOpacity,
                               float sway, float bob, float bodyPitch, float legSpread,
                               int screenWidth, int screenHeight) {
         if (skin == null) {
@@ -90,11 +91,15 @@ public final class PaperDollRenderer {
         GL11.glPushMatrix();
         armTransform(-5, armSwing + rightArmSwing + armTrail, rightLift);
         box(-armEdge, 12, -2, -4, 24, 2, 40, 16, false, 64, texH);
+        drawSword(sword, swordOpacity, (-armEdge - 4) / 2f);
+        skin.bind();
         GL11.glPopMatrix();
         // leftArm：skinview3d 用独立的左侧 UV [32,48]，不是右侧 mirror
         GL11.glPushMatrix();
         armTransform(5, -armSwing + leftArmSwing + armTrail, leftLift);
         box(4, 12, -2, armEdge, 24, 2, 32, 48, false, 64, texH);
+        drawSword(sword, swordOpacity, (4 + armEdge) / 2f);
+        skin.bind();
         GL11.glPopMatrix();
 
         // 外套上半身
@@ -261,6 +266,40 @@ public final class PaperDollRenderer {
         GL11.glVertex3f(x1, y0, z);
         GL11.glVertex3f(x1, y1, z);
         GL11.glVertex3f(x0, y1, z);
+        GL11.glEnd();
+    }
+
+    private static void drawSword(Sprite sword, float opacity, float centerX) {
+        if (sword == null || opacity <= 0.01f) {
+            return;
+        }
+        sword.bind();
+        GL11.glColor4f(1f, 1f, 1f, Math.min(1f, opacity));
+        float x0 = centerX - 2f;
+        float x1 = centerX + 2f;
+        float y0 = 1f;
+        float y1 = 12f;
+        float z = 0.55f;
+        // 正反两面同贴图；厚度 1px 的侧边用深灰近似材质边缘
+        swordQuad(x0, y0, z, x1, y1, z, true);
+        swordQuad(x1, y0, -z, x0, y1, -z, true);
+        GL11.glColor4f(0.25f, 0.25f, 0.28f, Math.min(1f, opacity));
+        swordQuad(x0, y0, -z, x0, y1, z, true);
+        swordQuad(x1, y0, z, x1, y1, -z, true);
+        GL11.glColor4f(1f, 1f, 1f, 1f);
+    }
+
+    private static void swordQuad(float x0, float y0, float z0, float x1, float y1, float z1,
+                                  boolean textured) {
+        GL11.glBegin(GL11.GL_QUADS);
+        GL11.glTexCoord2f(0f, 1f);
+        GL11.glVertex3f(x0, y0, z0);
+        GL11.glTexCoord2f(1f, 1f);
+        GL11.glVertex3f(x1, y0, z1);
+        GL11.glTexCoord2f(1f, 0f);
+        GL11.glVertex3f(x1, y1, z1);
+        GL11.glTexCoord2f(0f, 0f);
+        GL11.glVertex3f(x0, y1, z0);
         GL11.glEnd();
     }
 
