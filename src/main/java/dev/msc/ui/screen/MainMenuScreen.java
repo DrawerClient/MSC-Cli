@@ -1015,16 +1015,28 @@ public final class MainMenuScreen extends Screen {
         paperDollIdleActive = false;
     }
 
-    private void triggerHologramClick(boolean allowRed) {
+    private boolean canHologramClick(long now) {
         if (!paperDollHologramActive || paperDollHologramExiting) {
+            return false;
+        }
+        if (paperDollHologramSelf) {
+            // 等弹性抬手完全结束（约 2.9s）后才允许点击
+            return now - paperDollHologramSelfStart >= 2_900L;
+        }
+        return now - paperDollHologramStart >= 500L;
+    }
+
+    private void triggerHologramClick(boolean allowRed) {
+        long now = System.currentTimeMillis();
+        if (!canHologramClick(now)) {
             return;
         }
         if (allowRed && Math.random() < 0.02) {
             dev.msc.sound.Sounds.shared().playPaperDollAlarm();
-            startPaperDollHologramExit(System.currentTimeMillis(), true);
+            startPaperDollHologramExit(now, true);
         } else {
             dev.msc.sound.Sounds.shared().playPaperDollClick();
-            paperDollHologramSmashUntil = System.currentTimeMillis() + 320L;
+            paperDollHologramSmashUntil = now + 320L;
         }
     }
 

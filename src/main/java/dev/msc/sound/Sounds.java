@@ -52,6 +52,8 @@ public final class Sounds {
         return thread;
     });
     private volatile boolean musicWanted;
+    private final java.util.concurrent.atomic.AtomicLong oneShotGeneration =
+            new java.util.concurrent.atomic.AtomicLong();
     private volatile boolean audioUsable = true;
     private volatile boolean probed;
     private int menuCount;
@@ -77,13 +79,16 @@ public final class Sounds {
         if (clip == null) {
             return;
         }
-        oneShot.submit(() -> {
-            try {
-                clip.play(gain);
-            } catch (RuntimeException broken) {
-                note(broken.getMessage());
-            }
-        });
+        long generation = oneShotGeneration.incrementAndGet();
+        oneShot.submit(() -> playOneShot(clip, gain, generation));
+    }
+
+    private void playOneShot(SoundClip clip, double gain, long generation) {
+        try {
+            clip.play(gain, () -> generation != oneShotGeneration.get());
+        } catch (RuntimeException broken) {
+            note(broken.getMessage());
+        }
     }
 
     /** PaperDoll 点击全息屏：绿屏的普通点击声。 */
@@ -125,13 +130,8 @@ public final class Sounds {
             }
         }
         SoundClip ready = clip;
-        oneShot.submit(() -> {
-            try {
-                ready.play(gain);
-            } catch (RuntimeException broken) {
-                note(broken.getMessage());
-            }
-        });
+        long generation = oneShotGeneration.incrementAndGet();
+        oneShot.submit(() -> playOneShot(ready, gain, generation));
     }
 
     /**
