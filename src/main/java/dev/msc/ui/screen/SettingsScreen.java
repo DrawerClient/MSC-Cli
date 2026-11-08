@@ -19,8 +19,7 @@ public final class SettingsScreen extends SettingsPageScreen {
                         .setTooltip(Lang.t("settings.tip.resourcePacks")),
                 option(Lang.t("settings.storage"), () -> window.push(new StorageScreen()))
                         .setTooltip(Lang.t("settings.tip.storage")));
-        var skin = option(Lang.t("settings.skin"), null);
-        skin.setEnabled(false);
+        var skin = option(Lang.t("settings.skin"), () -> window.push(new SkinScreen()));
         addPair(skin,
                 option(Lang.t("settings.sound"), () -> window.push(new MenuMusicSettingsScreen()))
                         .setTooltip(Lang.t("settings.tip.sound")));

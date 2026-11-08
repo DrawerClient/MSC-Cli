@@ -24,7 +24,7 @@ import dev.msc.ui.UiColors;
 
 /** 网络皮肤：按正版昵称查询、预览、缓存并设为主界面 PaperDoll。 */
 public final class NetworkSkinScreen extends Screen {
-    private static final int TAB_Y = 20;
+    private static final int TAB_Y = 26;
     private static final int TAB_WIDTH = 128;
 
     private GuiTextField nameField;
@@ -53,17 +53,17 @@ public final class NetworkSkinScreen extends Screen {
         int total = TAB_WIDTH * 3 + gap * 2;
         int start = width / 2 - total / 2;
         tabProfile = new GuiButton(start, TAB_Y, TAB_WIDTH, Lang.t("net.skin.profile"), () -> mode = 0);
-        tabCache = new GuiButton(start + TAB_WIDTH + gap, TAB_Y, TAB_WIDTH, Lang.t("net.skin.cache"),
-                () -> mode = 1);
+        tabCache = new GuiButton(start + TAB_WIDTH + gap, TAB_Y, TAB_WIDTH,
+                Lang.t("net.skin.cache"), () -> window.push(new SkinCacheScreen()));
         tabSites = new GuiButton(start + (TAB_WIDTH + gap) * 2, TAB_Y, TAB_WIDTH,
                 Lang.t("net.skin.sites"), () -> mode = 2);
 
-        nameField = new GuiTextField(width / 2 - 110, 52, 160, "");
-        queryButton = new GuiButton(width / 2 + 54, 52, 56, Lang.t("net.skin.query"), this::query);
+        nameField = new GuiTextField(width / 2 - 110, 58, 160, "");
+        queryButton = new GuiButton(width / 2 + 54, 58, 56, Lang.t("net.skin.query"), this::query);
 
-        int bottom = height - 58;
-        int bw = 104;
-        int bx = width / 2 - (bw * 4 + 6 * 3) / 2;
+        int bottom = height - 30;
+        int bw = (width - 16 - 6 * 3) / 4;
+        int bx = 8;
         downloadButton = new GuiButton(bx, bottom, bw, Lang.t("net.skin.download"), this::download);
         downloadOpenButton = new GuiButton(bx + bw + 6, bottom, bw, Lang.t("net.skin.downloadOpen"),
                 this::downloadOpen);
@@ -135,7 +135,7 @@ public final class NetworkSkinScreen extends Screen {
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, double seconds) {
         renderDirtBackground(graphics);
-        graphics.textCentered(Lang.t("net.skin.title"), width / 2, 4, 8,
+        graphics.textCentered(Lang.t("net.skin.title"), width / 2, 10, 8,
                 UiColors.WHITE, true);
         for (GuiButton button : new GuiButton[]{tabProfile, tabCache, tabSites}) {
             button.render(graphics, mouseX, mouseY);
