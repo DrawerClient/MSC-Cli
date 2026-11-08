@@ -534,7 +534,7 @@ public final class MainMenuScreen extends Screen {
             // 只有“按下-松开”没有明显位移才算点击；拖动过就不触发动作
             if (paperDollDragDistance < 4 && now - paperDollPressAt < 500L) {
                 triggerPaperDollAction();
-            } else if (paperDollNearMaxMs >= 10_000L) {
+            } else if (paperDollNearMaxMs >= 5_000L) {
                 startPaperDollSpecial(paperDollNearMaxMs, now);
             }
         }
@@ -550,7 +550,7 @@ public final class MainMenuScreen extends Screen {
     private void startPaperDollSpecial(long duration, long now) {
         paperDollSpecialActive = true;
         paperDollSpecialStart = now;
-        paperDollSpecialDuration = Math.max(10_000L, duration);
+        paperDollSpecialDuration = Math.max(5_000L, duration);
         paperDollSpecialSpinDirection = paperDollLastSpinDirection;
         paperDollSpecialSpinSpeed = Math.max(220f, Math.min(720f, paperDollYawSpeed));
         paperDollSpecialSpinSpeed = Math.min(720f, paperDollSpecialSpinSpeed);
