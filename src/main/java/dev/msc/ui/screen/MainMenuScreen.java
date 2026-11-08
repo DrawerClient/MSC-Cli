@@ -99,6 +99,8 @@ public final class MainMenuScreen extends Screen {
     private long paperDollNextIdleAt;
     private int paperDollIdleDirection = 1;
     private int paperDollRaiseSide = 1;
+    /** 0 = 这次动作不做整体左右摆动；否则是 -1..1 的幅度系数。 */
+    private float paperDollBodySway;
     private long paperDollPressAt;
     private int paperDollPressX;
     private int paperDollPressY;
@@ -225,6 +227,7 @@ public final class MainMenuScreen extends Screen {
             paperDollIdleKind = (int) (Math.random() * 7);
             paperDollIdleDirection = Math.random() < 0.5 ? -1 : 1;
             paperDollRaiseSide = Math.random() < 0.5 ? -1 : 1;
+            paperDollBodySway = randomBodySway();
             paperDollIdleActive = true;
             paperDollIdleStart = now;
             paperDollIdleDuration = 2_600L + (long) (Math.random() * 1_800L);
@@ -244,6 +247,7 @@ public final class MainMenuScreen extends Screen {
         paperDollIdleKind = -1;
         paperDollIdleDirection = 1;
         paperDollRaiseSide = 1;
+        paperDollBodySway = 0f;
         paperDollIdleActive = false;
         paperDollNextIdleAt = 0L;
         paperDollYawSpeed = 0f;
@@ -518,6 +522,11 @@ public final class MainMenuScreen extends Screen {
         return super.mouseReleased(mouseX, mouseY, button);
     }
 
+    private static float randomBodySway() {
+        // 一半概率完全不摆，一半概率在 -1..1（含 0）之间随机
+        return Math.random() < 0.5 ? 0f : (float) (Math.random() * 2.0 - 1.0);
+    }
+
     private void triggerPaperDollAction() {
         if (paperDollTexture == null || Account.current() == null) {
             return;
@@ -525,6 +534,7 @@ public final class MainMenuScreen extends Screen {
         paperDollIdleKind = (int) (Math.random() * 7);
         paperDollIdleDirection = Math.random() < 0.5 ? -1 : 1;
         paperDollRaiseSide = Math.random() < 0.5 ? -1 : 1;
+        paperDollBodySway = randomBodySway();
         paperDollIdleActive = true;
         paperDollIdleStart = System.currentTimeMillis();
         paperDollIdleDuration = 2_600L + (long) (Math.random() * 1_800L);
@@ -590,7 +600,7 @@ public final class MainMenuScreen extends Screen {
                 envelope *= envelope;
                 switch (paperDollIdleKind) {
                     case 0 -> {
-                        sway = paperDollIdleDirection
+                        sway = paperDollBodySway
                                 * (float) Math.sin(elapsed * 1.5) * 3.5f * envelope;
                         bob = (float) Math.sin(elapsed * 1.5) * 0.35f * envelope;
                     }
@@ -630,16 +640,16 @@ public final class MainMenuScreen extends Screen {
                         // 伸懒腰：双臂向两侧上方举起，身体轻微后仰
                         rightLift = -155f * envelope;
                         leftLift = 155f * envelope;
-                        sway = paperDollIdleDirection
+                        sway = paperDollBodySway
                                 * (float) Math.sin(elapsed * 1.2) * 2f * envelope;
                         bob = 0.6f * envelope;
                     }
                     case 6 -> headTilt = paperDollIdleDirection * 18f * envelope; // 歪头
                     default -> {
                         // 双腿微分开、身体前倾，双臂垂在身侧随风轻摆
-                        bodyPitch = paperDollIdleDirection * 12f * envelope;
+                        bodyPitch = paperDollBodySway * 12f * envelope;
                         legSpread = 7f * envelope;
-                        sway = paperDollIdleDirection * 2f * envelope;
+                        sway = paperDollBodySway * 2f * envelope;
                         armSwing = (float) Math.sin(elapsed * 1.8) * 6f * envelope;
                         rightLift = (float) Math.sin(elapsed * 1.3) * -2f * envelope;
                         leftLift = (float) Math.sin(elapsed * 1.3) * 2f * envelope;
