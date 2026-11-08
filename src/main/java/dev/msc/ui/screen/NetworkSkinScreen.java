@@ -152,7 +152,7 @@ public final class NetworkSkinScreen extends Screen {
                         UiColors.GOLD, false);
             }
             if (skin != null && result != null) {
-                PaperDollRenderer.render(width / 2 - 90, 100, 180, 300, skin, cape, result.slim(), 25f,
+                PaperDollRenderer.render(width / 2 - 80, 40, 160, 165, skin, cape, result.slim(), 25f,
                         0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 2.5f, false, 0f,
                         false, 1, 1f, 0f, 0f, 0f, 0f, width, height);
                 int tx = width / 2 + 40;

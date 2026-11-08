@@ -28,8 +28,7 @@ public final class SettingsScreen extends SettingsPageScreen {
                 option(Lang.t("settings.controls"), () -> window.push(new ControlsScreen()))
                         .setTooltip(Lang.t("settings.tip.controls")));
         // 语言按钮上的字看不出当前是哪一种，所以把读数挂在它的 tips 上：这一页唯一看不出状态的项就是它
-        var chat = option(Lang.t("settings.chat"), null);
-        chat.setEnabled(false);
+        var chat = option(Lang.t("settings.chat"), () -> window.push(new ChatSettingsScreen()));
         addPair(option(Lang.t("settings.language"), () -> window.push(new LanguageScreen()))
                         .setTooltip(Lang.t("settings.language.now",
                                 Lang.displayName(GlobalSettings.shared().language()))),

@@ -27,6 +27,8 @@ repositories {
 dependencies {
     // 宿主要在类加载时改服务端字节码（见 dev.msc.agent.ExitPatch）；以后的特权桥接插件也用它
     implementation 'org.ow2.asm:asm:9.9.1'
+    // 主界面白噪音素材是 MP3，Java 自带 SPI 不解；JLayer 提供 MP3 解码
+    implementation files('libs/jlayer-1.0.1.jar')
 
     // 界面：GLFW 开窗 + OpenGL 画控件 + stb（贴图与 TrueType 字形图集，中文按钮靠它）
     def lwjglVersion = '3.4.3'

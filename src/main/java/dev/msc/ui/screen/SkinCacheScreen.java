@@ -190,7 +190,7 @@ public final class SkinCacheScreen extends Screen {
         scroll.render(graphics, mouseX, mouseY);
 
         if (skin != null && selected >= 0 && selected < entries.size()) {
-            PaperDollRenderer.render(width / 2 + 8, 50, 150, 260, skin, cape,
+            PaperDollRenderer.render(width / 2 + 8, 20, 140, 180, skin, cape,
                     entries.get(selected).slim(), 25f, 0f, 0f, 0f, 0f, 0f, 0f, 0f,
                     0f, 0f, 2.5f, false, 0f, false, 1, 1f, 0f, 0f, 0f, 0f,
                     width, height);

@@ -36,6 +36,7 @@ public final class GlobalSettings {
             Map.entry("attack", 1000), Map.entry("break", 1000),
             Map.entry("use", 1001), Map.entry("place", 1001),
             Map.entry("debugInfo", 292), Map.entry("avatarManager", 295),
+            Map.entry("chat", 84), Map.entry("command", 47),
             // 1000 + GLFW_MOUSE_BUTTON_MIDDLE：鼠标键在键位表里也用整数存
             Map.entry("hotbarCycle", 1002));
     private static final GlobalSettings SHARED = load();
@@ -92,6 +93,9 @@ public final class GlobalSettings {
     private boolean paperDollSounds = true;
     /** 主界面白噪音（预留）。 */
     private boolean whiteNoise = false;
+    private int whiteNoiseVolume = 80;
+    private int chatKeepCount = 10;
+    private int chatOpacity = 50;
     private int skinIndex;
     private boolean touchscreen;
     private boolean autoJump = true;
@@ -184,6 +188,12 @@ public final class GlobalSettings {
                 properties.getProperty("paperDollSounds", "true"));
         settings.whiteNoise = Boolean.parseBoolean(
                 properties.getProperty("whiteNoise", "false"));
+        settings.whiteNoiseVolume = integer(properties.getProperty("whiteNoiseVolume", "80"),
+                80, 0, 200);
+        settings.chatKeepCount = integer(properties.getProperty("chatKeepCount", "10"),
+                10, 0, 50);
+        settings.chatOpacity = integer(properties.getProperty("chatOpacity", "50"),
+                50, 0, 100);
         settings.skinIndex = integer(properties.getProperty("skinIndex", "0"), 0, 0, 2);
         settings.touchscreen = Boolean.parseBoolean(properties.getProperty("touchscreen", "false"));
         settings.autoJump = Boolean.parseBoolean(properties.getProperty("autoJump", "true"));
@@ -243,6 +253,9 @@ public final class GlobalSettings {
         properties.setProperty("clientEffects", Boolean.toString(clientEffects));
         properties.setProperty("paperDollSounds", Boolean.toString(paperDollSounds));
         properties.setProperty("whiteNoise", Boolean.toString(whiteNoise));
+        properties.setProperty("whiteNoiseVolume", Integer.toString(whiteNoiseVolume));
+        properties.setProperty("chatKeepCount", Integer.toString(chatKeepCount));
+        properties.setProperty("chatOpacity", Integer.toString(chatOpacity));
         properties.setProperty("skinIndex", Integer.toString(skinIndex));
         properties.setProperty("touchscreen", Boolean.toString(touchscreen));
         properties.setProperty("autoJump", Boolean.toString(autoJump));
@@ -546,6 +559,33 @@ public final class GlobalSettings {
 
     public void setWhiteNoise(boolean value) {
         whiteNoise = value;
+        save();
+    }
+
+    public int whiteNoiseVolume() {
+        return whiteNoiseVolume;
+    }
+
+    public void setWhiteNoiseVolume(int value) {
+        whiteNoiseVolume = Math.max(0, Math.min(200, value));
+        save();
+    }
+
+    public int chatKeepCount() {
+        return chatKeepCount;
+    }
+
+    public void setChatKeepCount(int value) {
+        chatKeepCount = Math.max(0, Math.min(50, value));
+        save();
+    }
+
+    public int chatOpacity() {
+        return chatOpacity;
+    }
+
+    public void setChatOpacity(int value) {
+        chatOpacity = Math.max(0, Math.min(100, value));
         save();
     }
 

@@ -35,6 +35,10 @@ public final class SoundSettingsScreen extends SettingsPageScreen {
                 waitingSlider(Lang.t("sound.ambient"), SoundVolume.AMBIENT, waiting));
         addHalf(waitingSlider(Lang.t("sound.voice"), SoundVolume.VOICE, waiting));
         GlobalSettings shared = GlobalSettings.shared();
+        addSlider(Lang.t("sound.whiteNoiseVolume"), 0, 200, 1, shared.whiteNoiseVolume(),
+                value -> Integer.toString((int) Math.round(value)),
+                value -> shared.setWhiteNoiseVolume((int) Math.round(value)))
+                .setTooltip(Lang.t("sound.tip.whiteNoiseVolume"));
         subtitlesButton = addButtonCentered("-", () -> shared.setSubtitles(!shared.subtitles()))
                 .setTooltip(Lang.t("sound.tip.subtitles"));
         notice(Sounds.shared().describe());

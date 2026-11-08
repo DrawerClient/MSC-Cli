@@ -29,7 +29,8 @@ public final class ControlsScreen extends SettingsPageScreen {
     private static final List<String> DEBUG_ACTIONS = List.of("debugInfo", "avatarManager");
     private static final List<String> GUI_ACTIONS =
             List.of("hotbar1", "hotbar2", "hotbar3", "hotbar4", "hotbar5", "hotbar6",
-                    "hotbar7", "hotbar8", "hotbar9", "hotbarCycle", "inventory");
+                    "hotbar7", "hotbar8", "hotbar9", "hotbarCycle", "inventory",
+                    "chat", "command");
 
     private final GlobalSettings settings = GlobalSettings.shared();
     private String listening;

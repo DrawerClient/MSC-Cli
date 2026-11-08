@@ -52,6 +52,8 @@ public final class Sounds {
         return thread;
     });
     private volatile boolean musicWanted;
+    private volatile boolean whiteNoiseWanted;
+    private Thread whiteNoiseThread;
     private final java.util.concurrent.atomic.AtomicLong oneShotGeneration =
             new java.util.concurrent.atomic.AtomicLong();
     private volatile boolean audioUsable = true;
@@ -156,6 +158,55 @@ public final class Sounds {
 
     public void stopMenuMusic() {
         musicWanted = false;
+    }
+
+    /** 主界面白噪音：开关和音量都读全局设置，随机淡入淡出播放。 */
+    public void updateWhiteNoise() {
+        if (silent() || !GlobalSettings.shared().whiteNoise()) {
+            whiteNoiseWanted = false;
+            return;
+        }
+        if (!whiteNoiseWanted) {
+            whiteNoiseWanted = true;
+            whiteNoiseThread = new Thread(this::whiteNoiseLoop, "MSC 白噪音");
+            whiteNoiseThread.setDaemon(true);
+            whiteNoiseThread.start();
+        }
+    }
+
+    private void whiteNoiseLoop() {
+        try {
+            probe();
+            while (whiteNoiseWanted) {
+                List<SoundFiles.Item> items = SoundFiles.list("whitenoise/menu");
+                if (items.isEmpty()) {
+                    note("sound/whitenoise/menu 中没有音频文件");
+                    return;
+                }
+                Collections.shuffle(items, random);
+                for (SoundFiles.Item item : items) {
+                    if (!whiteNoiseWanted) {
+                        return;
+                    }
+                    SoundClip clip;
+                    try {
+                        clip = SoundClip.decode(item);
+                    } catch (IOException | RuntimeException broken) {
+                        note(item.name() + ": " + broken.getMessage());
+                        continue;
+                    }
+                    try {
+                        double gain = GlobalSettings.shared().whiteNoiseVolume() / 100.0
+                                * GlobalSettings.shared().loudnessOf(SoundVolume.MASTER);
+                        clip.play(gain, () -> !whiteNoiseWanted, 2.0);
+                    } catch (RuntimeException broken) {
+                        note(broken.getMessage());
+                    }
+                }
+            }
+        } finally {
+            whiteNoiseWanted = false;
+        }
     }
 
     private void musicLoop() {

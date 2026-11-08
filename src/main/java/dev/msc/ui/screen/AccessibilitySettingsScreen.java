@@ -41,6 +41,16 @@ public final class AccessibilitySettingsScreen extends SettingsPageScreen {
                 () -> shared.setWhiteNoise(!shared.whiteNoise())));
         addHalf(toggle("access.effects.panorama", shared.panorama(),
                 () -> shared.setPanorama(!shared.panorama())));
+        GuiSlider keep = optionSlider(Lang.t("chat.keep"), 0, 50, 5, shared.chatKeepCount(),
+                value -> Integer.toString((int) Math.round(value)),
+                value -> shared.setChatKeepCount((int) Math.round(value)));
+        keep.setTooltip(Lang.t("chat.tip.keep"));
+        addHalf(keep);
+        GuiSlider opacity = optionSlider(Lang.t("chat.opacity"), 0, 100, 1, shared.chatOpacity(),
+                value -> Integer.toString((int) Math.round(value)),
+                value -> shared.setChatOpacity((int) Math.round(value)));
+        opacity.setTooltip(Lang.t("chat.tip.opacity"));
+        addHalf(opacity);
     }
 
     private GuiButton toggle(String labelKey, boolean on, Runnable flip) {

@@ -42,11 +42,15 @@ public record SoundClip(String origin, AudioFormat format, byte[] pcm) {
 
     /** 放完才返回，所以调用方要么在音频线程上、要么丢给 {@link Sounds} 的单线程队列。 */
     public void play(double gain) {
-        play(gain, () -> false);
+        play(gain, () -> false, 0.0);
     }
 
-    /** cancelled 返回 true 时立刻停止写声卡，让新的 UI 音效可以马上接上。 */
     public void play(double gain, java.util.function.BooleanSupplier cancelled) {
+        play(gain, cancelled, 0.0);
+    }
+
+    /** fadeSeconds 在首尾各做一段线性淡入淡出；白噪音循环用。 */
+    public void play(double gain, java.util.function.BooleanSupplier cancelled, double fadeSeconds) {
         if (pcm.length == 0 || gain <= 0.0005) {
             return;
         }
@@ -60,12 +64,21 @@ public record SoundClip(String origin, AudioFormat format, byte[] pcm) {
             line.open(format);
             line.start();
             byte[] chunk = new byte[CHUNK_BYTES - CHUNK_BYTES % Math.max(1, format.getFrameSize())];
+            double totalSeconds = pcm.length / (double) Math.max(1, format.getFrameSize())
+                    / Math.max(1.0, format.getFrameRate());
             for (int offset = 0; offset < pcm.length; offset += chunk.length) {
                 if (cancelled.getAsBoolean()) {
                     return;
                 }
                 int take = Math.min(chunk.length, pcm.length - offset);
-                int written = scale(pcm, offset, take, chunk, gain);
+                double at = offset / (double) Math.max(1, format.getFrameSize())
+                        / Math.max(1.0, format.getFrameRate());
+                double envelope = 1.0;
+                if (fadeSeconds > 0.0) {
+                    envelope = Math.min(1.0, Math.min(at / fadeSeconds,
+                            (totalSeconds - at) / fadeSeconds));
+                }
+                int written = scale(pcm, offset, take, chunk, gain * envelope);
                 line.write(chunk, 0, written);
             }
             line.drain();

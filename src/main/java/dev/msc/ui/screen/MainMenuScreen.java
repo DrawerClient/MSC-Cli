@@ -738,6 +738,7 @@ public final class MainMenuScreen extends Screen {
 
     public void tick() {
         processes.update(server);
+        dev.msc.sound.Sounds.shared().updateWhiteNoise();
         applyFetchedPaperDoll();
         updatePaperDollIdle();
         updatePaperDollHologram();

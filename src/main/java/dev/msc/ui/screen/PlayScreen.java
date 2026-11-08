@@ -1,5 +1,8 @@
 package dev.msc.ui.screen;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
+
 import dev.msc.engine.BlockParticles;
 import dev.msc.engine.NmsWorld;
 import dev.msc.engine.WorldRenderer;
@@ -57,6 +60,9 @@ public final class PlayScreen extends Screen {
     private int armor;
     private long lastStatus;
     private int hotbarSlot;
+    private boolean chatOpen;
+    private String chatText = "";
+    private final Deque<String> chatLog = new ArrayDeque<>();
     private long lastPacket;
     private long lastSnapshot;
     private long lastEntitySnapshot;
@@ -478,8 +484,73 @@ public final class PlayScreen extends Screen {
             graphics.fill(0, 0, width, height, alpha << 24);
         }
         drawHud(graphics, seconds);
+        drawChat(graphics);
         renderNotices(graphics, seconds);
     }
+
+    private void openChat(String prefix) {
+        chatOpen = true;
+        chatText = prefix;
+        if (window != null) {
+            window.setCursorCaptured(false);
+        }
+    }
+
+    private void closeChat(boolean capture) {
+        chatOpen = false;
+        chatText = "";
+        if (capture && window != null) {
+            window.setCursorCaptured(true);
+        }
+    }
+
+    private void sendChat() {
+        String line = chatText.trim();
+        if (!line.isEmpty()) {
+            FocusGateway gateway = instance.focusGateway();
+            String result = line.startsWith("/")
+                    ? gateway.sendCommand(line.substring(1)) : gateway.sendChat(line);
+            if (!line.startsWith("/")) {
+                chatLog.addLast(line);
+                while (chatLog.size() > 100) {
+                    chatLog.removeFirst();
+                }
+            }
+            if (result != null && !result.isBlank()) {
+                chatLog.addLast(result);
+                while (chatLog.size() > 100) {
+                    chatLog.removeFirst();
+                }
+            }
+        }
+        closeChat(true);
+    }
+
+    private void drawChat(GuiGraphics graphics) {
+        var settings = dev.msc.config.GlobalSettings.shared();
+        int keep = settings.chatKeepCount();
+        int opacity = Math.round(settings.chatOpacity() / 100f * 0xD0);
+        int base = height - 34;
+        java.util.List<String> lines = new java.util.ArrayList<>(chatLog);
+        int shown = chatOpen ? lines.size() : Math.min(keep, lines.size());
+        for (int i = 0; i < shown; i++) {
+            String line = lines.get(lines.size() - 1 - i);
+            String fitted = graphics.fit(line, width - 20);
+            int textWidth = graphics.textWidth(fitted);
+            int left = 6;
+            int y = base - (i + 1) * 10 - (chatOpen ? 12 : 0);
+            graphics.fill(left - 2, y - 1, textWidth + 6, 10, (opacity << 24));
+            graphics.text(fitted, left, y, 0xFFFFFFFF);
+        }
+        if (chatOpen) {
+            int left = 6;
+            int y = base - 12;
+            graphics.fill(left - 2, y - 1, width - 12, 14, (Math.min(0xFF, opacity + 0x20) << 24));
+            graphics.text(chatText + (((System.currentTimeMillis() / 500) & 1) == 0 ? "_" : ""),
+                    left, y, 0xFFFFFFFF);
+        }
+    }
+
 
     private void drawHud(GuiGraphics graphics, double seconds) {
         int centerX = width / 2;
@@ -564,8 +635,35 @@ public final class PlayScreen extends Screen {
     }
 
     @Override
+    public boolean keyChar(char value) {
+        if (chatOpen && value >= 32 && value != 127) {
+            chatText += value;
+            return true;
+        }
+        return false;
+    }
+
+    @Override
     public boolean keyPressed(int key) {
         var settings = dev.msc.config.GlobalSettings.shared();
+        if (chatOpen) {
+            if (key == GLFW.GLFW_KEY_ESCAPE) {
+                closeChat(true);
+            } else if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) {
+                sendChat();
+            } else if (key == GLFW.GLFW_KEY_BACKSPACE && !chatText.isEmpty()) {
+                chatText = chatText.substring(0, chatText.length() - 1);
+            }
+            return true;
+        }
+        if (key == settings.key("command")) {
+            openChat("/");
+            return true;
+        }
+        if (key == settings.key("chat")) {
+            openChat("");
+            return true;
+        }
         if (key == settings.key("debugInfo")) {
             settings.setDebugInfoVisible(!settings.debugInfoVisible());
             notice(Lang.t(settings.debugInfoVisible() ? "notice.debug.on" : "notice.debug.off"));
