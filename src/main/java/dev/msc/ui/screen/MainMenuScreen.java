@@ -98,6 +98,7 @@ public final class MainMenuScreen extends Screen {
     private long paperDollIdleDuration;
     private long paperDollNextIdleAt;
     private int paperDollIdleDirection = 1;
+    private int paperDollRaiseSide = 1;
     private long paperDollPressAt;
     private int paperDollPressX;
     private int paperDollPressY;
@@ -223,6 +224,7 @@ public final class MainMenuScreen extends Screen {
         } else if (now >= paperDollNextIdleAt) {
             paperDollIdleKind = (int) (Math.random() * 7);
             paperDollIdleDirection = Math.random() < 0.5 ? -1 : 1;
+            paperDollRaiseSide = Math.random() < 0.5 ? -1 : 1;
             paperDollIdleActive = true;
             paperDollIdleStart = now;
             paperDollIdleDuration = 2_600L + (long) (Math.random() * 1_800L);
@@ -241,6 +243,7 @@ public final class MainMenuScreen extends Screen {
         draggingPaperDoll = false;
         paperDollIdleKind = -1;
         paperDollIdleDirection = 1;
+        paperDollRaiseSide = 1;
         paperDollIdleActive = false;
         paperDollNextIdleAt = 0L;
         paperDollYawSpeed = 0f;
@@ -521,6 +524,7 @@ public final class MainMenuScreen extends Screen {
         }
         paperDollIdleKind = (int) (Math.random() * 7);
         paperDollIdleDirection = Math.random() < 0.5 ? -1 : 1;
+        paperDollRaiseSide = Math.random() < 0.5 ? -1 : 1;
         paperDollIdleActive = true;
         paperDollIdleStart = System.currentTimeMillis();
         paperDollIdleDuration = 2_600L + (long) (Math.random() * 1_800L);
@@ -570,6 +574,8 @@ public final class MainMenuScreen extends Screen {
             float headTilt = 0;
             // 静息也有极轻的呼吸/手臂摆动，不是一张完全静止的截图
             double clock = now / 1000.0;
+            // 披风只向后飘：基础角度为正，不向前扫进身体
+            float capeSwing = 2.5f + (float) Math.sin(clock * 0.9) * 1.5f;
             sway = (float) Math.sin(clock * 0.7) * 0.6f;
             bob = (float) Math.sin(clock * 1.3) * 0.15f;
             armSwing = (float) Math.sin(clock * 1.1) * 1.5f;
@@ -589,13 +595,33 @@ public final class MainMenuScreen extends Screen {
                         bob = (float) Math.sin(elapsed * 1.5) * 0.35f * envelope;
                     }
                     case 1 -> {
-                        armSwing = (float) Math.sin(elapsed * 5.0) * 25f * envelope;
-                        // 稍微带一点外摆，避免像钟摆一样直直前后来回
-                        float arc = Math.abs((float) Math.sin(elapsed * 5.0)) * 7f * envelope;
+                        // 角速度不是匀速：在正弦里再叠一层慢摆动
+                        double phase = elapsed * 5.0 + Math.sin(elapsed * 1.7) * 0.8;
+                        armSwing = (float) Math.sin(phase) * 25f * envelope;
+                        float arc = Math.abs((float) Math.sin(phase)) * 7f * envelope;
                         rightLift -= arc;
                         leftLift += arc;
+                        bodyPitch = 7f * envelope;
                     }
-                    case 2 -> rightLift = -((110f + (float) Math.sin(elapsed * 7.0) * 8f) * envelope);
+                    case 2 -> {
+                        // 只抬 40° 左右，左右随机；放下阶段按自由落体加速
+                        float raise;
+                        if (progress < 0.3f) {
+                            float x = progress / 0.3f;
+                            raise = x * x * (3f - 2f * x);
+                        } else if (progress < 0.55f) {
+                            raise = 1f;
+                        } else {
+                            float fall = (progress - 0.55f) / 0.45f;
+                            raise = 1f - fall * fall;
+                        }
+                        float angle = (40f + (float) Math.sin(elapsed * 7.0) * 3f) * raise;
+                        if (paperDollRaiseSide < 0) {
+                            leftLift = angle;
+                        } else {
+                            rightLift = -angle;
+                        }
+                    }
                     case 3 -> {
                         armSwing = (float) Math.sin(elapsed * 2.0) * 3f * envelope;
                         bob = (float) Math.sin(elapsed * 2.0) * 0.8f * envelope;
@@ -627,8 +653,8 @@ public final class MainMenuScreen extends Screen {
             leftLift += inertia;
             PaperDollRenderer.render(8, 36, 96, 170, paperDollTexture, paperDollCape,
                     paperDollSlim, paperDollYaw, headYaw, headPitch, headTilt, armSwing,
-                    armTrail, rightLift, leftLift, sway, bob, bodyPitch, legSpread, width,
-                    height);
+                    armTrail, rightLift, leftLift, capeSwing, sway, bob, bodyPitch, legSpread,
+                    width, height);
             drawPaperDollNameplate(graphics);
         }
         drawTitle(graphics);

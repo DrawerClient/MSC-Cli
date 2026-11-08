@@ -10,7 +10,7 @@ public final class PaperDollRenderer {
     public static void render(int x, int y, int width, int height, Sprite skin, Sprite cape,
                               boolean slim, float yaw, float headYaw, float headPitch,
                               float headTilt, float armSwing, float armTrail,
-                              float rightLift, float leftLift,
+                              float rightLift, float leftLift, float capeSwing,
                               float sway, float bob, float bodyPitch, float legSpread,
                               int screenWidth, int screenHeight) {
         if (skin == null) {
@@ -48,6 +48,10 @@ public final class PaperDollRenderer {
         if (cape != null) {
             GL11.glPushMatrix();
             upperTransform(bodyPitch);
+            // 披风只向后摆，不向前扫进身体
+            GL11.glTranslatef(0, 24, 0);
+            GL11.glRotatef(capeSwing, 1, 0, 0);
+            GL11.glTranslatef(0, -24, 0);
             cape.bind();
             // 披风在背面（-Z）；skinview3d 的 cape 也挂在 z=-2 附近
             box(-5, 8, -3, 5, 24, -2, 0, 0, false, 64, 32);
