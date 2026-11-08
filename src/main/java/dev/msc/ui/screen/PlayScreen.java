@@ -12,6 +12,7 @@ import dev.msc.i18n.Lang;
 import dev.msc.server.FocusGateway;
 import dev.msc.server.ServerInstance;
 import dev.msc.ui.GuiGraphics;
+import dev.msc.ui.GuiTextField;
 import dev.msc.ui.Screen;
 import dev.msc.ui.UiColors;
 
@@ -61,7 +62,8 @@ public final class PlayScreen extends Screen {
     private long lastStatus;
     private int hotbarSlot;
     private boolean chatOpen;
-    private String chatText = "";
+    private final GuiTextField chatField = new GuiTextField(0, 0, 100, "");
+    private boolean suppressChatChar;
     private final Deque<String> chatLog = new ArrayDeque<>();
     private long lastPacket;
     private long lastSnapshot;
@@ -490,7 +492,10 @@ public final class PlayScreen extends Screen {
 
     private void openChat(String prefix) {
         chatOpen = true;
-        chatText = prefix;
+        chatField.setBounds(6, height - 54, width - 16);
+        chatField.setValue(prefix);
+        chatField.setFocused(true);
+        suppressChatChar = true;
         if (window != null) {
             window.setCursorCaptured(false);
         }
@@ -498,14 +503,15 @@ public final class PlayScreen extends Screen {
 
     private void closeChat(boolean capture) {
         chatOpen = false;
-        chatText = "";
+        chatField.setFocused(false);
+        chatField.setValue("");
         if (capture && window != null) {
             window.setCursorCaptured(true);
         }
     }
 
     private void sendChat() {
-        String line = chatText.trim();
+        String line = chatField.value().trim();
         if (!line.isEmpty()) {
             FocusGateway gateway = instance.focusGateway();
             String result = line.startsWith("/")
@@ -543,11 +549,7 @@ public final class PlayScreen extends Screen {
             graphics.text(fitted, left, y, 0xFFFFFFFF);
         }
         if (chatOpen) {
-            int left = 6;
-            int y = base - 12;
-            graphics.fill(left - 2, y - 1, width - 12, 14, (Math.min(0xFF, opacity + 0x20) << 24));
-            graphics.text(chatText + (((System.currentTimeMillis() / 500) & 1) == 0 ? "_" : ""),
-                    left, y, 0xFFFFFFFF);
+            chatField.render(graphics, System.nanoTime() / 1_000_000_000.0);
         }
     }
 
@@ -635,9 +637,40 @@ public final class PlayScreen extends Screen {
     }
 
     @Override
+    public boolean mouseClicked(int mouseX, int mouseY, int button) {
+        if (chatOpen) {
+            chatField.mouseClicked(mouseX, mouseY);
+            return true;
+        }
+        return false;
+    }
+
+    @Override
+    public boolean mouseDragged(int mouseX, int mouseY, int button) {
+        if (chatOpen) {
+            chatField.drag(mouseX, mouseY, button);
+            return true;
+        }
+        return false;
+    }
+
+    @Override
+    public boolean mouseReleased(int mouseX, int mouseY, int button) {
+        if (chatOpen) {
+            chatField.release(button);
+            return true;
+        }
+        return false;
+    }
+
+    @Override
     public boolean keyChar(char value) {
-        if (chatOpen && value >= 32 && value != 127) {
-            chatText += value;
+        if (suppressChatChar) {
+            suppressChatChar = false;
+            return true;
+        }
+        if (chatOpen) {
+            chatField.charTyped(value);
             return true;
         }
         return false;
@@ -651,17 +684,19 @@ public final class PlayScreen extends Screen {
                 closeChat(true);
             } else if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) {
                 sendChat();
-            } else if (key == GLFW.GLFW_KEY_BACKSPACE && !chatText.isEmpty()) {
-                chatText = chatText.substring(0, chatText.length() - 1);
+            } else {
+                chatField.keyPressed(key);
             }
             return true;
         }
         if (key == settings.key("command")) {
             openChat("/");
+            suppressChatChar = key >= 32 && key <= 126;
             return true;
         }
         if (key == settings.key("chat")) {
             openChat("");
+            suppressChatChar = key >= 32 && key <= 126;
             return true;
         }
         if (key == settings.key("debugInfo")) {
@@ -767,6 +802,10 @@ public final class PlayScreen extends Screen {
 
     @Override
     public boolean onEscape() {
+        if (chatOpen) {
+            closeChat(true);
+            return true;
+        }
         var shot = Backdrop.capture(window);
         if (cursorCaptured) {
             window.setCursorCaptured(false);
