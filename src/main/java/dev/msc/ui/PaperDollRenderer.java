@@ -11,6 +11,7 @@ public final class PaperDollRenderer {
                               boolean slim, float yaw, float headYaw, float headPitch,
                               float headTilt, float armSwing, float armTrail,
                               float rightLift, float leftLift, float capeSwing,
+                              boolean hologram,
                               float sway, float bob, float bodyPitch, float legSpread,
                               int screenWidth, int screenHeight) {
         if (skin == null) {
@@ -80,6 +81,15 @@ public final class PaperDollRenderer {
                 64, texH);
         GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
         GL11.glPopMatrix();
+        if (hologram) {
+            // 只跟随水平转头，保持竖直可读；俯仰锁定时也能看到整块屏
+            GL11.glPushMatrix();
+            GL11.glTranslatef(0, 28, 0);
+            GL11.glRotatef(headYaw, 0, 1, 0);
+            GL11.glTranslatef(0, -28, 0);
+            hologramPanel();
+            GL11.glPopMatrix();
+        }
 
         // body: origin [-4,12,-2], size [8,12,4], uv [16,16]
         box(-4, 12, -2, 4, 24, 2, 16, 16, false, 64, texH);
@@ -169,6 +179,42 @@ public final class PaperDollRenderer {
         GL11.glRotatef(swing, 1, 0, 0);
         GL11.glRotatef(lift, 0, 0, 1);
         GL11.glTranslatef(-pivotX, -22, 0);
+    }
+
+    private static void hologramPanel() {
+        GL11.glDisable(GL11.GL_TEXTURE_2D);
+        GL11.glEnable(GL11.GL_BLEND);
+        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+        // 全息屏压在头部前面，不让深度测试把薄薄一层吃掉
+        GL11.glDisable(GL11.GL_DEPTH_TEST);
+        // 16:9 悬浮屏，比头略大，贴在脸正前方
+        panelQuad(-6.4f, 24.3f, 6.4f, 31.5f, 6.25f, 0.02f, 0.10f, 0.14f, 0.68f);
+        // 边框
+        panelQuad(-6.4f, 24.3f, 6.4f, 24.55f, 6.26f, 0.15f, 0.85f, 0.95f, 0.85f);
+        panelQuad(-6.4f, 31.25f, 6.4f, 31.5f, 6.26f, 0.15f, 0.85f, 0.95f, 0.85f);
+        panelQuad(-6.4f, 24.3f, -6.15f, 31.5f, 6.26f, 0.15f, 0.85f, 0.95f, 0.85f);
+        panelQuad(6.15f, 24.3f, 6.4f, 31.5f, 6.26f, 0.15f, 0.85f, 0.95f, 0.85f);
+        // 软件界面式的分栏/列表
+        panelQuad(-6.0f, 24.8f, -1.8f, 30.8f, 6.27f, 0.10f, 0.42f, 0.50f, 0.42f);
+        panelQuad(-1.5f, 24.8f, 6.0f, 25.15f, 6.27f, 0.45f, 0.75f, 0.85f, 0.55f);
+        panelQuad(-1.5f, 26.0f, 6.0f, 26.35f, 6.27f, 0.30f, 0.55f, 0.65f, 0.50f);
+        panelQuad(-1.5f, 27.2f, 6.0f, 27.55f, 6.27f, 0.30f, 0.55f, 0.65f, 0.50f);
+        panelQuad(-1.5f, 28.4f, 6.0f, 28.75f, 6.27f, 0.30f, 0.55f, 0.65f, 0.50f);
+        panelQuad(-1.5f, 29.6f, 6.0f, 29.95f, 6.27f, 0.30f, 0.55f, 0.65f, 0.50f);
+        GL11.glEnable(GL11.GL_DEPTH_TEST);
+        GL11.glColor4f(1f, 1f, 1f, 1f);
+        GL11.glEnable(GL11.GL_TEXTURE_2D);
+    }
+
+    private static void panelQuad(float x0, float y0, float x1, float y1, float z,
+                                  float r, float g, float b, float a) {
+        GL11.glColor4f(r, g, b, a);
+        GL11.glBegin(GL11.GL_QUADS);
+        GL11.glVertex3f(x0, y0, z);
+        GL11.glVertex3f(x1, y0, z);
+        GL11.glVertex3f(x1, y1, z);
+        GL11.glVertex3f(x0, y1, z);
+        GL11.glEnd();
     }
 
     private static void box(float x0, float y0, float z0, float x1, float y1, float z1,

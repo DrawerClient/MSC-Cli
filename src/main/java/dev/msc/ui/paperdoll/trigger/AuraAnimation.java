@@ -4,10 +4,10 @@ import dev.msc.ui.paperdoll.PaperDollAnimation;
 import dev.msc.ui.paperdoll.PaperDollPose;
 
 /** 长时间高速旋转后松手的抽动；根部仍围绕肩/颈/腰，不脱节。 */
-public final class SpinTwitchAnimation implements PaperDollAnimation {
+public final class AuraAnimation implements PaperDollAnimation {
     @Override
     public String id() {
-        return "spin_twitch";
+        return "aura_spin";
     }
 
     @Override

@@ -116,11 +116,17 @@ public final class MainMenuScreen extends Screen {
     private long paperDollDragStartedAt;
     private float paperDollMaxInertia;
     private int paperDollLastSpinDirection = 1;
-    private boolean paperDollSpecialActive;
-    private long paperDollSpecialStart;
-    private long paperDollSpecialDuration;
-    private int paperDollSpecialSpinDirection = 1;
-    private float paperDollSpecialSpinSpeed;
+    private boolean paperDollAuraActive;
+    private long paperDollAuraStart;
+    private long paperDollAuraDuration;
+    private int paperDollAuraSpinDirection = 1;
+    private float paperDollAuraSpinSpeed;
+    private long paperDollHologramWindowUntil;
+    private boolean paperDollHologramActive;
+    private long paperDollHologramStart;
+    private long paperDollHologramUntil;
+    private long paperDollHologramSmashUntil;
+    private int paperDollHologramRaiseSide = 1;
     private GuiButton skinButton;
     private static final String[] SKIN_ICONS = {
             "textures/gui/skin_customization.png",
@@ -213,11 +219,15 @@ public final class MainMenuScreen extends Screen {
                     }))).setIcon("textures/gui/import.png"));
         }
         builtLocale = Lang.locale();
+        if (Boolean.getBoolean("msc.paperdoll.hologram")) {
+            paperDollHologramWindowUntil = System.currentTimeMillis() + 15_000L;
+            System.out.println("[PaperDoll] hologram window forced");
+        }
     }
 
     private void updatePaperDollIdle() {
-        if (draggingPaperDoll || paperDollSpecialActive) {
-            // 拖拽/特殊抽动期间只有头部跟随鼠标，其他待机动作不能抢占
+        if (draggingPaperDoll || paperDollAuraActive || paperDollHologramActive) {
+            // 拖拽/特殊抽动/全息屏期间只有头部跟随鼠标，其他待机动作不能抢占
             return;
         }
         if (paperDollTexture == null || Account.current() == null) {
@@ -269,8 +279,11 @@ public final class MainMenuScreen extends Screen {
         paperDollNearMaxSample = 0L;
         paperDollDragStartedAt = 0L;
         paperDollMaxInertia = 0f;
-        paperDollSpecialActive = false;
-        paperDollSpecialStart = 0L;
+        paperDollAuraActive = false;
+        paperDollAuraStart = 0L;
+        paperDollHologramActive = false;
+        paperDollHologramWindowUntil = 0L;
+        paperDollHologramSmashUntil = 0L;
         paperDollDragDistance = 0;
         draggingPaperDoll = false;
     }
@@ -377,6 +390,43 @@ public final class MainMenuScreen extends Screen {
                 || loggedInAtBuild != (Account.current() != null)
                 || skinIndexAtBuild != GlobalSettings.shared().skinIndex()) {
             init();
+        }
+        noteMainMenuInteraction();
+    }
+
+    private void noteMainMenuInteraction() {
+        if (Account.current() == null) {
+            return;
+        }
+        if (Boolean.getBoolean("msc.paperdoll.hologram")) {
+            paperDollHologramWindowUntil = System.currentTimeMillis() + 15_000L;
+            return;
+        }
+        if (paperDollAuraActive) {
+            // 返回主界面时正在抽风旋转：本次不再播放全息屏
+            paperDollHologramWindowUntil = 0L;
+            return;
+        }
+        paperDollHologramWindowUntil = System.currentTimeMillis() + 15_000L;
+    }
+
+    private void updatePaperDollHologram() {
+        long now = System.currentTimeMillis();
+        if (paperDollHologramActive) {
+            if (now >= paperDollHologramUntil) {
+                paperDollHologramActive = false;
+            }
+            return;
+        }
+        if (paperDollHologramWindowUntil > now && !paperDollAuraActive
+                && !draggingPaperDoll && Account.current() != null) {
+            paperDollHologramActive = true;
+            paperDollHologramStart = now;
+            paperDollHologramUntil = paperDollHologramWindowUntil;
+            paperDollHologramRaiseSide = Math.random() < 0.5 ? -1 : 1;
+            paperDollHologramSmashUntil = 0L;
+            System.out.println("[PaperDoll] hologram active until " + paperDollHologramUntil);
+            paperDollIdleActive = false;
         }
     }
 
@@ -513,7 +563,7 @@ public final class MainMenuScreen extends Screen {
 
     @Override
     public boolean mouseDragged(int mouseX, int mouseY, int button) {
-        if (paperDollSpecialActive) {
+        if (paperDollAuraActive || paperDollHologramActive) {
             return true;
         }
         if (draggingPaperDoll) {
@@ -553,7 +603,7 @@ public final class MainMenuScreen extends Screen {
                     System.out.println("[PaperDoll] 特殊动画触发 nearMax="
                             + paperDollNearMaxMs + "ms drag=" + dragFor
                             + "ms maxInertia=" + paperDollMaxInertia);
-                    startPaperDollSpecial(duration, now);
+                    startPaperDollAura(duration, now);
                 }
             }
         }
@@ -566,13 +616,13 @@ public final class MainMenuScreen extends Screen {
         return Math.random() < 0.5 ? 0f : (float) (Math.random() * 2.0 - 1.0);
     }
 
-    private void startPaperDollSpecial(long duration, long now) {
-        paperDollSpecialActive = true;
-        paperDollSpecialStart = now;
-        paperDollSpecialDuration = Math.max(10_000L, duration);
-        paperDollSpecialSpinDirection = paperDollLastSpinDirection;
-        paperDollSpecialSpinSpeed = Math.max(220f, Math.min(720f, paperDollYawSpeed));
-        paperDollSpecialSpinSpeed = Math.min(720f, paperDollSpecialSpinSpeed);
+    private void startPaperDollAura(long duration, long now) {
+        paperDollAuraActive = true;
+        paperDollAuraStart = now;
+        paperDollAuraDuration = Math.max(10_000L, duration);
+        paperDollAuraSpinDirection = paperDollLastSpinDirection;
+        paperDollAuraSpinSpeed = Math.max(220f, Math.min(720f, paperDollYawSpeed));
+        paperDollAuraSpinSpeed = Math.min(720f, paperDollAuraSpinSpeed);
         paperDollInertia = 90f;
         paperDollNearMaxMs = 0L;
         paperDollNearMaxSample = 0L;
@@ -599,6 +649,7 @@ public final class MainMenuScreen extends Screen {
         processes.update(server);
         applyFetchedPaperDoll();
         updatePaperDollIdle();
+        updatePaperDollHologram();
         if (!draggingPaperDoll && paperDollYawSpeed != 0f) {
             paperDollYawSpeed *= 0.86f;
             if (Math.abs(paperDollYawSpeed) < 0.2f) {
@@ -622,17 +673,17 @@ public final class MainMenuScreen extends Screen {
             // 指数平滑会无限逼近 90，最后几度直接补上，避免“永远差一点”
             paperDollInertia = Math.min(90f, paperDollInertia + 0.45f);
         }
-        if (paperDollSpecialActive) {
+        if (paperDollAuraActive) {
             long now = System.currentTimeMillis();
-            if (now - paperDollSpecialStart >= paperDollSpecialDuration) {
-                paperDollSpecialActive = false;
+            if (now - paperDollAuraStart >= paperDollAuraDuration) {
+                paperDollAuraActive = false;
                 paperDollNextIdleAt = now + 12_000L + (long) (Math.random() * 20_000L);
             } else {
                 // 保持松手前的旋转方向继续转；最后 3 秒平滑减速、手臂下垂
-                long remaining = paperDollSpecialDuration - (now - paperDollSpecialStart);
+                long remaining = paperDollAuraDuration - (now - paperDollAuraStart);
                 float taper = Math.max(0f, Math.min(1f, remaining / 3_000f));
                 taper = taper * taper * (3f - 2f * taper);
-                paperDollYaw += paperDollSpecialSpinDirection * paperDollSpecialSpinSpeed
+                paperDollYaw += paperDollAuraSpinDirection * paperDollAuraSpinSpeed
                         * taper * 0.05f;
                 paperDollInertia = 90f * taper;
             }
@@ -666,18 +717,36 @@ public final class MainMenuScreen extends Screen {
             double clock = now / 1000.0;
             PaperDollPose pose = new PaperDollPose();
             PaperDollAnimations.IDLE_MICRO.apply(pose, clock, 0f, 1f, 1f, 1, 1);
-            if (paperDollSpecialActive) {
-                double t = (now - paperDollSpecialStart) / 1000.0;
+            if (paperDollHologramActive) {
+                // 全息屏姿态：只留头部水平跟随，俯仰锁在低头 45°
+                pose.sway = 0f;
+                pose.bob = 0f;
+                pose.headTilt = 0f;
+                pose.armSwing = 0f;
+                pose.armTrail = 0f;
+                pose.rightLift = 0f;
+                pose.leftLift = 0f;
+                pose.capeSwing = 2.5f;
+                boolean smash = now < paperDollHologramSmashUntil;
+                if (paperDollHologramRaiseSide < 0) {
+                    pose.leftLift = smash ? 135f : 80f;
+                    pose.rightLift = -150f;
+                } else {
+                    pose.rightLift = smash ? -135f : -80f;
+                    pose.leftLift = 150f;
+                }
+            } else if (paperDollAuraActive) {
+                double t = (now - paperDollAuraStart) / 1000.0;
                 float progress = Math.max(0f, Math.min(1f,
-                        (float) (now - paperDollSpecialStart) / paperDollSpecialDuration));
-                long remaining = paperDollSpecialDuration - (now - paperDollSpecialStart);
+                        (float) (now - paperDollAuraStart) / paperDollAuraDuration));
+                long remaining = paperDollAuraDuration - (now - paperDollAuraStart);
                 float taper = Math.max(0f, Math.min(1f, remaining / 3_000f));
                 taper = taper * taper * (3f - 2f * taper);
-                PaperDollAnimations.SPIN_TWITCH.apply(pose, t, progress, taper, 0f, 1,
-                        paperDollSpecialSpinDirection);
-                pose.armTrail += 8f * paperDollSpecialSpinDirection * taper;
+                PaperDollAnimations.AURA.apply(pose, t, progress, taper, 0f, 1,
+                        paperDollAuraSpinDirection);
+                pose.armTrail += 8f * paperDollAuraSpinDirection * taper;
                 // 抽风旋转时披风也吃离心力，最后几秒随 taper 一起落下
-                pose.capeSwing += Math.min(55f, paperDollSpecialSpinSpeed * 0.08f * taper);
+                pose.capeSwing += Math.min(55f, paperDollAuraSpinSpeed * 0.08f * taper);
             } else if (paperDollIdleActive && !draggingPaperDoll) {
                 double elapsed = (now - paperDollIdleStart) / 1000.0;
                 float progress = Math.max(0f, Math.min(1f,
@@ -687,17 +756,25 @@ public final class MainMenuScreen extends Screen {
                 PaperDollAnimations.random(paperDollIdleKind).apply(pose, elapsed, progress,
                         envelope, paperDollBodySway, paperDollRaiseSide, paperDollIdleDirection);
             }
-            float inertia = paperDollSpecialActive ? 0f : paperDollInertia;
+            float inertia = paperDollAuraActive || paperDollHologramActive
+                    ? 0f : paperDollInertia;
             DragInertiaAnimation.apply(pose, inertia, paperDollLastSpinDirection);
-            float headYaw = Math.max(-35f, Math.min(35f, (mouseX - 56) * 0.35f))
-                    + pose.headYawOffset;
-            float headPitch = Math.max(-20f, Math.min(20f, (mouseY - 80) * 0.25f))
-                    + pose.headPitchOffset;
+            float headYaw;
+            float headPitch;
+            if (paperDollHologramActive) {
+                headYaw = Math.max(-35f, Math.min(35f, (mouseX - 56) * 0.35f));
+                headPitch = 45f; // 锁定低头
+            } else {
+                headYaw = Math.max(-35f, Math.min(35f, (mouseX - 56) * 0.35f))
+                        + pose.headYawOffset;
+                headPitch = Math.max(-20f, Math.min(20f, (mouseY - 80) * 0.25f))
+                        + pose.headPitchOffset;
+            }
             PaperDollRenderer.render(8, 36, 96, 170, paperDollTexture, paperDollCape,
                     paperDollSlim, paperDollYaw, headYaw, headPitch, pose.headTilt,
                     pose.armSwing, pose.armTrail, pose.rightLift, pose.leftLift,
-                    pose.capeSwing, pose.sway, pose.bob, pose.bodyPitch, pose.legSpread,
-                    width, height);
+                    pose.capeSwing, paperDollHologramActive, pose.sway, pose.bob,
+                    pose.bodyPitch, pose.legSpread, width, height);
             drawPaperDollNameplate(graphics);
         }
         drawTitle(graphics);
@@ -797,9 +874,18 @@ public final class MainMenuScreen extends Screen {
 
     @Override
     public boolean mouseClicked(int mouseX, int mouseY, int button) {
+        if (paperDollHologramActive) {
+            boolean overPaperDoll = mouseX >= 4 && mouseX < 108
+                    && mouseY >= 32 && mouseY < 210;
+            if (!overPaperDoll) {
+                // 点纸娃娃以外的任何地方 -> 砸全息屏
+                paperDollHologramSmashUntil = System.currentTimeMillis() + 420L;
+            }
+            return true;
+        }
         if (paperDollTexture != null && Account.current() != null && button == 0
                 && mouseX >= 4 && mouseX < 108 && mouseY >= 32 && mouseY < 210) {
-            if (paperDollSpecialActive) {
+            if (paperDollAuraActive) {
                 // 特殊抽动动画一旦触发，本轮不能被再次拖拽打断
                 return true;
             }
@@ -832,6 +918,7 @@ public final class MainMenuScreen extends Screen {
         for (GuiButton candidate : buttons) {
             if (candidate.click(mouseX, mouseY)) {
                 pokeTooltips(underCursor);
+                noteMainMenuInteraction();
                 return true;
             }
         }

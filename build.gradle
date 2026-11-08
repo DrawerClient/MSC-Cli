@@ -155,7 +155,8 @@ run {
      'msc.ui.screen',
      'msc.ui.frames', 'msc.ui.focus.view', 'msc.minecraft.dir', 'msc.server.dir', 'msc.server.jar',
      'msc.server.port',
-     'msc.ui.hidden', 'msc.ui.width', 'msc.ui.height', 'msc.home', 'msc.audio']
+     'msc.ui.hidden', 'msc.ui.width', 'msc.ui.height', 'msc.home', 'msc.audio',
+     'msc.paperdoll.hologram']
             .each { name ->
         def value = System.getProperty(name)
         if (value != null) {

@@ -8,12 +8,12 @@ import dev.msc.ui.paperdoll.random.HeadTiltAnimation;
 import dev.msc.ui.paperdoll.random.LeanAnimation;
 import dev.msc.ui.paperdoll.random.StretchAnimation;
 import dev.msc.ui.paperdoll.random.SwayAnimation;
-import dev.msc.ui.paperdoll.trigger.SpinTwitchAnimation;
+import dev.msc.ui.paperdoll.trigger.AuraAnimation;
 
 /** PaperDoll 动作注册表；MainMenu 只按 kind 取动作，不再写动作数学。 */
 public final class PaperDollAnimations {
     public static final PaperDollAnimation IDLE_MICRO = new IdleMicroAnimation();
-    public static final PaperDollAnimation SPIN_TWITCH = new SpinTwitchAnimation();
+    public static final PaperDollAnimation AURA = new AuraAnimation();
     public static final PaperDollAnimation[] RANDOM = {
             new SwayAnimation(),
             new ArmSwingAnimation(),
