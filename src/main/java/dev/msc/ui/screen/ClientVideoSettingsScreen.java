@@ -29,6 +29,8 @@ public final class ClientVideoSettingsScreen extends SettingsPageScreen {
                 value -> settings.setBrightness(value / 100.0));
         fullscreenButton = option("-", this::toggleFullscreen);
         addHalf(fullscreenButton);
+        addHalf(option(Lang.t("video.mscRender"), () -> window.push(new RenderSettingsScreen()))
+                .setTooltip(Lang.t("video.tip.mscRender")));
     }
 
     private void cycleOcclusion() {

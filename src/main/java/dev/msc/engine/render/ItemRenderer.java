@@ -1,5 +1,6 @@
 package dev.msc.engine.render;
 
+import dev.msc.config.ItemMountSettings;
 import dev.msc.ui.Sprite;
 import org.lwjgl.opengl.GL11;
 
@@ -9,16 +10,19 @@ public final class ItemRenderer {
     }
 
     private static final java.util.Map<Integer, int[]> SWORD_BOUNDS = new java.util.HashMap<>();
+    private static ItemMountSettings.Mount previewMount;
+    private static ItemMountSettings.Pose previewPose;
 
-    /** 原版 item/handheld 第三人称 display transform 的近似值。 */
-    private record Display(float tx, float ty, float tz, float rx, float ry, float rz,
-                           float scale) {
+    /** 编辑器预览用：只影响当前预览挂点，不写设置。 */
+    public static void setPreview(ItemMountSettings.Mount mount, ItemMountSettings.Pose pose) {
+        previewMount = mount;
+        previewPose = pose;
     }
 
-    private static final Display THIRD_RIGHT =
-            new Display(1.13f, 3.2f, 1.13f, 0f, -90f, 55f, 0.9f);
-    private static final Display THIRD_LEFT =
-            new Display(-1.13f, 3.2f, 1.13f, 0f, 90f, -55f, 0.9f);
+    public static void clearPreview() {
+        previewMount = null;
+        previewPose = null;
+    }
 
     public static void renderHeldItem(Sprite item, float opacity, float handX, boolean leftHand) {
         if (item == null || opacity <= 0.01f) {
@@ -32,16 +36,19 @@ public final class ItemRenderer {
         float v0 = 1f - (bounds[3] + 1) / (float) item.height();
         float v1 = 1f - bounds[1] / (float) item.height();
         item.bind();
-        Display display = leftHand ? THIRD_LEFT : THIRD_RIGHT;
+        ItemMountSettings.Mount handMount = leftHand
+                ? ItemMountSettings.Mount.LEFT_HAND : ItemMountSettings.Mount.RIGHT_HAND;
+        ItemMountSettings.Pose pose = previewMount == handMount && previewPose != null
+                ? previewPose : ItemMountSettings.shared().pose(handMount);
 
         GL11.glPushMatrix();
-        // 手部挂点：手臂末端中心；物品以自身中心为原点，再套原版 display transform
+        // 手部挂点：手臂末端中心；物品以自身中心为原点，再套编辑器保存的挂载变换
         GL11.glTranslatef(handX, 10f, 0f);
-        GL11.glTranslatef(display.tx(), display.ty(), display.tz());
-        GL11.glRotatef(display.rx(), 1f, 0f, 0f);
-        GL11.glRotatef(display.ry(), 0f, 1f, 0f);
-        GL11.glRotatef(display.rz(), 0f, 0f, 1f);
-        GL11.glScalef(display.scale(), display.scale(), display.scale());
+        GL11.glTranslatef(pose.tx(), pose.ty(), pose.tz());
+        GL11.glRotatef(pose.rx(), 1f, 0f, 0f);
+        GL11.glRotatef(pose.ry(), 0f, 1f, 0f);
+        GL11.glRotatef(pose.rz(), 0f, 0f, 1f);
+        GL11.glScalef(pose.scale(), pose.scale(), pose.scale());
 
         GL11.glColor4f(1f, 1f, 1f, Math.min(1f, opacity));
         float x0 = -w / 2f;
