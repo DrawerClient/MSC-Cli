@@ -730,15 +730,16 @@ public final class MainMenuScreen extends Screen {
                     raiseAngle = 90f - 10f * (float) Math.sin(Math.PI * p);
                 }
                 if (paperDollHologramRaiseSide < 0) {
-                    // 左手前举并内收（点击时 90° -> 80° -> 90°），右手同样前举内收作静息手
-                    pose.leftArmSwing = -raiseAngle;
+                    // 点击手前举 90° 后再向上 50°；按下时 90->80 再回来
+                    pose.leftArmSwing = -(raiseAngle + 50f);
                     pose.leftLift = -12f;
-                    pose.rightArmSwing = -90f;
+                    // 静息手前举 90° 后向下 15°
+                    pose.rightArmSwing = -75f;
                     pose.rightLift = 12f;
                 } else {
-                    pose.rightArmSwing = -raiseAngle;
+                    pose.rightArmSwing = -(raiseAngle + 50f);
                     pose.rightLift = 12f;
-                    pose.leftArmSwing = -90f;
+                    pose.leftArmSwing = -75f;
                     pose.leftLift = -12f;
                 }
             } else if (paperDollAuraActive) {
