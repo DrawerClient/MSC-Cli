@@ -13,6 +13,7 @@ public final class PaperDollRenderer {
                               float leftArmSwing, float armTrail,
                               float rightLift, float leftLift, float capeSwing,
                               boolean hologram, float hologramFlash, boolean hologramFlashRed,
+                              int hologramSide,
                               float sway, float bob, float bodyPitch, float legSpread,
                               int screenWidth, int screenHeight) {
         if (skin == null) {
@@ -83,7 +84,7 @@ public final class PaperDollRenderer {
         GL11.glDisable(GL11.GL_POLYGON_OFFSET_FILL);
         if (hologram) {
             // 和脸同俯仰/同朝向，贴在脸正前方
-            hologramPanel(hologramFlash, hologramFlashRed);
+            hologramPanel(hologramFlash, hologramFlashRed, hologramSide);
         }
         GL11.glPopMatrix();
 
@@ -177,7 +178,7 @@ public final class PaperDollRenderer {
         GL11.glTranslatef(-pivotX, -22, 0);
     }
 
-    private static void hologramPanel(float flash, boolean redFlash) {
+    private static void hologramPanel(float flash, boolean redFlash, int side) {
         GL11.glDisable(GL11.GL_TEXTURE_2D);
         GL11.glEnable(GL11.GL_BLEND);
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
@@ -204,6 +205,18 @@ public final class PaperDollRenderer {
                 panelQuad(-6.4f, 24.3f, 6.4f, 31.5f, 9.23f, 0.20f, 1.0f, 0.35f, alpha);
             }
         }
+        // 点击手一侧的上角：类似编译/运行条的绿色三角
+        float markerX = side < 0 ? -6.0f : 6.0f;
+        float tipX = side < 0 ? -5.2f : 5.2f;
+        panelQuad(markerX - 0.12f, 30.45f, markerX + 0.12f, 31.45f, 9.24f,
+                0.05f, 0.10f, 0.10f, 0.80f);
+        GL11.glColor4f(0.25f, 1.0f, 0.35f, 0.95f);
+        GL11.glBegin(GL11.GL_TRIANGLES);
+        GL11.glVertex3f(markerX, 30.55f, 9.25f);
+        GL11.glVertex3f(markerX, 31.45f, 9.25f);
+        GL11.glVertex3f(tipX, 31.0f, 9.25f);
+        GL11.glEnd();
+        GL11.glColor4f(1f, 1f, 1f, 1f);
         GL11.glEnable(GL11.GL_DEPTH_TEST);
         GL11.glColor4f(1f, 1f, 1f, 1f);
         GL11.glEnable(GL11.GL_TEXTURE_2D);

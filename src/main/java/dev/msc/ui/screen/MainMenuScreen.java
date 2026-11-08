@@ -790,6 +790,7 @@ public final class MainMenuScreen extends Screen {
                     pose.armSwing, pose.rightArmSwing, pose.leftArmSwing, pose.armTrail,
                     pose.rightLift, pose.leftLift, pose.capeSwing, paperDollHologramActive,
                     hologramFlash, paperDollHologramRaiseSide > 0,
+                    paperDollHologramRaiseSide,
                     pose.sway, pose.bob, pose.bodyPitch, pose.legSpread, width, height);
             drawPaperDollNameplate(graphics);
         }
