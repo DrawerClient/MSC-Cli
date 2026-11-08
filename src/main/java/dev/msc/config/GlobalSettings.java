@@ -96,6 +96,8 @@ public final class GlobalSettings {
     private int whiteNoiseVolume = 80;
     private int chatKeepCount = 10;
     private int chatOpacity = 50;
+    /** 焦点聊天/命令身份：0 MSC实例、1 Avatar、2 控制台、3 Focus。 */
+    private int focusIdentity;
     private int skinIndex;
     private boolean touchscreen;
     private boolean autoJump = true;
@@ -194,6 +196,8 @@ public final class GlobalSettings {
                 10, 0, 50);
         settings.chatOpacity = integer(properties.getProperty("chatOpacity", "50"),
                 50, 0, 100);
+        settings.focusIdentity = integer(properties.getProperty("focusIdentity", "0"),
+                0, 0, 3);
         settings.skinIndex = integer(properties.getProperty("skinIndex", "0"), 0, 0, 2);
         settings.touchscreen = Boolean.parseBoolean(properties.getProperty("touchscreen", "false"));
         settings.autoJump = Boolean.parseBoolean(properties.getProperty("autoJump", "true"));
@@ -256,6 +260,7 @@ public final class GlobalSettings {
         properties.setProperty("whiteNoiseVolume", Integer.toString(whiteNoiseVolume));
         properties.setProperty("chatKeepCount", Integer.toString(chatKeepCount));
         properties.setProperty("chatOpacity", Integer.toString(chatOpacity));
+        properties.setProperty("focusIdentity", Integer.toString(focusIdentity));
         properties.setProperty("skinIndex", Integer.toString(skinIndex));
         properties.setProperty("touchscreen", Boolean.toString(touchscreen));
         properties.setProperty("autoJump", Boolean.toString(autoJump));
@@ -586,6 +591,15 @@ public final class GlobalSettings {
 
     public void setChatOpacity(int value) {
         chatOpacity = Math.max(0, Math.min(100, value));
+        save();
+    }
+
+    public int focusIdentity() {
+        return focusIdentity;
+    }
+
+    public void setFocusIdentity(int value) {
+        focusIdentity = Math.max(0, Math.min(3, value));
         save();
     }
 

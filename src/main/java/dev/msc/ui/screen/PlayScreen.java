@@ -513,9 +513,23 @@ public final class PlayScreen extends Screen {
     private void sendChat() {
         String line = chatField.value().trim();
         if (!line.isEmpty()) {
-            FocusGateway gateway = instance.focusGateway();
-            String result = line.startsWith("/")
-                    ? gateway.sendCommand(line.substring(1)) : gateway.sendChat(line);
+            String result;
+            int identity = dev.msc.config.GlobalSettings.shared().focusIdentity();
+            if (identity >= 2) {
+                if (line.startsWith("/")) {
+                    result = instance.console(line.substring(1));
+                } else {
+                    String prefix = identity == 3 ? "[FOCUS] " : "[Console] ";
+                    String json = "{\"text\":\"" + (prefix + line)
+                            .replace("\\", "\\\\").replace("\"", "\\\"") + "\"}";
+                    result = instance.console("tellraw @a " + json);
+                }
+            } else {
+                FocusGateway gateway = instance.focusGateway();
+                String prefix = identity == 0 ? "[MSC] " : "[Avatar] ";
+                result = line.startsWith("/")
+                        ? gateway.sendCommand(line.substring(1)) : gateway.sendChat(prefix + line);
+            }
             if (!line.startsWith("/")) {
                 chatLog.addLast(line);
                 while (chatLog.size() > 100) {

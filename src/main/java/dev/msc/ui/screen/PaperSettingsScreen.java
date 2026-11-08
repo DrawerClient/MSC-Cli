@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import dev.msc.config.GlobalSettings;
 import dev.msc.i18n.Lang;
 import dev.msc.server.ServerLayout;
 import dev.msc.server.ServerProfile;
@@ -54,6 +55,7 @@ public final class PaperSettingsScreen extends SettingsPageScreen {
     private final List<Field> fields = new ArrayList<>();
     private GuiButton storageButton;
     private GuiButton storageClearButton;
+    private GuiButton focusIdentityButton;
 
     public PaperSettingsScreen(ServerProfile profile) {
         this.profile = profile;
@@ -109,6 +111,12 @@ public final class PaperSettingsScreen extends SettingsPageScreen {
         addPair(toggle("prevent-proxy-connections", Lang.t("paper.preventproxy")),
                 toggle("broadcast-console-to-ops", Lang.t("paper.broadcastconsole")));
         addHalf(cycle("op-permission-level", Lang.t("paper.oplevel"), "oplevel.name", OP_LEVELS, "4"));
+        focusIdentityButton = option("-", () -> {
+            GlobalSettings.shared().setFocusIdentity(
+                    (GlobalSettings.shared().focusIdentity() + 1) % 4);
+            sync();
+        }).setTooltip(Lang.t("paper.tip.focusIdentity"));
+        addHalf(focusIdentityButton);
         notice(Lang.t("notice.paper.options", profile.options().size()));
     }
 
@@ -132,6 +140,8 @@ public final class PaperSettingsScreen extends SettingsPageScreen {
         storageButton.setLabel(Lang.t("paper.storage.value", nameOf(level)));
         storageButton.setTooltip(Lang.t("paper.tip.storage", level));
         storageClearButton.setEnabled(profile.options().containsKey(LEVEL_NAME));
+        focusIdentityButton.setLabel(Lang.t("paper.focusIdentity",
+                Lang.t("paper.focusIdentity." + GlobalSettings.shared().focusIdentity())));
     }
 
     /** 项名那一格：输入框自己不写字，靠左边的名字说明这一栏填什么。 */

@@ -27,7 +27,7 @@ import java.util.zip.ZipFile;
  */
 public final class MinecraftAssets {
     /** jar 内前缀：逻辑路径 `textures/gui/title/minecraft.png` → 资源 `/msc/textures/gui/title/minecraft.png`。 */
-    private static final String BUNDLE_PREFIX = "/.minecraft/assets/";
+    private static final String BUNDLE_PREFIX = "/minecraft/assets/";
     /** 1.12 线：主界面 panorama 与标题 logo 都在版本 jar 的 assets/minecraft/ 下。 */
     private static final String PREFERRED_VERSION = "1.12.2";
 
