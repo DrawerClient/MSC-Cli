@@ -211,6 +211,17 @@ public final class FocusPlayerControl {
                     return "服务端玩家对象已不在线";
                 }
                 Class<?> type = player.getClass();
+                try {
+                    // 真正会立即给客户端发 position 包的是连接层的 teleport；
+                    // Bukkit teleport 在区块未加载时可能排队，表现为 Avatar 慢慢爬过去。
+                    Object connection = type.getField("connection").get(player);
+                    connection.getClass().getMethod("teleport", double.class, double.class,
+                                    double.class, float.class, float.class)
+                            .invoke(connection, x, y, z, yaw, pitch);
+                    return String.format("连接传送 (%.2f, %.2f, %.2f)", x, y, z);
+                } catch (Throwable connectionFailure) {
+                    // 1.21.11 若连接层签名变化，继续走下面的服务端传送。
+                }
                 Object level = null;
                 for (String name : new String[]{"level", "serverLevel", "getLevel"}) {
                     try {

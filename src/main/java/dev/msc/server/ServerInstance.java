@@ -403,7 +403,7 @@ public final class ServerInstance {
                             avatarBot.moveTo(pos[0], pos[1], pos[2], (float) pos[3],
                                     (float) pos[4]);
                             avatarSyncRequested = false;
-                            if (avatarControl != null && syncTick++ % 2 == 0) {
+                            if (avatarControl != null) {
                                 String synced = avatarControl.teleport(avatarBotName,
                                         pos[0], pos[1], pos[2], (float) pos[3], (float) pos[4]);
                                 if (synced.startsWith("同步失败")) {
