@@ -1,0 +1,6 @@
+{
+  "id": "drag_inertia",
+  "class": "dev.msc.ui.paperdoll.conditional.DragInertiaAnimation",
+  "rooted": true,
+  "note": "旋转必须以肩/颈/腰根部为枢轴，不能移动根部。"
+}

@@ -25,6 +25,9 @@ import dev.msc.ui.Panorama;
 import dev.msc.ui.ProcessPanel;
 import dev.msc.ui.Screen;
 import dev.msc.ui.PaperDollRenderer;
+import dev.msc.ui.paperdoll.PaperDollAnimations;
+import dev.msc.ui.paperdoll.PaperDollPose;
+import dev.msc.ui.paperdoll.conditional.DragInertiaAnimation;
 import dev.msc.ui.Sprite;
 import dev.msc.ui.TextureLoader;
 import dev.msc.ui.UiTextures;
@@ -660,115 +663,40 @@ public final class MainMenuScreen extends Screen {
         graphics.fill(0, 0, width, height, 0x66000000);
         if (paperDollTexture != null && Account.current() != null) {
             long now = System.currentTimeMillis();
-            float headYaw = Math.max(-35f, Math.min(35f, (mouseX - 56) * 0.35f));
-            float headPitch = Math.max(-20f, Math.min(20f, (mouseY - 80) * 0.25f));
-            float armSwing = 0;
-            float rightLift = 0;
-            float leftLift = 0;
-            float sway = 0;
-            float bob = 0;
-            float bodyPitch = 0;
-            float legSpread = 0;
-            float headTilt = 0;
-            // 静息也有极轻的呼吸/手臂摆动，不是一张完全静止的截图
             double clock = now / 1000.0;
-            // 披风只向后飘：基础角度为正，不向前扫进身体
-            float capeSwing = 2.5f + (float) Math.sin(clock * 0.9) * 1.5f;
-            sway = (float) Math.sin(clock * 0.7) * 0.6f;
-            bob = (float) Math.sin(clock * 1.3) * 0.15f;
-            armSwing = (float) Math.sin(clock * 1.1) * 1.5f;
-            rightLift = -Math.abs((float) Math.sin(clock * 1.2)) * 0.8f;
-            leftLift = Math.abs((float) Math.sin(clock * 1.2)) * 0.8f;
-            headTilt = (float) Math.sin(clock * 0.8) * 1.5f;
+            PaperDollPose pose = new PaperDollPose();
+            PaperDollAnimations.IDLE_MICRO.apply(pose, clock, 0f, 1f, 1f, 1, 1);
             if (paperDollSpecialActive) {
                 double t = (now - paperDollSpecialStart) / 1000.0;
+                float progress = Math.max(0f, Math.min(1f,
+                        (float) (now - paperDollSpecialStart) / paperDollSpecialDuration));
                 long remaining = paperDollSpecialDuration - (now - paperDollSpecialStart);
                 float taper = Math.max(0f, Math.min(1f, remaining / 3_000f));
                 taper = taper * taper * (3f - 2f * taper);
-                // 全身抽动：所有旋转都绕肩/颈/腰的根部，根部始终连着身体
-                armSwing = (float) Math.sin(t * 31.0) * 10f * taper;
-                rightLift = (-90f + (float) Math.sin(t * 47.0) * 12f) * taper;
-                leftLift = (90f + (float) Math.sin(t * 43.0 + 0.7) * 12f) * taper;
-                headTilt += (float) Math.sin(t * 29.0) * 10f * taper;
-                headYaw += (float) Math.sin(t * 33.0) * 8f * taper;
-                headPitch += (float) Math.sin(t * 23.0 + 0.4) * 6f * taper;
-                sway += (float) Math.sin(t * 41.0) * 2f * taper;
-                bodyPitch += (float) Math.sin(t * 37.0) * 2f * taper;
-                capeSwing = (10f + (float) Math.sin(t * 25.0) * 5f) * taper;
+                PaperDollAnimations.SPIN_TWITCH.apply(pose, t, progress, taper, 0f, 1,
+                        paperDollSpecialSpinDirection);
+                pose.armTrail += 8f * paperDollSpecialSpinDirection * taper;
+                // 抽风旋转时披风也吃离心力，最后几秒随 taper 一起落下
+                pose.capeSwing += Math.min(55f, paperDollSpecialSpinSpeed * 0.08f * taper);
             } else if (paperDollIdleActive && !draggingPaperDoll) {
                 double elapsed = (now - paperDollIdleStart) / 1000.0;
                 float progress = Math.max(0f, Math.min(1f,
                         (float) (now - paperDollIdleStart) / paperDollIdleDuration));
                 float envelope = (float) Math.sin(Math.PI * progress);
                 envelope *= envelope;
-                switch (paperDollIdleKind) {
-                    case 0 -> {
-                        sway = paperDollBodySway
-                                * (float) Math.sin(elapsed * 1.5) * 3.5f * envelope;
-                        bob = (float) Math.sin(elapsed * 1.5) * 0.35f * envelope;
-                    }
-                    case 1 -> {
-                        // 角速度不是匀速：在正弦里再叠一层慢摆动
-                        double phase = elapsed * 5.0 + Math.sin(elapsed * 1.7) * 0.8;
-                        armSwing = (float) Math.sin(phase) * 25f * envelope;
-                        float arc = Math.abs((float) Math.sin(phase)) * 7f * envelope;
-                        rightLift -= arc;
-                        leftLift += arc;
-                        bodyPitch = 7f * envelope;
-                    }
-                    case 2 -> {
-                        // 只抬 40° 左右，左右随机；放下阶段按自由落体加速
-                        float raise;
-                        if (progress < 0.3f) {
-                            float x = progress / 0.3f;
-                            raise = x * x * (3f - 2f * x);
-                        } else if (progress < 0.55f) {
-                            raise = 1f;
-                        } else {
-                            float fall = (progress - 0.55f) / 0.45f;
-                            raise = 1f - fall * fall;
-                        }
-                        float angle = (40f + (float) Math.sin(elapsed * 7.0) * 3f) * raise;
-                        if (paperDollRaiseSide < 0) {
-                            leftLift = angle;
-                        } else {
-                            rightLift = -angle;
-                        }
-                    }
-                    case 3 -> {
-                        armSwing = (float) Math.sin(elapsed * 2.0) * 3f * envelope;
-                        bob = (float) Math.sin(elapsed * 2.0) * 0.8f * envelope;
-                    }
-                    case 4 -> {
-                        // 伸懒腰：双臂向两侧上方举起，身体轻微后仰
-                        rightLift = -155f * envelope;
-                        leftLift = 155f * envelope;
-                        sway = paperDollBodySway
-                                * (float) Math.sin(elapsed * 1.2) * 2f * envelope;
-                        bob = 0.6f * envelope;
-                    }
-                    case 6 -> headTilt = paperDollIdleDirection * 18f * envelope; // 歪头
-                    default -> {
-                        // 双腿微分开、身体前倾，双臂垂在身侧随风轻摆
-                        bodyPitch = paperDollBodySway * 12f * envelope;
-                        legSpread = 7f * envelope;
-                        sway = paperDollBodySway * 2f * envelope;
-                        armSwing = (float) Math.sin(elapsed * 1.8) * 6f * envelope;
-                        rightLift = (float) Math.sin(elapsed * 1.3) * -2f * envelope;
-                        leftLift = (float) Math.sin(elapsed * 1.3) * 2f * envelope;
-                    }
-                }
+                PaperDollAnimations.random(paperDollIdleKind).apply(pose, elapsed, progress,
+                        envelope, paperDollBodySway, paperDollRaiseSide, paperDollIdleDirection);
             }
-            // 离心抬臂用平滑后的值；手臂同时向后拖一点，不和躯干保持同一平面
             float inertia = paperDollSpecialActive ? 0f : paperDollInertia;
-            float armTrail = paperDollSpecialActive
-                    ? 8f * paperDollSpecialSpinDirection
-                    : inertia * 0.24f * paperDollLastSpinDirection;
-            rightLift -= inertia;
-            leftLift += inertia;
+            DragInertiaAnimation.apply(pose, inertia, paperDollLastSpinDirection);
+            float headYaw = Math.max(-35f, Math.min(35f, (mouseX - 56) * 0.35f))
+                    + pose.headYawOffset;
+            float headPitch = Math.max(-20f, Math.min(20f, (mouseY - 80) * 0.25f))
+                    + pose.headPitchOffset;
             PaperDollRenderer.render(8, 36, 96, 170, paperDollTexture, paperDollCape,
-                    paperDollSlim, paperDollYaw, headYaw, headPitch, headTilt, armSwing,
-                    armTrail, rightLift, leftLift, capeSwing, sway, bob, bodyPitch, legSpread,
+                    paperDollSlim, paperDollYaw, headYaw, headPitch, pose.headTilt,
+                    pose.armSwing, pose.armTrail, pose.rightLift, pose.leftLift,
+                    pose.capeSwing, pose.sway, pose.bob, pose.bodyPitch, pose.legSpread,
                     width, height);
             drawPaperDollNameplate(graphics);
         }

@@ -1,0 +1,6 @@
+{
+  "id": "breathe",
+  "class": "dev.msc.ui.paperdoll.random.BreatheAnimation",
+  "rooted": true,
+  "note": "旋转必须以肩/颈/腰根部为枢轴，不能移动根部。"
+}
