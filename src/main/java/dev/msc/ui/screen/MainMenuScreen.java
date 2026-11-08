@@ -110,6 +110,8 @@ public final class MainMenuScreen extends Screen {
     private long paperDollLastDragAt;
     private long paperDollNearMaxMs;
     private long paperDollNearMaxSample;
+    private long paperDollDragStartedAt;
+    private float paperDollMaxInertia;
     private int paperDollLastSpinDirection = 1;
     private boolean paperDollSpecialActive;
     private long paperDollSpecialStart;
@@ -262,6 +264,8 @@ public final class MainMenuScreen extends Screen {
         paperDollInertia = 0f;
         paperDollNearMaxMs = 0L;
         paperDollNearMaxSample = 0L;
+        paperDollDragStartedAt = 0L;
+        paperDollMaxInertia = 0f;
         paperDollSpecialActive = false;
         paperDollSpecialStart = 0L;
         paperDollDragDistance = 0;
@@ -534,8 +538,16 @@ public final class MainMenuScreen extends Screen {
             // 只有“按下-松开”没有明显位移才算点击；拖动过就不触发动作
             if (paperDollDragDistance < 4 && now - paperDollPressAt < 500L) {
                 triggerPaperDollAction();
-            } else if (paperDollNearMaxMs >= 5_000L) {
-                startPaperDollSpecial(paperDollNearMaxMs, now);
+            } else {
+                long dragFor = now - paperDollDragStartedAt;
+                if (paperDollNearMaxMs >= 5_000L
+                        || (dragFor >= 5_000L && paperDollMaxInertia >= 55f)) {
+                    long duration = Math.max(paperDollNearMaxMs, dragFor);
+                    System.out.println("[PaperDoll] 特殊动画触发 nearMax="
+                            + paperDollNearMaxMs + "ms drag=" + dragFor
+                            + "ms maxInertia=" + paperDollMaxInertia);
+                    startPaperDollSpecial(duration, now);
+                }
             }
         }
         draggingPaperDoll = false;
@@ -557,6 +569,7 @@ public final class MainMenuScreen extends Screen {
         paperDollInertia = 90f;
         paperDollNearMaxMs = 0L;
         paperDollNearMaxSample = 0L;
+        paperDollMaxInertia = 0f;
         paperDollIdleActive = false;
         paperDollIdleKind = -1;
     }
@@ -613,7 +626,8 @@ public final class MainMenuScreen extends Screen {
             if (paperDollNearMaxSample == 0L) {
                 paperDollNearMaxSample = now;
             }
-            if (paperDollInertia >= 68f) {
+            paperDollMaxInertia = Math.max(paperDollMaxInertia, paperDollInertia);
+            if (paperDollInertia >= 58f) {
                 paperDollNearMaxMs += Math.max(0L, now - paperDollNearMaxSample);
             }
             paperDollNearMaxSample = now;
@@ -849,6 +863,8 @@ public final class MainMenuScreen extends Screen {
             draggingPaperDoll = true;
             paperDollNearMaxMs = 0L;
             paperDollNearMaxSample = 0L;
+            paperDollDragStartedAt = System.currentTimeMillis();
+            paperDollMaxInertia = 0f;
             paperDollIdleActive = false;
             paperDollIdleKind = -1;
             lastPaperDollMouseX = mouseX;
