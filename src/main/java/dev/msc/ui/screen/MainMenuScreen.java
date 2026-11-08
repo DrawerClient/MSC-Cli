@@ -108,6 +108,13 @@ public final class MainMenuScreen extends Screen {
     private float paperDollYawSpeed;
     private float paperDollInertia;
     private long paperDollLastDragAt;
+    private long paperDollNearMaxSince;
+    private int paperDollLastSpinDirection = 1;
+    private boolean paperDollSpecialActive;
+    private long paperDollSpecialStart;
+    private long paperDollSpecialDuration;
+    private int paperDollSpecialSpinDirection = 1;
+    private float paperDollSpecialSpinSpeed;
     private GuiButton skinButton;
     private static final String[] SKIN_ICONS = {
             "textures/gui/skin_customization.png",
@@ -203,8 +210,8 @@ public final class MainMenuScreen extends Screen {
     }
 
     private void updatePaperDollIdle() {
-        if (draggingPaperDoll) {
-            // 拖拽期间只有头部跟随鼠标，其他待机动作不能抢占拖拽
+        if (draggingPaperDoll || paperDollSpecialActive) {
+            // 拖拽/特殊抽动期间只有头部跟随鼠标，其他待机动作不能抢占
             return;
         }
         if (paperDollTexture == null || Account.current() == null) {
@@ -252,6 +259,9 @@ public final class MainMenuScreen extends Screen {
         paperDollNextIdleAt = 0L;
         paperDollYawSpeed = 0f;
         paperDollInertia = 0f;
+        paperDollNearMaxSince = 0L;
+        paperDollSpecialActive = false;
+        paperDollSpecialStart = 0L;
         paperDollDragDistance = 0;
         draggingPaperDoll = false;
     }
@@ -496,6 +506,9 @@ public final class MainMenuScreen extends Screen {
     public boolean mouseDragged(int mouseX, int mouseY, int button) {
         if (draggingPaperDoll) {
             int dx = mouseX - lastPaperDollMouseX;
+            if (dx != 0) {
+                paperDollLastSpinDirection = dx > 0 ? 1 : -1;
+            }
             long now = System.currentTimeMillis();
             long elapsed = Math.max(1L, now - paperDollLastDragAt);
             paperDollYaw += dx * 1.4f;
@@ -512,10 +525,13 @@ public final class MainMenuScreen extends Screen {
     @Override
     public boolean mouseReleased(int mouseX, int mouseY, int button) {
         if (draggingPaperDoll && button == 0) {
+            long now = System.currentTimeMillis();
             // 只有“按下-松开”没有明显位移才算点击；拖动过就不触发动作
-            if (paperDollDragDistance < 4
-                    && System.currentTimeMillis() - paperDollPressAt < 500L) {
+            if (paperDollDragDistance < 4 && now - paperDollPressAt < 500L) {
                 triggerPaperDollAction();
+            } else if (paperDollNearMaxSince > 0
+                    && now - paperDollNearMaxSince >= 10_000L) {
+                startPaperDollSpecial(now - paperDollNearMaxSince, now);
             }
         }
         draggingPaperDoll = false;
@@ -525,6 +541,19 @@ public final class MainMenuScreen extends Screen {
     private static float randomBodySway() {
         // 一半概率完全不摆，一半概率在 -1..1（含 0）之间随机
         return Math.random() < 0.5 ? 0f : (float) (Math.random() * 2.0 - 1.0);
+    }
+
+    private void startPaperDollSpecial(long duration, long now) {
+        paperDollSpecialActive = true;
+        paperDollSpecialStart = now;
+        paperDollSpecialDuration = Math.max(10_000L, duration);
+        paperDollSpecialSpinDirection = paperDollLastSpinDirection;
+        paperDollSpecialSpinSpeed = Math.max(220f, Math.min(720f, paperDollYawSpeed));
+        paperDollSpecialSpinSpeed = Math.min(720f, paperDollSpecialSpinSpeed);
+        paperDollInertia = 90f;
+        paperDollNearMaxSince = 0L;
+        paperDollIdleActive = false;
+        paperDollIdleKind = -1;
     }
 
     private void triggerPaperDollAction() {
@@ -553,11 +582,33 @@ public final class MainMenuScreen extends Screen {
         }
         // 离心抬臂做二次平滑：速度先变成目标角度，再慢慢追上，避免拖一下就瞬间弹起
         float inertiaTarget = draggingPaperDoll
-                ? Math.min(88f, paperDollYawSpeed * 0.075f) : 0f;
+                ? Math.min(90f, paperDollYawSpeed * 0.075f) : 0f;
         float inertiaEase = draggingPaperDoll ? 0.035f : 0.045f;
         paperDollInertia += (inertiaTarget - paperDollInertia) * inertiaEase;
         if (paperDollInertia < 0.05f && inertiaTarget == 0f) {
             paperDollInertia = 0f;
+        }
+        if (paperDollSpecialActive) {
+            long now = System.currentTimeMillis();
+            if (now - paperDollSpecialStart >= paperDollSpecialDuration) {
+                paperDollSpecialActive = false;
+                paperDollNextIdleAt = now + 12_000L + (long) (Math.random() * 20_000L);
+            } else {
+                // 保持松手前的旋转方向继续转
+                paperDollYaw += paperDollSpecialSpinDirection * paperDollSpecialSpinSpeed * 0.05f;
+                paperDollInertia = Math.min(90f, paperDollInertia + 2f);
+            }
+        } else if (draggingPaperDoll) {
+            // 连续贴近最大抬臂角度超过 10 秒才解锁“抽动”动作
+            if (paperDollInertia >= 78f) {
+                if (paperDollNearMaxSince == 0L) {
+                    paperDollNearMaxSince = System.currentTimeMillis();
+                }
+            } else {
+                paperDollNearMaxSince = 0L;
+            }
+        } else {
+            paperDollNearMaxSince = 0L;
         }
         if (skinButton != null && System.currentTimeMillis() - lastCarouselSwap > 2_200) {
             carouselIndex = (carouselIndex + 1) % SKIN_ICONS.length;
@@ -592,7 +643,19 @@ public final class MainMenuScreen extends Screen {
             rightLift = -Math.abs((float) Math.sin(clock * 1.2)) * 0.8f;
             leftLift = Math.abs((float) Math.sin(clock * 1.2)) * 0.8f;
             headTilt = (float) Math.sin(clock * 0.8) * 1.5f;
-            if (paperDollIdleActive && !draggingPaperDoll) {
+            if (paperDollSpecialActive) {
+                double t = (now - paperDollSpecialStart) / 1000.0;
+                // 全身抽动：所有旋转都绕肩/颈/腰的根部，根部始终连着身体
+                armSwing = (float) Math.sin(t * 31.0) * 10f;
+                rightLift = -90f + (float) Math.sin(t * 47.0) * 12f;
+                leftLift = 90f + (float) Math.sin(t * 43.0 + 0.7) * 12f;
+                headTilt += (float) Math.sin(t * 29.0) * 10f;
+                headYaw += (float) Math.sin(t * 33.0) * 8f;
+                headPitch += (float) Math.sin(t * 23.0 + 0.4) * 6f;
+                sway += (float) Math.sin(t * 41.0) * 2f;
+                bodyPitch += (float) Math.sin(t * 37.0) * 2f;
+                capeSwing = 10f + (float) Math.sin(t * 25.0) * 5f;
+            } else if (paperDollIdleActive && !draggingPaperDoll) {
                 double elapsed = (now - paperDollIdleStart) / 1000.0;
                 float progress = Math.max(0f, Math.min(1f,
                         (float) (now - paperDollIdleStart) / paperDollIdleDuration));
@@ -657,7 +720,7 @@ public final class MainMenuScreen extends Screen {
                 }
             }
             // 离心抬臂用平滑后的值；手臂同时向后拖一点，不和躯干保持同一平面
-            float inertia = paperDollInertia;
+            float inertia = paperDollSpecialActive ? 0f : paperDollInertia;
             float armTrail = inertia * 0.24f;
             rightLift -= inertia;
             leftLift += inertia;
@@ -767,6 +830,8 @@ public final class MainMenuScreen extends Screen {
         if (paperDollTexture != null && Account.current() != null && button == 0
                 && mouseX >= 4 && mouseX < 108 && mouseY >= 32 && mouseY < 210) {
             draggingPaperDoll = true;
+            paperDollSpecialActive = false;
+            paperDollNearMaxSince = 0L;
             paperDollIdleActive = false;
             paperDollIdleKind = -1;
             lastPaperDollMouseX = mouseX;
