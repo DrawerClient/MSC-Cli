@@ -181,9 +181,7 @@ public final class PaperDollRenderer {
         GL11.glDisable(GL11.GL_TEXTURE_2D);
         GL11.glEnable(GL11.GL_BLEND);
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-        // 全息屏压在头部前面，不让深度测试把薄薄一层吃掉
-        GL11.glDisable(GL11.GL_DEPTH_TEST);
-        // 16:9 悬浮屏，比头略大，贴在脸正前方
+        // 16:9 悬浮屏，比头略大，贴在脸正前方；保持深度测试，让头/手正常遮挡
         panelQuad(-6.4f, 24.3f, 6.4f, 31.5f, 7.35f, 0.16f, 0.38f, 0.48f, 0.48f);
         // 边框
         panelQuad(-6.4f, 24.3f, 6.4f, 24.55f, 7.36f, 0.35f, 0.95f, 1.0f, 0.95f);
