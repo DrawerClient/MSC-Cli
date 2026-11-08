@@ -234,6 +234,20 @@ public final class FocusPlayerControl {
                         }
                     }
                 }
+                try {
+                    Object bukkitEntity = type.getMethod("getBukkitEntity").invoke(player);
+                    Object bukkitWorld = level.getClass().getMethod("getWorld").invoke(level);
+                    Class<?> worldClass = Class.forName("org.bukkit.World", true, loader);
+                    Class<?> bukkitLocation = Class.forName("org.bukkit.Location", true, loader);
+                    Object location = bukkitLocation.getConstructor(worldClass,
+                                    double.class, double.class, double.class, float.class, float.class)
+                            .newInstance(bukkitWorld, x, y, z, yaw, pitch);
+                    bukkitEntity.getClass().getMethod("teleport", bukkitLocation)
+                            .invoke(bukkitEntity, location);
+                    return String.format("Bukkit 传送 (%.2f, %.2f, %.2f)", x, y, z);
+                } catch (Throwable bukkitFailure) {
+                    // 继续走仅改坐标的兜底
+                }
                 type.getMethod("setPos", double.class, double.class, double.class)
                         .invoke(player, x, y, z);
                 type.getMethod("setYRot", float.class).invoke(player, yaw);
