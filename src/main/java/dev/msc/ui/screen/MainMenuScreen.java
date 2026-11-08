@@ -540,6 +540,8 @@ public final class MainMenuScreen extends Screen {
                 triggerPaperDollAction();
             } else {
                 long dragFor = now - paperDollDragStartedAt;
+                System.out.println("[PaperDoll] release nearMax=" + paperDollNearMaxMs
+                        + "ms drag=" + dragFor + "ms maxInertia=" + paperDollMaxInertia);
                 if (paperDollNearMaxMs >= 5_000L
                         || (dragFor >= 5_000L && paperDollMaxInertia >= 55f)) {
                     long duration = Math.max(paperDollNearMaxMs, dragFor);
