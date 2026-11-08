@@ -150,7 +150,7 @@ public final class PluginScreen extends Screen {
                 this::reload).setTooltip(Lang.t("plugin.tip.refresh"));
         doneButton = new GuiButton(left + GuiButton.FULL_WIDTH - GuiButton.HALF_WIDTH, rowTop + 44,
                 GuiButton.HALF_WIDTH, Lang.t("common.done"), () -> window.pop())
-                        .setTooltip(Lang.t("plugin.tip.done"));
+                        ;
         seenActions = instance.finishedActions();
         reload();
     }

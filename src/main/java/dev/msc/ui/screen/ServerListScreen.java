@@ -73,13 +73,13 @@ public final class ServerListScreen extends Screen {
         stopButton = new GuiButton(right, rowTop, GuiButton.HALF_WIDTH, Lang.t("serverlist.stop"),
                 () -> notice(server.stop())).setDangerTooltip(Lang.t("serverlist.tip.stop"));
         createButton = new GuiButton(left, rowTop + 22, GuiButton.HALF_WIDTH, Lang.t("serverlist.new"),
-                this::createNew).setTooltip(Lang.t("serverlist.tip.new"));
+                this::createNew);
         editButton = new GuiButton(right, rowTop + 22, GuiButton.HALF_WIDTH, Lang.t("serverlist.edit"),
                 this::openEditor).setTooltip(Lang.t("serverlist.tip.edit"));
         deleteButton = new GuiButton(left, rowTop + 44, GuiButton.HALF_WIDTH, Lang.t("serverlist.delete"),
                 this::deleteSelected).setDangerTooltip(Lang.t("serverlist.tip.delete"));
         pluginsButton = new GuiButton(right, rowTop + 44, GuiButton.HALF_WIDTH, Lang.t("serverlist.plugins"),
-                () -> window.push(new PluginScreen(server))).setTooltip(Lang.t("serverlist.tip.plugins"));
+                () -> window.push(new PluginScreen(server)));
         runButton = new GuiButton(left, rowTop + 66, GuiButton.HALF_WIDTH, Lang.t("serverlist.run"),
                 () -> window.push(new FocusRunScreen(server))).setTooltip(Lang.t("serverlist.tip.run"));
         // 导表这一枚铺满一行：它要启动一次服务器，是这一页里最重的一下，不该和「返回」挤在同一行看起来一样轻

@@ -182,7 +182,7 @@ public final class MainMenuScreen extends Screen {
         buttons.add(new GuiButton(left, startY,
                 GuiButton.FULL_WIDTH, Lang.t("menu.singleplayer"),
                 this::openSingleplayer)
-                        .setTooltip(Lang.t("menu.singleplayer.note")));
+                        );
         buttons.add(new GuiButton(left, startY + BUTTON_SPACING,
                 GuiButton.FULL_WIDTH, Lang.t("menu.multiplayer"), this::openRemoteList)
                         .setTooltip(Lang.t("menu.tip.multiplayer")));
