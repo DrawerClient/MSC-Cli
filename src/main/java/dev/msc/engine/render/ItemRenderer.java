@@ -9,7 +9,6 @@ public final class ItemRenderer {
     }
 
     private static final java.util.Map<Integer, int[]> SWORD_BOUNDS = new java.util.HashMap<>();
-    private static final java.util.Map<Integer, Integer> SWORD_EDGE = new java.util.HashMap<>();
 
     public static void renderHeldItem(Sprite sword, float opacity, float centerX) {
         if (sword == null || opacity <= 0.01f) {
@@ -28,16 +27,17 @@ public final class ItemRenderer {
         float x1 = centerX + w / 2f;
         float y1 = 12f;
         float y0 = y1 - h;
-        float z = 0.55f;
+        float z = 0.5f;
         // 正反两面使用完全相同的贴图和方向；厚度 1px 的侧边用深灰近似材质边缘
         swordQuad(x0, y0, z, x1, y1, z, u0, v0, u1, v1);
         swordQuad(x0, y0, -z, x1, y1, -z, u0, v0, u1, v1);
-        int edge = SWORD_EDGE.computeIfAbsent(sword.textureId(), id ->
-                sword.pixelColor(bounds[0] + 1, (bounds[1] + bounds[3]) / 2));
-        GL11.glColor4f(((edge >> 16) & 0xFF) / 255f, ((edge >> 8) & 0xFF) / 255f,
-                (edge & 0xFF) / 255f, Math.min(1f, opacity));
+        // 厚度侧边用紧邻边缘的 1px 贴图条，沿厚度方向拉伸
+        GL11.glColor4f(1f, 1f, 1f, Math.min(1f, opacity));
         swordQuad(x0, y0, -z, x0, y1, z, u0, v0, u0, v1);
         swordQuad(x1, y0, z, x1, y1, -z, u1, v0, u1, v1);
+        // 上下两侧同样取对应边缘的一行/一列
+        swordQuad(x0, y1, z, x1, y1, -z, u0, v0, u1, v0);
+        swordQuad(x0, y0, -z, x1, y0, z, u0, v1, u1, v1);
         GL11.glColor4f(1f, 1f, 1f, 1f);
     }
 
