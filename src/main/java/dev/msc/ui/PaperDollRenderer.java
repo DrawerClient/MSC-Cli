@@ -226,6 +226,13 @@ public final class PaperDollRenderer {
         panelQuad(markerX - 0.12f, 30.45f, markerX + 0.12f, 31.45f, 9.24f,
                 0.05f, 0.10f, 0.10f, 0.80f);
         GL11.glColor4f(0.25f, 1.0f, 0.35f, 0.95f);
+        // 砸击瞬间/红色事件时运行标志变灰；绿色恢复随着屏幕恢复蓝色
+        boolean markerGray = redFlash || flash > 0.12f;
+        if (markerGray) {
+            GL11.glColor4f(0.55f, 0.55f, 0.58f, 0.95f * panelAlpha);
+        } else {
+            GL11.glColor4f(0.25f, 1.0f, 0.35f, 0.95f * panelAlpha);
+        }
         GL11.glBegin(GL11.GL_TRIANGLES);
         GL11.glVertex3f(markerX, 30.55f, 9.25f);
         GL11.glVertex3f(markerX, 31.45f, 9.25f);
