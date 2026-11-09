@@ -201,9 +201,14 @@ public final class LoginOptionsScreen extends Screen {
                 pendingLink = code.verificationUri();
                 MicrosoftAuth.Profile profile = MicrosoftAuth.pollDeviceCode(code,
                         text -> drawerStatus = text);
-                DrawerAccountStore.loginMicrosoft(profile.name(), profile.uuid());
-                drawerStatus = "";
-                init();
+                String error = DrawerAccountStore.loginMicrosoft(profile.accessToken(),
+                        profile.name());
+                if (!error.isEmpty()) {
+                    drawerStatus = error;
+                } else {
+                    drawerStatus = "";
+                    init();
+                }
             } catch (Throwable failure) {
                 drawerStatus = Lang.t("drawer.microsoftFailed", failure.getMessage());
             }

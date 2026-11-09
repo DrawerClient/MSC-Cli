@@ -99,6 +99,7 @@ public final class GlobalSettings {
     /** 焦点聊天/命令身份：0 MSC实例、1 Avatar、2 控制台、3 Focus。 */
     private int focusIdentity;
     private String minecraftDir = "";
+    private String drawerApiUrl = "http://127.0.0.1:8765";
     private String launchJava = "";
     private int launchMemoryMb = 2048;
     private int launchPerformance = 0;
@@ -204,6 +205,8 @@ public final class GlobalSettings {
         settings.focusIdentity = integer(properties.getProperty("focusIdentity", "0"),
                 0, 0, 3);
         settings.minecraftDir = properties.getProperty("minecraftDir", "");
+        settings.drawerApiUrl = properties.getProperty("drawerApiUrl",
+                "http://127.0.0.1:8765");
         settings.launchJava = properties.getProperty("launchJava", "");
         settings.launchMemoryMb = integer(properties.getProperty("launchMemoryMb", "2048"),
                 2048, 512, 16384);
@@ -275,6 +278,7 @@ public final class GlobalSettings {
         properties.setProperty("chatOpacity", Integer.toString(chatOpacity));
         properties.setProperty("focusIdentity", Integer.toString(focusIdentity));
         properties.setProperty("minecraftDir", minecraftDir == null ? "" : minecraftDir);
+        properties.setProperty("drawerApiUrl", drawerApiUrl == null ? "" : drawerApiUrl);
         properties.setProperty("launchJava", launchJava == null ? "" : launchJava);
         properties.setProperty("launchMemoryMb", Integer.toString(launchMemoryMb));
         properties.setProperty("launchPerformance", Integer.toString(launchPerformance));
@@ -627,6 +631,16 @@ public final class GlobalSettings {
 
     public void setMinecraftDir(String value) {
         minecraftDir = value == null ? "" : value;
+        save();
+    }
+
+    public String drawerApiUrl() {
+        return drawerApiUrl == null || drawerApiUrl.isBlank()
+                ? "http://127.0.0.1:8765" : drawerApiUrl;
+    }
+
+    public void setDrawerApiUrl(String value) {
+        drawerApiUrl = value == null ? "" : value;
         save();
     }
 

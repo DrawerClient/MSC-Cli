@@ -29,6 +29,8 @@ dependencies {
     implementation 'org.ow2.asm:asm:9.9.1'
     // 主界面白噪音素材是 MP3，Java 自带 SPI 不解；JLayer 提供 MP3 解码
     implementation files('libs/jlayer-1.0.1.jar')
+    implementation files('libs/sqlite-jdbc-3.46.1.3.jar')
+    implementation files('libs/gson-2.11.0.jar')
 
     // 界面：GLFW 开窗 + OpenGL 画控件 + stb（贴图与 TrueType 字形图集，中文按钮靠它）
     def lwjglVersion = '3.4.3'
@@ -279,4 +281,12 @@ tasks.register('runPacketTableOracleProbe', JavaExec) {
             // 25577 是协议探针、25578 是焦点客户端，导表探针再占一个，三个探针不打架
             'msc.probe.port': System.getProperty('msc.probe.port') ?: '25587'
     ])
+}
+
+tasks.register('drawerServer', JavaExec) {
+    group = 'application'
+    description = 'Run the MSC Drawer account API'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'dev.msc.drawer.DrawerServerMain'
+    standardInput = System.in
 }
