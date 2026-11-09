@@ -202,11 +202,7 @@ public final class ClientSelectScreen extends Screen {
                     java = candidate;
                 }
             }
-            Path launchGameDir = minecraftDir;
-            if (worldPath != null && worldPath.getParent() != null
-                    && "saves".equals(worldPath.getParent().getFileName().toString())) {
-                launchGameDir = worldPath.getParent().getParent();
-            }
+            Path launchGameDir = prepareLaunchGameDir();
             int memory = GlobalSettings.shared().launchMemoryMb();
             List<String> command = new ArrayList<>();
             command.add(java.toString());
@@ -367,6 +363,46 @@ public final class ClientSelectScreen extends Screen {
             System.err.println("[ClientSelect] natives scan failed: " + brokenLibraries);
         }
         return natives;
+    }
+
+    /** 原版 quickPlay 只认 <gameDir>/saves/<文件夹名>；MSC 的世界可能直接在 server/world。 */
+    private Path prepareLaunchGameDir() throws Exception {
+        if (worldPath == null) {
+            return minecraftDir;
+        }
+        Path parent = worldPath.getParent();
+        if (parent != null && "saves".equals(parent.getFileName().toString())) {
+            return parent.getParent();
+        }
+        Path staging = Path.of(System.getProperty("java.io.tmpdir"), "msc-quickplay",
+                Integer.toHexString(worldPath.toString().hashCode()));
+        Path saves = staging.resolve("saves");
+        Files.createDirectories(saves);
+        Path link = saves.resolve(worldName);
+        if (!Files.isDirectory(link)) {
+            Process linkProcess = new ProcessBuilder("cmd.exe", "/c", "mklink", "/J",
+                    link.toString(), worldPath.toString()).redirectErrorStream(true).start();
+            linkProcess.waitFor();
+        }
+        if (!Files.isDirectory(link)) {
+            // Junction 不可用时退回复制；大世界会慢，但能进入。
+            copyWorld(worldPath, link);
+        }
+        return staging;
+    }
+
+    private static void copyWorld(Path source, Path target) throws Exception {
+        try (var stream = Files.walk(source)) {
+            for (Path path : stream.toList()) {
+                Path destination = target.resolve(source.relativize(path).toString());
+                if (Files.isDirectory(path)) {
+                    Files.createDirectories(destination);
+                } else {
+                    Files.createDirectories(destination.getParent());
+                    Files.copy(path, destination, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        }
     }
 
     private static String quoteArg(String arg) {
