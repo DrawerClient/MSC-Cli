@@ -147,6 +147,10 @@ public final class NetworkSkinScreen extends Screen {
                 graphics.text(Lang.t("net.skin.placeholder"), 20, 69, 0xFF808080);
             }
             queryButton.render(graphics, mouseX, mouseY);
+            int panelTop = 92;
+            int panelBottom = height - 32;
+            graphics.fill(6, panelTop, width - 12, panelBottom - panelTop, 0xC8000000);
+            graphics.outline(6, panelTop, width - 12, panelBottom - panelTop, UiColors.EDGE);
             if (!status.isEmpty()) {
                 graphics.textCentered(graphics.fit(status, width - 40), width / 2, 90, 8,
                         UiColors.GOLD, false);
