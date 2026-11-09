@@ -126,6 +126,81 @@ public final class DrawerApiClient {
         }
     }
 
+    public record Room(String code, String hostName, String name, String address,
+                       String version, long expiresAt) {
+    }
+
+    public static java.util.List<Room> rooms() throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(
+                        URI.create(GlobalSettings.shared().drawerApiUrl() + "/v1/rooms"))
+                .timeout(Duration.ofSeconds(10)).GET().build();
+        HttpResponse<String> response = HTTP.send(request,
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (response.statusCode() / 100 != 2) {
+            throw new IllegalStateException("HTTP " + response.statusCode());
+        }
+        com.google.gson.JsonArray array = JsonParser.parseString(response.body())
+                .getAsJsonObject().getAsJsonArray("rooms");
+        java.util.List<Room> rooms = new java.util.ArrayList<>();
+        for (var element : array) {
+            var object = element.getAsJsonObject();
+            rooms.add(new Room(object.get("code").getAsString(),
+                    object.get("hostName").getAsString(), object.get("name").getAsString(),
+                    object.get("address").getAsString(),
+                    object.has("version") ? object.get("version").getAsString() : "",
+                    object.get("expiresAt").getAsLong()));
+        }
+        return rooms;
+    }
+
+    public static Room room(String code) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(
+                        URI.create(GlobalSettings.shared().drawerApiUrl() + "/v1/rooms/" + code))
+                .timeout(Duration.ofSeconds(10)).GET().build();
+        HttpResponse<String> response = HTTP.send(request,
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (response.statusCode() == 404) {
+            return null;
+        }
+        if (response.statusCode() / 100 != 2) {
+            throw new IllegalStateException("HTTP " + response.statusCode());
+        }
+        var object = JsonParser.parseString(response.body()).getAsJsonObject();
+        return new Room(object.get("code").getAsString(),
+                object.get("hostName").getAsString(), object.get("name").getAsString(),
+                object.get("address").getAsString(),
+                object.has("version") ? object.get("version").getAsString() : "",
+                object.get("expiresAt").getAsLong());
+    }
+
+    public static String createRoom(String token, String name, String address, String version,
+                                    int minutes) {
+        JsonObject body = new JsonObject();
+        body.addProperty("name", name);
+        body.addProperty("address", address);
+        body.addProperty("version", version);
+        body.addProperty("minutes", minutes);
+        try {
+            HttpRequest request = HttpRequest.newBuilder(
+                            URI.create(GlobalSettings.shared().drawerApiUrl() + "/v1/rooms"))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + token)
+                    .timeout(Duration.ofSeconds(15))
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build();
+            HttpResponse<String> response = HTTP.send(request,
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JsonObject json = JsonParser.parseString(response.body()).getAsJsonObject();
+            if (response.statusCode() / 100 != 2) {
+                return json.has("error") ? json.get("error").getAsString()
+                        : "HTTP " + response.statusCode();
+            }
+            return json.get("code").getAsString();
+        } catch (Exception failure) {
+            return "无法连接 Drawer API：" + failure.getMessage();
+        }
+    }
+
     private static Result post(String path, JsonObject body) {
         try {
             HttpRequest request = HttpRequest.newBuilder(

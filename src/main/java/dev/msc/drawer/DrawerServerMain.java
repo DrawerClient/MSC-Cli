@@ -103,6 +103,17 @@ public final class DrawerServerMain {
         }
         db.createStatement().executeUpdate(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_msa ON accounts(msa_uuid) WHERE msa_uuid <> ''");
+        db.createStatement().executeUpdate("""
+                CREATE TABLE IF NOT EXISTS rooms(
+                  code TEXT PRIMARY KEY,
+                  host_id TEXT NOT NULL,
+                  host_name TEXT NOT NULL,
+                  name TEXT NOT NULL,
+                  address TEXT NOT NULL,
+                  version TEXT NOT NULL DEFAULT '',
+                  created_at INTEGER NOT NULL,
+                  expires_at INTEGER NOT NULL
+                )""");
     }
 
     private void start() throws IOException {
@@ -116,6 +127,8 @@ public final class DrawerServerMain {
         server.createContext("/v1/accounts/skin", this::skin);
         server.createContext("/v1/accounts/refresh", this::refresh);
         server.createContext("/v1/accounts/profile/", this::publicProfile);
+        server.createContext("/v1/rooms", this::rooms);
+        server.createContext("/v1/rooms/", this::roomByCode);
         server.start();
         System.out.println("[Drawer] listening on http://127.0.0.1:" + port + " db="
                 + Path.of("drawer.db").toAbsolutePath());
@@ -385,6 +398,122 @@ public final class DrawerServerMain {
         } catch (Exception failure) {
             writeError(ex, 500, failure.getMessage());
         }
+    }
+
+    private void rooms(HttpExchange ex) throws IOException {
+        if (preflight(ex)) return;
+        if ("GET".equals(ex.getRequestMethod())) {
+            try (PreparedStatement ps = db.prepareStatement(
+                    "SELECT * FROM rooms WHERE expires_at > ? ORDER BY created_at DESC LIMIT 50")) {
+                ps.setLong(1, System.currentTimeMillis());
+                com.google.gson.JsonArray list = new com.google.gson.JsonArray();
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) list.add(roomJson(rs));
+                }
+                JsonObject out = new JsonObject();
+                out.add("rooms", list);
+                write(ex, 200, out);
+            } catch (Exception failure) {
+                writeError(ex, 500, failure.getMessage());
+            }
+            return;
+        }
+        if (!"POST".equals(ex.getRequestMethod())) {
+            writeError(ex, 405, "method not allowed");
+            return;
+        }
+        Claims claims = verify(bearer(ex));
+        if (claims == null) {
+            writeError(ex, 401, "未登录或登录已过期");
+            return;
+        }
+        JsonObject body = body(ex);
+        String name = str(body, "name").trim();
+        String address = str(body, "address").trim();
+        String version = str(body, "version").trim();
+        if (name.isBlank() || !address.matches("[^\\s]+:[0-9]{1,5}")) {
+            writeError(ex, 400, "房间名或地址无效");
+            return;
+        }
+        try {
+            String code = randomCode();
+            long now = System.currentTimeMillis();
+            Row account = findById(claims.sub());
+            long expires = now + Math.max(5, Math.min(720, body.has("minutes")
+                    ? body.get("minutes").getAsInt() : 120)) * 60_000L;
+            try (PreparedStatement ps = db.prepareStatement(
+                    "INSERT INTO rooms(code,host_id,host_name,name,address,version,created_at,expires_at) "
+                            + "VALUES(?,?,?,?,?,?,?,?)")) {
+                ps.setString(1, code);
+                ps.setString(2, claims.sub());
+                ps.setString(3, account == null ? "" : account.displayName());
+                ps.setString(4, name);
+                ps.setString(5, address);
+                ps.setString(6, version);
+                ps.setLong(7, now);
+                ps.setLong(8, expires);
+                ps.executeUpdate();
+            }
+            com.google.gson.JsonObject out = new JsonObject();
+            out.addProperty("code", code);
+            out.addProperty("expiresAt", expires);
+            write(ex, 200, out);
+        } catch (Exception failure) {
+            writeError(ex, 500, failure.getMessage());
+        }
+    }
+
+    private void roomByCode(HttpExchange ex) throws IOException {
+        if (preflight(ex)) return;
+        String path = ex.getRequestURI().getPath();
+        String code = path.substring(path.lastIndexOf('/') + 1).toUpperCase();
+        if ("DELETE".equals(ex.getRequestMethod())) {
+            Claims claims = verify(bearer(ex));
+            if (claims == null) {
+                writeError(ex, 401, "未登录或登录已过期");
+                return;
+            }
+            try (PreparedStatement ps = db.prepareStatement(
+                    "DELETE FROM rooms WHERE code = ? AND host_id = ?")) {
+                ps.setString(1, code);
+                ps.setString(2, claims.sub());
+                ps.executeUpdate();
+                write(ex, 200, Map.of("ok", true));
+            } catch (Exception failure) {
+                writeError(ex, 500, failure.getMessage());
+            }
+            return;
+        }
+        try (PreparedStatement ps = db.prepareStatement("SELECT * FROM rooms WHERE code = ?")) {
+            ps.setString(1, code);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) {
+                    writeError(ex, 404, "房间不存在或已过期");
+                    return;
+                }
+                write(ex, 200, roomJson(rs));
+            }
+        } catch (Exception failure) {
+            writeError(ex, 500, failure.getMessage());
+        }
+    }
+
+    private JsonObject roomJson(ResultSet rs) throws SQLException {
+        JsonObject out = new JsonObject();
+        out.addProperty("code", rs.getString("code"));
+        out.addProperty("hostName", rs.getString("host_name"));
+        out.addProperty("name", rs.getString("name"));
+        out.addProperty("address", rs.getString("address"));
+        out.addProperty("version", rs.getString("version"));
+        out.addProperty("expiresAt", rs.getLong("expires_at"));
+        return out;
+    }
+
+    private static String randomCode() {
+        String alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < 6; i++) out.append(alphabet.charAt(RANDOM.nextInt(alphabet.length())));
+        return out.toString();
     }
 
     private void me(HttpExchange ex) throws IOException {

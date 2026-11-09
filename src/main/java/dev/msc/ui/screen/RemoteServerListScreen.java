@@ -106,8 +106,7 @@ public final class RemoteServerListScreen extends Screen {
         addButton = rowButton(left + (column + BUTTON_GAP) * 2, top, column, "remotelist.add",
                 () -> window.push(new RemoteServerEditScreen(store, null)), "remotelist.tip.add");
         channelButton = rowButton(left + (column + BUTTON_GAP) * 3, top, column, "remotelist.channel",
-                null, "remotelist.tip.channel");
-        channelButton.setEnabled(false);
+                () -> window.push(new MscChannelScreen()), "remotelist.tip.channel");
         int second = top + 22;
         editButton = rowButton(left, second, column, "remotelist.edit", this::editSelected,
                 "remotelist.tip.edit");
