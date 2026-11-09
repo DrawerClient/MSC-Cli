@@ -55,6 +55,9 @@ public final class RemoteTelemetryScreen extends Screen {
     private GuiButton viewButton;
     private GuiButton disconnectButton;
     private GuiButton backButton;
+    private GuiButton roomButton;
+    private GuiButton spareButton1;
+    private GuiButton spareButton2;
     private final List<GuiButton> walkButtons = new ArrayList<>();
     private final List<GuiButton> lookButtons = new ArrayList<>();
     private GuiSlider stepSlider;
@@ -89,25 +92,43 @@ public final class RemoteTelemetryScreen extends Screen {
     protected void init() {
         input = new GuiTextField(width / 2 - 150, height - 86, 300, "");
         input.onSubmit(this::sendText);
-        int actionRow = height - 50;
-        int actionLeft = width / 2 - GuiButton.FULL_WIDTH / 2;
-        int third = (GuiButton.FULL_WIDTH - 4) / 3;
-        probeButton = new GuiButton(actionLeft, actionRow, third, Lang.t("remotetelemetry.probe"),
-                this::probeLatency).setTooltip(Lang.t("remotetelemetry.tip.probe"));
-        refreshButton = new GuiButton(actionLeft + third + 2, actionRow, third,
+        int gap = 2;
+        int buttonWidth = GuiButton.HALF_WIDTH;
+        int rowWidth = buttonWidth * 4 + gap * 3;
+        int actionLeft = (width - rowWidth) / 2;
+        int topRow = height - 50;
+        int bottomRow = height - 26;
+        probeButton = new GuiButton(actionLeft, topRow, buttonWidth,
+                Lang.t("remotetelemetry.probe"), this::probeLatency)
+                .setTooltip(Lang.t("remotetelemetry.tip.probe"));
+        refreshButton = new GuiButton(actionLeft + buttonWidth + gap, topRow, buttonWidth,
                 Lang.t("remotetelemetry.refresh"), this::readNow)
-                        .setTooltip(Lang.t("remotetelemetry.tip.refresh"));
-        viewButton = new GuiButton(actionLeft + (third + 2) * 2, actionRow, third,
+                .setTooltip(Lang.t("remotetelemetry.tip.refresh"));
+        viewButton = new GuiButton(actionLeft + (buttonWidth + gap) * 2, topRow, buttonWidth,
                 Lang.t(countsView ? "remotetelemetry.view.counts" : "remotetelemetry.view.log"),
                 this::toggleView).setTooltip(Lang.t("remotetelemetry.tip.view"));
-        disconnectButton = new GuiButton(width / 2 - GuiButton.FULL_WIDTH / 2, height - 26,
-                GuiButton.HALF_WIDTH, Lang.t("remotetelemetry.disconnect"), this::disconnect)
-                        .setDangerTooltip(Lang.t("remotetelemetry.tip.disconnect"));
-        backButton = new GuiButton(width / 2 + 2, height - 26, GuiButton.HALF_WIDTH,
-                Lang.t("remotetelemetry.back"), this::goBack).setTooltip(Lang.t("remotetelemetry.tip.back"));
+        disconnectButton = new GuiButton(actionLeft + (buttonWidth + gap) * 3, topRow,
+                buttonWidth, Lang.t("remotetelemetry.disconnect"), this::disconnect)
+                .setDangerTooltip(Lang.t("remotetelemetry.tip.disconnect"));
+        backButton = new GuiButton(actionLeft, bottomRow, buttonWidth,
+                Lang.t("remotetelemetry.back"), this::goBack)
+                .setTooltip(Lang.t("remotetelemetry.tip.back"));
+        roomButton = new GuiButton(actionLeft + buttonWidth + gap, bottomRow, buttonWidth,
+                Lang.t("remotetelemetry.room"), this::openRoomManagement)
+                .setTooltip(Lang.t("remotetelemetry.tip.room"));
+        spareButton1 = new GuiButton(actionLeft + (buttonWidth + gap) * 2, bottomRow,
+                buttonWidth, Lang.t("remotetelemetry.spare"), null);
+        spareButton1.setEnabled(false);
+        spareButton2 = new GuiButton(actionLeft + (buttonWidth + gap) * 3, bottomRow,
+                buttonWidth, Lang.t("remotetelemetry.spare"), null);
+        spareButton2.setEnabled(false);
         buildStrip();
         readNow();
         notice(Lang.t("notice.remotetelemetry.idle"));
+    }
+
+    private void openRoomManagement() {
+        window.push(new RoomManagementScreen(connection));
     }
 
     private void toggleView() {
@@ -300,7 +321,8 @@ public final class RemoteTelemetryScreen extends Screen {
     }
 
     private List<GuiButton> buttons() {
-        return List.of(probeButton, refreshButton, viewButton, disconnectButton, backButton);
+        return List.of(probeButton, refreshButton, viewButton, disconnectButton, backButton,
+                roomButton, spareButton1, spareButton2);
     }
 
     private List<RowWidget> stripWidgets() {
