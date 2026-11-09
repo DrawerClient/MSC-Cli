@@ -196,10 +196,8 @@ public final class ClientSelectScreen extends Screen {
             } else if (GlobalSettings.shared().launchPerformance() == 2) {
                 command.add("-XX:+UseSerialGC");
             }
-            Path natives = versionDir.resolve("natives");
-            if (Files.isDirectory(natives)) {
-                command.add("-Djava.library.path=" + natives);
-            }
+            Path natives = prepareNatives(versionDir);
+            command.add("-Djava.library.path=" + natives);
             command.add("-cp");
             command.add(classpath);
             command.add(mainClass);
@@ -230,8 +228,10 @@ public final class ClientSelectScreen extends Screen {
             readOutput(process);
             for (int i = 0; i < 30; i++) {
                 if (!process.isAlive()) {
+                    String last = launchLog.isEmpty() ? "" : launchLog.peekLast();
                     setProgress(0, Lang.t("clientselect.step.exited",
-                            String.valueOf(process.exitValue())), 2);
+                            String.valueOf(process.exitValue()))
+                            + (last == null || last.isBlank() ? "" : " - " + last), 2);
                     return;
                 }
                 setProgress(Math.min(99, 76 + i), Lang.t(i < 10
@@ -253,6 +253,13 @@ public final class ClientSelectScreen extends Screen {
                 String line;
                 while ((line = in.readLine()) != null) {
                     launchLog.addLast(line);
+                    try {
+                        Files.writeString(Path.of(System.getProperty("java.io.tmpdir"),
+                                        "msc-launch.log"), String.join("\n", launchLog),
+                                StandardCharsets.UTF_8);
+                    } catch (Exception ignored) {
+                        // 日志仅辅助诊断
+                    }
                     while (launchLog.size() > 300) {
                         launchLog.removeFirst();
                     }
@@ -269,6 +276,37 @@ public final class ClientSelectScreen extends Screen {
         launchPercent = Math.max(0, Math.min(100, percent));
         launchStep = step;
         launchSeverity = severity;
+    }
+
+    /** 原版 launcher 会把 natives jar 里的 dll 解出来；这里做同样的事。 */
+    private Path prepareNatives(Path versionDir) throws Exception {
+        Path natives = versionDir.resolve("natives-msc");
+        Files.createDirectories(natives);
+        Path libraries = minecraftDir.resolve("libraries");
+        if (!Files.isDirectory(libraries)) {
+            return natives;
+        }
+        try (var stream = Files.walk(libraries)) {
+            for (Path jar : stream.filter(path -> path.toString().endsWith(".jar")
+                    && path.getFileName().toString().contains("natives-windows")).toList()) {
+                try (var zip = new java.util.zip.ZipFile(jar.toFile())) {
+                    var entries = zip.entries();
+                    while (entries.hasMoreElements()) {
+                        var entry = entries.nextElement();
+                        String name = entry.getName();
+                        if (entry.isDirectory() || !(name.endsWith(".dll")
+                                || name.endsWith(".so") || name.endsWith(".dylib"))) {
+                            continue;
+                        }
+                        Path target = natives.resolve(Path.of(name).getFileName().toString());
+                        try (var in = zip.getInputStream(entry)) {
+                            Files.copy(in, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        }
+                    }
+                }
+            }
+        }
+        return natives;
     }
 
     private static String quoteArg(String arg) {
