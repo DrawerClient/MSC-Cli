@@ -202,6 +202,11 @@ public final class ClientSelectScreen extends Screen {
                     java = candidate;
                 }
             }
+            Path launchGameDir = minecraftDir;
+            if (worldPath != null && worldPath.getParent() != null
+                    && "saves".equals(worldPath.getParent().getFileName().toString())) {
+                launchGameDir = worldPath.getParent().getParent();
+            }
             int memory = GlobalSettings.shared().launchMemoryMb();
             List<String> command = new ArrayList<>();
             command.add(java.toString());
@@ -220,7 +225,7 @@ public final class ClientSelectScreen extends Screen {
             command.add(classpath);
             command.add(mainClass);
             command.addAll(List.of("--username", name, "--version", version,
-                    "--gameDir", minecraftDir.toString(),
+                    "--gameDir", launchGameDir.toString(),
                     "--assetsDir", minecraftDir.resolve("assets").toString(),
                     "--assetIndex", assetIndex, "--uuid", uuid,
                     "--accessToken", token, "--userType", userType,
@@ -238,7 +243,7 @@ public final class ClientSelectScreen extends Screen {
             }
             Files.writeString(argFile, argText.toString(), StandardCharsets.UTF_8);
             ProcessBuilder builder = new ProcessBuilder(command.get(0), "@" + argFile);
-            builder.directory(minecraftDir.toFile());
+            builder.directory(launchGameDir.toFile());
             builder.redirectErrorStream(true);
             setProgress(70, Lang.t("clientselect.step.process"), 0);
             Process process = builder.start();
