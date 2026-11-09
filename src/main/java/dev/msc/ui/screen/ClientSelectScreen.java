@@ -53,6 +53,7 @@ public final class ClientSelectScreen extends Screen {
     private volatile String launchStep = "";
     private volatile int launchSeverity;
     private volatile String launchVersion = "";
+    private volatile boolean stopping;
     private final java.util.concurrent.ConcurrentLinkedDeque<String> launchLog =
             new java.util.concurrent.ConcurrentLinkedDeque<>();
     private GuiButton consoleButton;
@@ -132,6 +133,13 @@ public final class ClientSelectScreen extends Screen {
     }
 
     private void launch() {
+        if (launchProcess != null && launchProcess.isAlive()) {
+            stopping = true;
+            setProgress(launchPercent, Lang.t("clientselect.stopping"), 1);
+            launchProcess.destroy();
+            return;
+        }
+        stopping = false;
         try {
             Path typed = Path.of(folderField.value());
             if (!typed.equals(minecraftDir) && Files.isDirectory(typed)) {
@@ -238,10 +246,14 @@ public final class ClientSelectScreen extends Screen {
             readOutput(process);
             for (int i = 0; i < 30; i++) {
                 if (!process.isAlive()) {
-                    String last = launchLog.isEmpty() ? "" : launchLog.peekLast();
-                    setProgress(0, Lang.t("clientselect.step.exited",
-                            String.valueOf(process.exitValue()))
-                            + (last == null || last.isBlank() ? "" : " - " + last), 2);
+                    if (stopping) {
+                        setProgress(0, Lang.t("clientselect.stopped"), 0);
+                    } else {
+                        String last = launchLog.isEmpty() ? "" : launchLog.peekLast();
+                        setProgress(0, Lang.t("clientselect.step.exited",
+                                String.valueOf(process.exitValue()))
+                                + (last == null || last.isBlank() ? "" : " - " + last), 2);
+                    }
                     return;
                 }
                 setProgress(Math.min(99, 76 + i), Lang.t(i < 10
@@ -431,6 +443,10 @@ public final class ClientSelectScreen extends Screen {
                 versionButtons.get(i).render(graphics, mouseX, mouseY);
             }
             versionScroll.render(graphics, mouseX, mouseY);
+            boolean clientRunning = launchProcess != null && launchProcess.isAlive();
+            launchButton.setLabel(Lang.t(clientRunning
+                    ? "clientselect.stopProcess" : "clientselect.launch"));
+            launchButton.setLabelColor(clientRunning ? UiColors.WARNING : 0);
             launchButton.render(graphics, mouseX, mouseY);
             launchSettingsButton.render(graphics, mouseX, mouseY);
             renderLaunchStatus(graphics, seconds);
