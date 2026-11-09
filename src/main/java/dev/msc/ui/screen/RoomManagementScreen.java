@@ -26,6 +26,7 @@ public final class RoomManagementScreen extends Screen {
     }
 
     private final RemoteConnection connection;
+    private final boolean roomHost;
     private volatile List<Player> players = List.of();
     private final ScrollArea scroll = new ScrollArea();
     private GuiTextField search;
@@ -43,8 +44,9 @@ public final class RoomManagementScreen extends Screen {
     private int widthLeft;
     private int listHeight;
 
-    public RoomManagementScreen(RemoteConnection connection) {
+    public RoomManagementScreen(RemoteConnection connection, boolean roomHost) {
         this.connection = connection;
+        this.roomHost = roomHost;
     }
 
     @Override
@@ -59,6 +61,11 @@ public final class RoomManagementScreen extends Screen {
         banButton = action("room.ban", () -> command("ban"));
         ipBanButton = action("room.ipban", () -> command("ban-ip"));
         drawerBanButton = action("room.drawerban", () -> notice(Lang.t("room.pending")));
+        if (!roomHost) {
+            for (GuiButton button : rightButtons()) {
+                button.setEnabled(false);
+            }
+        }
         reload();
     }
 
@@ -96,29 +103,49 @@ public final class RoomManagementScreen extends Screen {
             return;
         }
         Thread worker = new Thread(() -> {
+            String before = connection.roomPayload();
+            connection.requestRoomList();
+            String payload = before;
+            for (int i = 0; i < 12; i++) {
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                payload = connection.roomPayload();
+                if (!payload.equals(before) && payload.contains("\"players\"")) {
+                    break;
+                }
+            }
+            if (payload.equals(before) || !payload.contains("\"players\"")) {
+                return;
+            }
             try {
-                RemotePing ping = RemotePing.fetch(entry,
-                        MinecraftVersions.DEFAULT.protocol(), 3000);
-                if (!ping.ok()) {
+                var root = com.google.gson.JsonParser.parseString(payload).getAsJsonObject();
+                var array = root.getAsJsonArray("players");
+                if (array == null) {
                     return;
                 }
                 List<Player> merged = new ArrayList<>();
-                for (String name : ping.playerNames()) {
-                    if (name.equalsIgnoreCase(selfName)) {
-                        merged.add(new Player(selfName, selfUuid, connection.targetLine(), head));
-                    } else {
-                        merged.add(new Player(name, "unknown",
-                                Lang.t("room.sampleSource"), head));
-                    }
+                for (var element : array) {
+                    var object = element.getAsJsonObject();
+                    String name = object.get("name").getAsString();
+                    String uuid = object.has("uuid") ? object.get("uuid").getAsString() : "unknown";
+                    String source = object.has("address") ? object.get("address").getAsString()
+                            : Lang.t("room.sampleSource");
+                    merged.add(new Player(name, uuid, source,
+                            name.equalsIgnoreCase(selfName) ? head : null));
                 }
-                if (merged.stream().noneMatch(player -> player.name().equalsIgnoreCase(selfName))) {
-                    merged.add(0, new Player(selfName, selfUuid, connection.targetLine(), head));
+                if (!merged.isEmpty()) {
+                    players = List.copyOf(merged);
                 }
-                players = List.copyOf(merged);
             } catch (Exception ignored) {
-                // 保留本机玩家
+                // 插件未安装或回包不是玩家表，保留本机玩家
             }
         }, "MSC 房间玩家列表");
+        worker.setDaemon(true);
+        worker.start();
         worker.setDaemon(true);
         worker.start();
     }
@@ -203,6 +230,10 @@ public final class RoomManagementScreen extends Screen {
             layoutButton(drawerBanButton, bx, by + 72);
             for (GuiButton button : rightButtons()) {
                 button.render(graphics, mouseX, mouseY);
+            }
+            if (!roomHost) {
+                graphics.text(Lang.t("room.hostOnly"), right + 4, top + 122,
+                        UiColors.WARNING);
             }
         } else {
             graphics.textCentered(Lang.t("room.selectHint"), right + rightWidth / 2,

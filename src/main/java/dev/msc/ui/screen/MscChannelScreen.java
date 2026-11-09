@@ -100,7 +100,8 @@ public final class MscChannelScreen extends Screen {
             var drawer = DrawerAccountStore.current();
             RemoteServerEntry entry = new RemoteServerEntry(room.name(), host, port);
             RemoteSessions sessions = RemoteSessions.shared();
-            window.push(new RemoteTelemetryScreen(sessions));
+            boolean isHost = drawer != null && drawer.uuid().equals(room.hostId());
+            window.push(new RemoteTelemetryScreen(sessions, isHost));
             status = sessions.connect(entry, null,
                     drawer == null ? "MSC" : drawer.displayName());
         } catch (Exception failure) {

@@ -48,6 +48,7 @@ public final class RemoteTelemetryScreen extends Screen {
 
     private final RemoteSessions sessions;
     private final RemoteConnection connection;
+    private final boolean roomHost;
 
     private GuiTextField input;
     private GuiButton probeButton;
@@ -84,8 +85,13 @@ public final class RemoteTelemetryScreen extends Screen {
     private long lastReadMs;
 
     public RemoteTelemetryScreen(RemoteSessions sessions) {
+        this(sessions, false);
+    }
+
+    public RemoteTelemetryScreen(RemoteSessions sessions, boolean roomHost) {
         this.sessions = sessions;
         this.connection = sessions.connection();
+        this.roomHost = roomHost;
     }
 
     @Override
@@ -128,7 +134,7 @@ public final class RemoteTelemetryScreen extends Screen {
     }
 
     private void openRoomManagement() {
-        window.push(new RoomManagementScreen(connection));
+        window.push(new RoomManagementScreen(connection, roomHost));
     }
 
     private void toggleView() {

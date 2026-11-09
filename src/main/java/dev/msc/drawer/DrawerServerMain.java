@@ -501,6 +501,7 @@ public final class DrawerServerMain {
     private JsonObject roomJson(ResultSet rs) throws SQLException {
         JsonObject out = new JsonObject();
         out.addProperty("code", rs.getString("code"));
+        out.addProperty("hostId", rs.getString("host_id"));
         out.addProperty("hostName", rs.getString("host_name"));
         out.addProperty("name", rs.getString("name"));
         out.addProperty("address", rs.getString("address"));

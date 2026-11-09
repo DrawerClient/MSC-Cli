@@ -77,6 +77,7 @@ public final class RemoteConnection {
     private volatile ProtocolClient client;
     private volatile PlaySession session;
     private volatile RemoteServerEntry entry;
+    private volatile String roomPayload = "";
     private volatile Thread worker;
     private volatile boolean running;
     private volatile String state = "未连接";
@@ -189,6 +190,7 @@ public final class RemoteConnection {
         PlaySession play = connected.toPlay(line -> log("[远程-play] " + line));
         client = connected;
         session = play;
+        play.setRoomMessageListener(payload -> roomPayload = payload);
         running = true;
         pending.clear();
         Thread thread = new Thread(() -> pump(play), "msc-remote-player");
@@ -269,6 +271,17 @@ public final class RemoteConnection {
 
     public RemoteServerEntry entry() {
         return entry;
+    }
+
+    public void requestRoomList() {
+        PlaySession play = session;
+        if (play != null) {
+            play.requestRoomList();
+        }
+    }
+
+    public String roomPayload() {
+        return roomPayload;
     }
 
     /** 最近若干行原始日志的副本 —— 泵线程一直在写，所以这里必须拷。 */

@@ -126,7 +126,7 @@ public final class DrawerApiClient {
         }
     }
 
-    public record Room(String code, String hostName, String name, String address,
+    public record Room(String code, String hostId, String hostName, String name, String address,
                        String version, long expiresAt) {
     }
 
@@ -145,6 +145,7 @@ public final class DrawerApiClient {
         for (var element : array) {
             var object = element.getAsJsonObject();
             rooms.add(new Room(object.get("code").getAsString(),
+                    object.has("hostId") ? object.get("hostId").getAsString() : "",
                     object.get("hostName").getAsString(), object.get("name").getAsString(),
                     object.get("address").getAsString(),
                     object.has("version") ? object.get("version").getAsString() : "",
@@ -167,6 +168,7 @@ public final class DrawerApiClient {
         }
         var object = JsonParser.parseString(response.body()).getAsJsonObject();
         return new Room(object.get("code").getAsString(),
+                object.has("hostId") ? object.get("hostId").getAsString() : "",
                 object.get("hostName").getAsString(), object.get("name").getAsString(),
                 object.get("address").getAsString(),
                 object.has("version") ? object.get("version").getAsString() : "",

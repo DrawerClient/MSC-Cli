@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -51,6 +52,8 @@ public final class PlaySession implements AutoCloseable {
     private final PacketChannel channel;
     private final PacketTables tables;
     private final Consumer<String> log;
+    private volatile Consumer<String> roomMessages = message -> {
+    };
     private final Map<String, Integer> seen = new TreeMap<>();
     private final List<String> chatLines = new ArrayList<>();
 
@@ -208,6 +211,13 @@ public final class PlaySession implements AutoCloseable {
                 PacketBuffer ack = new PacketBuffer(8);
                 PlayWire.writeChunkBatchReceived(ack, 1.0F);
                 send("chunk_batch_received", ack, "每秒 1 个批（本客户端不渲染，慢一点无妨）");
+            }
+            case "minecraft:custom_payload" -> {
+                String channel = body.readString();
+                if ("msc:room".equals(channel)) {
+                    byte[] payload = body.readBytes(body.readableBytes());
+                    roomMessages.accept(new String(payload, StandardCharsets.UTF_8));
+                }
             }
             case "minecraft:disconnect" -> {
                 disconnectReason = PlayWire.readDisconnectReason(body);
@@ -419,6 +429,23 @@ public final class PlaySession implements AutoCloseable {
         claimedXRot = xRot;
     }
 
+
+    public void setRoomMessageListener(Consumer<String> listener) {
+        roomMessages = listener == null ? message -> {
+        } : listener;
+    }
+
+    public boolean requestRoomList() {
+        try {
+            PacketBuffer body = new PacketBuffer(64);
+            body.writeString("msc:room");
+            body.writeBytes("LIST".getBytes(StandardCharsets.UTF_8));
+            return send("custom_payload", body, "请求 MSC 房间玩家列表");
+        } catch (IOException failure) {
+            log.accept("房间列表请求失败：" + failure.getMessage());
+            return false;
+        }
+    }
 
     private boolean send(String name, PacketBuffer body, String note) throws IOException {
         Integer id = tables.serverboundId(STATE, "minecraft:" + name);
