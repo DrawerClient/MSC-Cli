@@ -56,7 +56,10 @@ public final class ClientSelectScreen extends Screen {
     public ClientSelectScreen(String worldName, Path worldPath) {
         this.worldName = worldName;
         this.worldPath = worldPath;
-        this.minecraftDir = Path.of(System.getProperty("user.home"), "AppData", "Roaming", ".minecraft");
+        String saved = GlobalSettings.shared().minecraftDir();
+        this.minecraftDir = saved == null || saved.isBlank()
+                ? Path.of(System.getProperty("user.home"), "AppData", "Roaming", ".minecraft")
+                : Path.of(saved);
     }
 
     @Override
@@ -83,6 +86,7 @@ public final class ClientSelectScreen extends Screen {
         if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
             minecraftDir = chooser.getSelectedFile().toPath();
             folderField.setValue(minecraftDir.toString());
+            GlobalSettings.shared().setMinecraftDir(minecraftDir.toString());
             scanVersions();
         }
     }
@@ -118,6 +122,7 @@ public final class ClientSelectScreen extends Screen {
             Path typed = Path.of(folderField.value());
             if (!typed.equals(minecraftDir) && Files.isDirectory(typed)) {
                 minecraftDir = typed;
+                GlobalSettings.shared().setMinecraftDir(minecraftDir.toString());
                 scanVersions();
             }
         } catch (Exception ignored) {
@@ -203,8 +208,9 @@ public final class ClientSelectScreen extends Screen {
         renderDirtBackground(graphics);
         graphics.textCentered(Lang.t("clientselect.title"), width / 2, 16, 8,
                 UiColors.WHITE, true);
-        for (GuiButton tab : tabs) {
-            tab.render(graphics, mouseX, mouseY);
+        for (int i = 0; i < tabs.size(); i++) {
+            tabs.get(i).setSelected(i == mode);
+            tabs.get(i).render(graphics, mouseX, mouseY);
         }
         graphics.fill(panelLeft, panelTop, panelWidth, panelBottom - panelTop, 0xC8000000);
         graphics.outline(panelLeft, panelTop, panelWidth, panelBottom - panelTop, UiColors.EDGE);
@@ -212,7 +218,7 @@ public final class ClientSelectScreen extends Screen {
             folderField.render(graphics, seconds);
             browseButton.render(graphics, mouseX, mouseY);
             graphics.fill(listLeft, listTop, listWidth, listHeight, 0x50000000);
-            graphics.outline(listLeft, listTop, listWidth, listHeight, UiColors.EDGE);
+            graphics.outline(listLeft - 2, listTop - 2, listWidth + 4, listHeight + 4, UiColors.EDGE);
             if (versions.isEmpty()) {
                 graphics.textCentered(Lang.t("clientselect.noVersions"), width / 2,
                         listTop + 16, 8, UiColors.HINT, false);
@@ -258,7 +264,7 @@ public final class ClientSelectScreen extends Screen {
                 break;
             }
             final int chosen = index;
-            GuiButton button = new GuiButton(listLeft, listTop + i * 15, listWidth, 14,
+            GuiButton button = new GuiButton(listLeft + 12, listTop + i * 15, listWidth - 24, 14,
                     versions.get(index).getFileName().toString(), () -> selectedVersion = chosen);
             button.setSelected(index == selectedVersion);
             versionButtons.add(button);

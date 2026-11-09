@@ -112,7 +112,9 @@ public class GuiButton implements RowWidget {
             renderTextOnly(graphics, hovered);
             return;
         }
-        Optional<Sprite> face = UiTextures.texture(hovered ? UiTextures.BUTTON_HOVER
+        Optional<Sprite> face = UiTextures.texture(selected && enabled
+                ? UiTextures.BUTTON_DARK
+                : hovered ? UiTextures.BUTTON_HOVER
                 : enabled ? UiTextures.BUTTON_LIGHT : UiTextures.BUTTON_DARK);
         if (pressed && enabled) {
             // 按下的方式按钮：仍用 light 那张纹理，压暗到 light 与 dark 之间，再套白边
@@ -137,6 +139,9 @@ public class GuiButton implements RowWidget {
             if (hovered) {
                 graphics.fill(x + 1, y + 1, width - 2, height - 2, 0x28FFFFFF);
             }
+        }
+        if (selected && hovered) {
+            graphics.fill(x + 1, y + 1, width - 2, height - 2, 0x24FFFFFF);
         }
         if (pressed) {
             graphics.outline(x, y, width, height, 0xFFFFFFFF);

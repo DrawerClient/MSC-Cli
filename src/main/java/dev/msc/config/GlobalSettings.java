@@ -98,6 +98,7 @@ public final class GlobalSettings {
     private int chatOpacity = 50;
     /** 焦点聊天/命令身份：0 MSC实例、1 Avatar、2 控制台、3 Focus。 */
     private int focusIdentity;
+    private String minecraftDir = "";
     private int skinIndex;
     private boolean touchscreen;
     private boolean autoJump = true;
@@ -198,6 +199,7 @@ public final class GlobalSettings {
                 50, 0, 100);
         settings.focusIdentity = integer(properties.getProperty("focusIdentity", "0"),
                 0, 0, 3);
+        settings.minecraftDir = properties.getProperty("minecraftDir", "");
         settings.skinIndex = integer(properties.getProperty("skinIndex", "0"), 0, 0, 2);
         settings.touchscreen = Boolean.parseBoolean(properties.getProperty("touchscreen", "false"));
         settings.autoJump = Boolean.parseBoolean(properties.getProperty("autoJump", "true"));
@@ -261,6 +263,7 @@ public final class GlobalSettings {
         properties.setProperty("chatKeepCount", Integer.toString(chatKeepCount));
         properties.setProperty("chatOpacity", Integer.toString(chatOpacity));
         properties.setProperty("focusIdentity", Integer.toString(focusIdentity));
+        properties.setProperty("minecraftDir", minecraftDir == null ? "" : minecraftDir);
         properties.setProperty("skinIndex", Integer.toString(skinIndex));
         properties.setProperty("touchscreen", Boolean.toString(touchscreen));
         properties.setProperty("autoJump", Boolean.toString(autoJump));
@@ -600,6 +603,15 @@ public final class GlobalSettings {
 
     public void setFocusIdentity(int value) {
         focusIdentity = Math.max(0, Math.min(3, value));
+        save();
+    }
+
+    public String minecraftDir() {
+        return minecraftDir == null ? "" : minecraftDir;
+    }
+
+    public void setMinecraftDir(String value) {
+        minecraftDir = value == null ? "" : value;
         save();
     }
 
