@@ -99,6 +99,10 @@ public final class GlobalSettings {
     /** 焦点聊天/命令身份：0 MSC实例、1 Avatar、2 控制台、3 Focus。 */
     private int focusIdentity;
     private String minecraftDir = "";
+    private String launchJava = "";
+    private int launchMemoryMb = 2048;
+    private int launchPerformance = 0;
+    private int launchWindow = 0;
     private int skinIndex;
     private boolean touchscreen;
     private boolean autoJump = true;
@@ -200,6 +204,13 @@ public final class GlobalSettings {
         settings.focusIdentity = integer(properties.getProperty("focusIdentity", "0"),
                 0, 0, 3);
         settings.minecraftDir = properties.getProperty("minecraftDir", "");
+        settings.launchJava = properties.getProperty("launchJava", "");
+        settings.launchMemoryMb = integer(properties.getProperty("launchMemoryMb", "2048"),
+                2048, 512, 16384);
+        settings.launchPerformance = integer(properties.getProperty("launchPerformance", "0"),
+                0, 0, 2);
+        settings.launchWindow = integer(properties.getProperty("launchWindow", "0"),
+                0, 0, 1);
         settings.skinIndex = integer(properties.getProperty("skinIndex", "0"), 0, 0, 2);
         settings.touchscreen = Boolean.parseBoolean(properties.getProperty("touchscreen", "false"));
         settings.autoJump = Boolean.parseBoolean(properties.getProperty("autoJump", "true"));
@@ -264,6 +275,10 @@ public final class GlobalSettings {
         properties.setProperty("chatOpacity", Integer.toString(chatOpacity));
         properties.setProperty("focusIdentity", Integer.toString(focusIdentity));
         properties.setProperty("minecraftDir", minecraftDir == null ? "" : minecraftDir);
+        properties.setProperty("launchJava", launchJava == null ? "" : launchJava);
+        properties.setProperty("launchMemoryMb", Integer.toString(launchMemoryMb));
+        properties.setProperty("launchPerformance", Integer.toString(launchPerformance));
+        properties.setProperty("launchWindow", Integer.toString(launchWindow));
         properties.setProperty("skinIndex", Integer.toString(skinIndex));
         properties.setProperty("touchscreen", Boolean.toString(touchscreen));
         properties.setProperty("autoJump", Boolean.toString(autoJump));
@@ -612,6 +627,42 @@ public final class GlobalSettings {
 
     public void setMinecraftDir(String value) {
         minecraftDir = value == null ? "" : value;
+        save();
+    }
+
+    public String launchJava() {
+        return launchJava == null ? "" : launchJava;
+    }
+
+    public void setLaunchJava(String value) {
+        launchJava = value == null ? "" : value;
+        save();
+    }
+
+    public int launchMemoryMb() {
+        return launchMemoryMb;
+    }
+
+    public void setLaunchMemoryMb(int value) {
+        launchMemoryMb = Math.max(512, Math.min(16384, value));
+        save();
+    }
+
+    public int launchPerformance() {
+        return launchPerformance;
+    }
+
+    public void setLaunchPerformance(int value) {
+        launchPerformance = Math.max(0, Math.min(2, value));
+        save();
+    }
+
+    public int launchWindow() {
+        return launchWindow;
+    }
+
+    public void setLaunchWindow(int value) {
+        launchWindow = Math.max(0, Math.min(1, value));
         save();
     }
 

@@ -42,6 +42,7 @@ public final class ClientSelectScreen extends Screen {
     private GuiTextField folderField;
     private GuiButton browseButton;
     private GuiButton launchButton;
+    private GuiButton launchSettingsButton;
     private GuiButton doneButton;
     private Path minecraftDir;
     private int selectedVersion = -1;
@@ -76,6 +77,8 @@ public final class ClientSelectScreen extends Screen {
         folderField = new GuiTextField(0, 0, 100, minecraftDir.toString());
         browseButton = new GuiButton(0, 0, 60, Lang.t("clientselect.browse"), this::browse);
         launchButton = new GuiButton(0, 0, 100, Lang.t("clientselect.launch"), this::launch);
+        launchSettingsButton = new GuiButton(0, 0, 100, Lang.t("clientselect.launchSettings"),
+                () -> window.push(new LaunchSettingsScreen()));
         doneButton = new GuiButton(0, 0, 100, Lang.t("common.done"), () -> window.pop());
         scanVersions();
     }
@@ -153,8 +156,23 @@ public final class ClientSelectScreen extends Screen {
             String classpath = classpath(versionDir);
             Path javaHome = Path.of(System.getProperty("java.home"), "bin");
             Path java = javaHome.resolve("java.exe");
+            String configuredJava = GlobalSettings.shared().launchJava();
+            if (configuredJava != null && !configuredJava.isBlank()
+                    && Files.isRegularFile(Path.of(configuredJava))) {
+                java = Path.of(configuredJava);
+            }
+            int memory = GlobalSettings.shared().launchMemoryMb();
             List<String> command = new ArrayList<>();
             command.add(java.toString());
+            command.add("-Xms" + Math.max(256, memory / 2) + "M");
+            command.add("-Xmx" + memory + "M");
+            if (GlobalSettings.shared().launchPerformance() == 1) {
+                command.add("-XX:+UseG1GC");
+                command.add("-XX:+ParallelRefProcEnabled");
+                command.add("-XX:MaxGCPauseMillis=50");
+            } else if (GlobalSettings.shared().launchPerformance() == 2) {
+                command.add("-XX:+UseSerialGC");
+            }
             Path natives = versionDir.resolve("natives");
             if (Files.isDirectory(natives)) {
                 command.add("-Djava.library.path=" + natives);
@@ -167,7 +185,10 @@ public final class ClientSelectScreen extends Screen {
                     "--assetsDir", minecraftDir.resolve("assets").toString(),
                     "--assetIndex", assetIndex, "--uuid", uuid,
                     "--accessToken", token, "--userType", userType,
-                    "--versionType", "release", "--quickPlaySingleplayer", worldName));
+                    "--versionType", "release",
+                    "--width", GlobalSettings.shared().launchWindow() == 1 ? "854" : "1280",
+                    "--height", GlobalSettings.shared().launchWindow() == 1 ? "480" : "720",
+                    "--quickPlaySingleplayer", worldName));
             ProcessBuilder builder = new ProcessBuilder(command);
             builder.directory(minecraftDir.toFile());
             builder.redirectErrorStream(true);
@@ -228,6 +249,7 @@ public final class ClientSelectScreen extends Screen {
             }
             versionScroll.render(graphics, mouseX, mouseY);
             launchButton.render(graphics, mouseX, mouseY);
+            launchSettingsButton.render(graphics, mouseX, mouseY);
             if (!status.isEmpty()) {
                 graphics.textCentered(graphics.fit(status, panelWidth - 16), width / 2,
                         panelBottom - 9, 8, UiColors.HINT, false);
@@ -270,6 +292,7 @@ public final class ClientSelectScreen extends Screen {
             versionButtons.add(button);
         }
         launchButton.setBounds(panelLeft + panelWidth - 108, panelBottom - 30, 100);
+        launchSettingsButton.setBounds(panelLeft + 8, panelBottom - 30, 100);
         int doneWidth = Math.min(200, panelWidth);
         doneButton.setBounds(panelLeft + (panelWidth - doneWidth) / 2, height - DONE_BOTTOM,
                 doneWidth);
@@ -294,7 +317,8 @@ public final class ClientSelectScreen extends Screen {
                     return true;
                 }
             }
-            if (launchButton.click(mouseX, mouseY)) {
+            if (launchButton.click(mouseX, mouseY)
+                    || launchSettingsButton.click(mouseX, mouseY)) {
                 return true;
             }
         }
