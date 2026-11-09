@@ -87,6 +87,11 @@ public final class SkinFetcher {
                 System.getProperty("user.home") + "/.msc"), "cape");
     }
 
+    private static Path capeLibraryDir() {
+        return Path.of(System.getProperty("msc.home",
+                System.getProperty("user.home") + "/.msc"), "capes");
+    }
+
     private static byte[] loadClientCape() {
         try {
             Path file = capeDir().resolve("cape.png");
@@ -193,6 +198,10 @@ public final class SkinFetcher {
             }
             String base = skin.getFileName().toString().replace(".png", "");
             Path cape = dir.resolve(base + ".cape.png");
+            Path capes = capeLibraryDir().resolve(base + ".png");
+            if (!Files.isRegularFile(cape) && Files.isRegularFile(capes)) {
+                cape = capes;
+            }
             boolean slim = Files.isRegularFile(dir.resolve(base + ".slim"));
             return new Assets(Files.readAllBytes(skin),
                     Files.isRegularFile(cape) ? Files.readAllBytes(cape) : null, slim);
@@ -210,7 +219,8 @@ public final class SkinFetcher {
             Path skin = dir.resolve(prefix + ".png");
             Files.write(skin, assets.skin());
             if (assets.cape() != null) {
-                Files.write(dir.resolve(prefix + ".cape.png"), assets.cape());
+                Files.createDirectories(capeLibraryDir());
+                Files.write(capeLibraryDir().resolve(prefix + ".png"), assets.cape());
             }
             if (assets.slim()) {
                 Files.writeString(dir.resolve(prefix + ".slim"), "1");

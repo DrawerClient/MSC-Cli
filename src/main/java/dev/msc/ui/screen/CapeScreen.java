@@ -190,7 +190,7 @@ public final class CapeScreen extends Screen {
         graphics.outline(rightLeft - 1, listTop - 1, rightWidth + 2, listHeight + 2, UiColors.EDGE);
         if (skinSprite != null) {
             int previewHeight = listHeight - 8;
-            int lift = Math.round(previewHeight * 0.75f) - Math.round(previewHeight * 0.2f);
+            int lift = Math.round(previewHeight * 0.75f) - Math.round(previewHeight * 0.23f);
             PaperDollRenderer.render(rightLeft + 2, listTop + 4 - lift, rightWidth - 4,
                     previewHeight, skinSprite, capeSprite, false, previewYaw, 0f, 0f, 0f, 0f,
                     0f, 0f, 0f, 0f,
