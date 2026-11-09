@@ -422,10 +422,12 @@ public final class ClientSelectScreen extends Screen {
                 ? Lang.t("clientselect.startedHead") : Lang.t("clientselect.launch");
         graphics.text(headline, x, y, launchSeverity == 2 ? UiColors.WARNING : UiColors.GREEN);
         int cursor = x + graphics.textWidth(headline) + 6;
-        String spin = "|/-\\";
-        graphics.text(String.valueOf(spin.charAt((int) (seconds * 8) % spin.length())),
-                cursor, y, UiColors.WHITE);
-        cursor += 7;
+        if (launchPercent > 0 && launchPercent < 100) {
+            String spin = "|/-\\";
+            graphics.text(String.valueOf(spin.charAt((int) (seconds * 8) % spin.length())),
+                    cursor, y, UiColors.WHITE);
+            cursor += 7;
+        }
         String percent = launchPercent + "/100";
         graphics.text(percent, cursor, y, UiColors.WHITE);
         cursor += graphics.textWidth(percent) + 6;
