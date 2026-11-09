@@ -1057,19 +1057,33 @@ public final class MainMenuScreen extends Screen {
         graphics.fill(firstLeft, top, firstWidth + 6, 14, bgAlpha);
         graphics.textCentered(first, centerX, top + 2, textSize, 0xFFFFFFFF, true);
 
-        String prefix = online.isEmpty() ? "Offline:" : "MS Online:";
-        int prefixColor = online.isEmpty() ? 0xFFFF5555 : 0xFF55FF55;
+        var drawer = dev.msc.auth.DrawerAccountStore.current();
+        String prefix;
+        int prefixColor;
+        String value;
+        if (drawer != null) {
+            prefix = "Drawer:";
+            prefixColor = dev.msc.ui.UiColors.HINT;
+            value = drawer.displayName();
+        } else if (online.isEmpty()) {
+            prefix = "Offline:";
+            prefixColor = 0xFFFF5555;
+            value = offline;
+        } else {
+            prefix = "MS Online:";
+            prefixColor = 0xFF55FF55;
+            value = online;
+        }
         int prefixWidth = graphics.textWidth(prefix, textSize);
         int gap = graphics.textWidth(" ", textSize);
-        int valueWidth = graphics.textWidth(online.isEmpty() ? offline : online, textSize);
+        int valueWidth = graphics.textWidth(value, textSize);
         int secondWidth = prefixWidth + gap + valueWidth;
         int secondLeft = centerX - secondWidth / 2 - 3;
         int secondTop = top + 14;
         graphics.fill(secondLeft, secondTop, secondWidth + 6, 14, bgAlpha);
         int textX = centerX - secondWidth / 2;
         graphics.textShadow(prefix, textX, secondTop + 2, prefixColor);
-        graphics.textShadow(online.isEmpty() ? offline : online, textX + prefixWidth + gap,
-                secondTop + 2, 0xFFFFFFFF);
+        graphics.textShadow(value, textX + prefixWidth + gap, secondTop + 2, 0xFFFFFFFF);
     }
 
     /** 有成套贴图就转天空盒；四壁凑不齐就退回静态一张（等比铺满、裁掉多余）。 */
