@@ -36,13 +36,25 @@ public final class MscChannelScreen extends Screen {
 
     @Override
     protected void init() {
-        codeField = new GuiTextField(width / 2 - 120, 128, 160, "");
-        joinButton = new GuiButton(width / 2 + 44, 128, 70, Lang.t("channel.join"), this::join);
-        refreshButton = new GuiButton(width / 2 + 118, 128, 64, Lang.t("channel.refresh"),
+        int margin = 8;
+        int action = 80;
+        int gap = 4;
+        int row1 = 128;
+        int row2 = 152;
+        int refreshX = width - margin - action;
+        int joinX = refreshX - gap - action;
+        codeField = new GuiTextField(72, row1, Math.max(60, joinX - gap - 72), "");
+        joinButton = new GuiButton(joinX, row1, action, Lang.t("channel.join"), this::join);
+        refreshButton = new GuiButton(refreshX, row1, action, Lang.t("channel.refresh"),
                 this::refresh);
-        createName = new GuiTextField(width / 2 - 150, 152, 120, "");
-        createAddress = new GuiTextField(width / 2 - 26, 152, 160, "");
-        createButton = new GuiButton(width / 2 + 138, 152, 56, Lang.t("channel.create"),
+        int createX = width - margin - action;
+        int nameX = 72;
+        int nameW = 88;
+        int addressX = nameX + nameW + gap;
+        createName = new GuiTextField(nameX, row2, nameW, "");
+        createAddress = new GuiTextField(addressX, row2,
+                Math.max(60, createX - gap - addressX), "");
+        createButton = new GuiButton(createX, row2, action, Lang.t("channel.create"),
                 this::create);
         backButton = new GuiButton(width / 2 - 40, height - 28, 80, Lang.t("common.back"),
                 () -> window.pop());
@@ -125,7 +137,7 @@ public final class MscChannelScreen extends Screen {
             return;
         }
         graphics.text(Lang.t("channel.account", DrawerAccountStore.current().displayName()),
-                width / 2 - 195, 20, UiColors.GREEN);
+                8, 20, UiColors.GREEN);
 
         listLeft = 8;
         listTop = 30;
@@ -149,11 +161,11 @@ public final class MscChannelScreen extends Screen {
         }
         scroll.render(graphics, mouseX, mouseY);
 
-        graphics.text(Lang.t("channel.code"), width / 2 - 195, 128, UiColors.TEXT);
+        graphics.text(Lang.t("channel.code"), 8, 133, UiColors.TEXT);
         codeField.render(graphics, seconds);
         joinButton.render(graphics, mouseX, mouseY);
         refreshButton.render(graphics, mouseX, mouseY);
-        graphics.text(Lang.t("channel.createName"), width / 2 - 195, 152, UiColors.TEXT);
+        graphics.text(Lang.t("channel.createName"), 8, 157, UiColors.TEXT);
         createName.render(graphics, seconds);
         createAddress.render(graphics, seconds);
         createButton.render(graphics, mouseX, mouseY);
