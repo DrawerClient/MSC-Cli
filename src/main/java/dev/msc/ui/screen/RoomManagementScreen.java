@@ -146,8 +146,6 @@ public final class RoomManagementScreen extends Screen {
         }, "MSC 房间玩家列表");
         worker.setDaemon(true);
         worker.start();
-        worker.setDaemon(true);
-        worker.start();
     }
 
     private void command(String command) {
