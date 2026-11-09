@@ -48,6 +48,14 @@ public final class ClientSelectScreen extends Screen {
     private int selectedVersion = -1;
     private int mode;
     private String status = "";
+    private volatile Process launchProcess;
+    private volatile int launchPercent;
+    private volatile String launchStep = "";
+    private volatile int launchSeverity;
+    private volatile String launchVersion = "";
+    private final java.util.concurrent.ConcurrentLinkedDeque<String> launchLog =
+            new java.util.concurrent.ConcurrentLinkedDeque<>();
+    private GuiButton consoleButton;
 
     private int panelLeft;
     private int panelTop;
@@ -80,6 +88,9 @@ public final class ClientSelectScreen extends Screen {
         launchSettingsButton = new GuiButton(0, 0, 100, Lang.t("clientselect.launchSettings"),
                 () -> window.push(new LaunchSettingsScreen()));
         doneButton = new GuiButton(0, 0, 100, Lang.t("common.done"), () -> window.pop());
+        consoleButton = new GuiButton(width - 4 - 26, 4, 26, 26,
+                Lang.t("clientselect.console"), this::openConsole)
+                .setIcon(dev.msc.ui.UiTextures.FOCUS_VIEW);
         scanVersions();
     }
 
@@ -132,14 +143,25 @@ public final class ClientSelectScreen extends Screen {
             // 保留浏览按钮选出的目录
         }
         if (selectedVersion < 0 || selectedVersion >= versions.size()) {
-            status = Lang.t("clientselect.noVersion");
+            setProgress(0, Lang.t("clientselect.noVersion"), 2);
             return;
         }
+        launchVersion = versions.get(selectedVersion).getFileName().toString();
+        launchLog.clear();
+        setProgress(2, Lang.t("clientselect.step.version"), 0);
+        Thread worker = new Thread(this::launchWorker, "MSC 原版客户端启动");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private void launchWorker() {
         try {
             Path versionDir = versions.get(selectedVersion);
             String version = versionDir.getFileName().toString();
             String json = Files.readString(versionDir.resolve(version + ".json"),
                     StandardCharsets.UTF_8);
+            launchVersion = version;
+            setProgress(12, Lang.t("clientselect.step.read"), 0);
             String mainClass = value(json, "mainClass", "net.minecraft.client.main.Main");
             String assetIndex = value(json, "assetIndex", version);
             String uuid = offlineUuid();
@@ -153,6 +175,7 @@ public final class ClientSelectScreen extends Screen {
                 token = profile.accessToken() == null ? token : profile.accessToken();
                 userType = "msa";
             }
+            setProgress(28, Lang.t("clientselect.step.classpath"), 0);
             String classpath = classpath(versionDir);
             Path javaHome = Path.of(System.getProperty("java.home"), "bin");
             Path java = javaHome.resolve("java.exe");
@@ -189,8 +212,7 @@ public final class ClientSelectScreen extends Screen {
                     "--width", GlobalSettings.shared().launchWindow() == 1 ? "854" : "1280",
                     "--height", GlobalSettings.shared().launchWindow() == 1 ? "480" : "720",
                     "--quickPlaySingleplayer", worldName));
-            // Windows 命令行有约 32K 上限，Minecraft 的 libraries 很容易超；
-            // 用 Java 参数文件把整条命令行移出 CreateProcess。
+            setProgress(55, Lang.t("clientselect.step.args"), 0);
             List<String> args = command.subList(1, command.size());
             Path argFile = Files.createTempFile("msc-launch-", ".args");
             argFile.toFile().deleteOnExit();
@@ -202,12 +224,51 @@ public final class ClientSelectScreen extends Screen {
             ProcessBuilder builder = new ProcessBuilder(command.get(0), "@" + argFile);
             builder.directory(minecraftDir.toFile());
             builder.redirectErrorStream(true);
-            builder.start();
-            status = Lang.t("clientselect.started", version);
+            setProgress(70, Lang.t("clientselect.step.process"), 0);
+            Process process = builder.start();
+            launchProcess = process;
+            readOutput(process);
+            for (int i = 0; i < 30; i++) {
+                if (!process.isAlive()) {
+                    setProgress(0, Lang.t("clientselect.step.exited",
+                            String.valueOf(process.exitValue())), 2);
+                    return;
+                }
+                setProgress(Math.min(99, 76 + i), Lang.t(i < 10
+                        ? "clientselect.step.window" : "clientselect.step.loading"), 0);
+                Thread.sleep(100L);
+            }
+            setProgress(100, Lang.t("clientselect.step.done"), 0);
         } catch (Exception failure) {
             System.err.println("[ClientSelect] launch failed: " + failure);
-            status = Lang.t("clientselect.failed", failure.toString());
+            setProgress(0, Lang.t("clientselect.step.failed", failure.toString()), 2);
         }
+    }
+
+    private void readOutput(Process process) {
+        Thread reader = new Thread(() -> {
+            try (var in = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(process.getInputStream(),
+                            StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = in.readLine()) != null) {
+                    launchLog.addLast(line);
+                    while (launchLog.size() > 300) {
+                        launchLog.removeFirst();
+                    }
+                }
+            } catch (Exception ignored) {
+                // 进程结束时管道会关闭
+            }
+        }, "MSC 原版客户端日志");
+        reader.setDaemon(true);
+        reader.start();
+    }
+
+    private void setProgress(int percent, String step, int severity) {
+        launchPercent = Math.max(0, Math.min(100, percent));
+        launchStep = step;
+        launchSeverity = severity;
     }
 
     private static String quoteArg(String arg) {
@@ -244,6 +305,11 @@ public final class ClientSelectScreen extends Screen {
         renderDirtBackground(graphics);
         graphics.textCentered(Lang.t("clientselect.title"), width / 2, 16, 8,
                 UiColors.WHITE, true);
+        consoleButton.render(graphics, mouseX, mouseY);
+        String consoleCaption = launchProcess != null && launchProcess.isAlive()
+                ? Lang.t("clientselect.console.client") : Lang.t("clientselect.console");
+        graphics.text(consoleCaption, width - 4 - graphics.textWidth(consoleCaption), 36,
+                UiColors.DIM);
         for (int i = 0; i < tabs.size(); i++) {
             tabs.get(i).setSelected(i == mode);
             tabs.get(i).render(graphics, mouseX, mouseY);
@@ -265,10 +331,7 @@ public final class ClientSelectScreen extends Screen {
             versionScroll.render(graphics, mouseX, mouseY);
             launchButton.render(graphics, mouseX, mouseY);
             launchSettingsButton.render(graphics, mouseX, mouseY);
-            if (!status.isEmpty()) {
-                graphics.textCentered(graphics.fit(status, panelWidth - 16), width / 2,
-                        panelBottom - 9, 8, UiColors.HINT, false);
-            }
+            renderLaunchStatus(graphics, seconds);
             graphics.text(Lang.t("clientselect.world", worldName), panelLeft + 8,
                     panelTop + 12, UiColors.GOLD);
         } else {
@@ -311,10 +374,56 @@ public final class ClientSelectScreen extends Screen {
         int doneWidth = Math.min(200, panelWidth);
         doneButton.setBounds(panelLeft + (panelWidth - doneWidth) / 2, height - DONE_BOTTOM,
                 doneWidth);
+        consoleButton.setBounds(width - 4 - 26, 4, 26);
+    }
+
+    private void renderLaunchStatus(GuiGraphics graphics, double seconds) {
+        int y = panelBottom - 9;
+        int x = panelLeft + 8;
+        String headline = launchProcess != null
+                ? Lang.t("clientselect.startedHead") : Lang.t("clientselect.launch");
+        graphics.text(headline, x, y, launchSeverity == 2 ? UiColors.WARNING : UiColors.GREEN);
+        int cursor = x + graphics.textWidth(headline) + 6;
+        String spin = "|/-\\";
+        graphics.text(String.valueOf(spin.charAt((int) (seconds * 8) % spin.length())),
+                cursor, y, UiColors.WHITE);
+        cursor += 7;
+        String percent = launchPercent + "/100";
+        graphics.text(percent, cursor, y, UiColors.WHITE);
+        cursor += graphics.textWidth(percent) + 6;
+        int color = launchSeverity == 2 ? UiColors.WARNING
+                : launchSeverity == 1 ? UiColors.GOLD : UiColors.GREEN;
+        String step = launchStep == null || launchStep.isBlank()
+                ? Lang.t("clientselect.step.ready") : launchStep;
+        int room = panelLeft + panelWidth - 8 - cursor;
+        graphics.text(graphics.fit(step, Math.max(0, room)), cursor, y, color);
+    }
+
+    private void openConsole() {
+        if (launchProcess != null && launchProcess.isAlive() && launchPercent >= 100) {
+            bringClientToFront();
+            return;
+        }
+        window.push(new ClientConsoleScreen(launchVersion, launchProcess, launchLog,
+                launchPercent, launchStep));
+    }
+
+    private void bringClientToFront() {
+        try {
+            long pid = launchProcess.pid();
+            new ProcessBuilder("powershell", "-NoProfile", "-Command",
+                    "(New-Object -ComObject WScript.Shell).AppActivate(" + pid + ")")
+                    .start();
+        } catch (Exception ignored) {
+            // 无窗口或系统不支持时保持原样
+        }
     }
 
     @Override
     public boolean mouseClicked(int mouseX, int mouseY, int button) {
+        if (consoleButton.click(mouseX, mouseY)) {
+            return true;
+        }
         for (GuiButton tab : tabs) {
             if (tab.click(mouseX, mouseY)) {
                 return true;
