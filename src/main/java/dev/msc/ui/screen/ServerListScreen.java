@@ -1,5 +1,6 @@
 package dev.msc.ui.screen;
 
+import java.nio.file.Path;
 import java.util.List;
 
 import dev.msc.config.GlobalSettings;
@@ -9,6 +10,7 @@ import dev.msc.protocol.PacketTableStore;
 import dev.msc.protocol.ProtocolVersion;
 import dev.msc.server.PacketTableOracle;
 import dev.msc.server.ServerInstance;
+import dev.msc.server.ServerLayout;
 import dev.msc.server.ServerProfile;
 import dev.msc.ui.GuiButton;
 import dev.msc.ui.GuiGraphics;
@@ -37,6 +39,7 @@ public final class ServerListScreen extends Screen {
 
     private final ServerProfile.Store store;
     private final ServerInstance server;
+    private final ServerLayout sharedLayout = ServerLayout.discover();
     private GuiButton joinButton;
     private GuiButton stopButton;
     private GuiButton createButton;
@@ -306,6 +309,7 @@ public final class ServerListScreen extends Screen {
         ServerProfile profile = profiles.get(selected);
         notice(Lang.t(profile.eulaAccepted() ? "notice.serverlist.starting" : "notice.serverlist.eula",
                 profile.name(), profile.port()));
+        server.useLayout(profile.isolated() ? isolatedLayout(profile) : sharedLayout);
         // 起不起得由 ServerInstance 说；没勾 EULA 它自己会拒绝，界面不重复设一道假规则
         server.start(profile);
         window.push(new FocusRunScreen(server));
@@ -342,6 +346,13 @@ public final class ServerListScreen extends Screen {
     }
 
     /** 开服抄表全程阻塞（几十秒），所以活儿交给后台线程，界面只负责把结果那句话取回来。 */
+    private ServerLayout isolatedLayout(ServerProfile profile) {
+        Path root = Path.of("").toAbsolutePath().resolve("servers")
+                .resolve(profile.name().replaceAll("[^A-Za-z0-9._-]", "_"));
+        Path bundle = server.layout().bundleForVersion(profile.version());
+        return new ServerLayout(root, bundle, "隔离服务端目录 " + root);
+    }
+
     private void startExport(ServerProfile profile, boolean alreadyRunning) {
         exportRunning = true;
         syncButtons();

@@ -163,7 +163,7 @@ public final class WorldSelectScreen extends Screen {
             noticeWarn(Lang.t("worldselect.noProfile"));
             return;
         }
-        window.push(new ClientSelectScreen(save.path().getFileName().toString(), save.path()));
+        window.push(ClientSelectScreen.cached(save.path().getFileName().toString(), save.path()));
     }
 
     private void create() {

@@ -57,6 +57,13 @@ public final class ClientSelectScreen extends Screen {
     private final java.util.concurrent.ConcurrentLinkedDeque<String> launchLog =
             new java.util.concurrent.ConcurrentLinkedDeque<>();
     private GuiButton consoleButton;
+    private static final java.util.Map<String, ClientSelectScreen> CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static ClientSelectScreen cached(String worldName, Path worldPath) {
+        String key = worldPath == null ? worldName : worldPath.toAbsolutePath().toString();
+        return CACHE.computeIfAbsent(key, ignored -> new ClientSelectScreen(worldName, worldPath));
+    }
 
     private int panelLeft;
     private int panelTop;

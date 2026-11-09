@@ -49,6 +49,7 @@ public final class ServerEditScreen extends Screen {
     private GuiButton onlineModeButton;
     private GuiButton secureProfileButton;
     private GuiButton opButton;
+    private GuiButton isolateButton;
     private GuiButton eulaButton;
     private GuiButton saveButton;
     private GuiButton cancelButton;
@@ -97,6 +98,9 @@ public final class ServerEditScreen extends Screen {
         opButton = new GuiButton(0, 0, GuiButton.HALF_WIDTH, "—",
                 () -> profile.setFocusPlayerOp(!profile.focusPlayerOp()))
                         .setTooltip(Lang.t("edit.tip.op"));
+        isolateButton = new GuiButton(0, 0, GuiButton.FULL_WIDTH, "—",
+                () -> profile.setIsolated(!profile.isolated()))
+                        .setTooltip(Lang.t("edit.tip.isolate"));
         // EULA 走整宽按钮，字色直接报状态：红=还没接受（保存按不动），绿=已接受
         eulaButton = new GuiButton(0, 0, GuiButton.FULL_WIDTH, "—",
                 () -> profile.setEulaAccepted(!profile.eulaAccepted()))
@@ -106,7 +110,7 @@ public final class ServerEditScreen extends Screen {
         cancelButton = new GuiButton(0, 0, GuiButton.HALF_WIDTH, Lang.t("common.cancel"), () -> window.pop())
                 .setDangerTooltip(Lang.t("edit.tip.cancel"));
         // 字段行 + 服务端设置那一行 + 两行开关（EULA 已经挪到滚动区外面）
-        formRows = rows.size() + 3;
+        formRows = rows.size() + 4;
         form.setRows(formRows);
         notice(Lang.t("notice.edit.dir", store.directory()));
         layoutForm();
@@ -147,6 +151,9 @@ public final class ServerEditScreen extends Screen {
         if (visible(switches + 1)) {
             secureProfileButton.setBounds(left, rowTop(switches + 1), half);
             opButton.setBounds(left + fieldWidth - half, rowTop(switches + 1), half);
+        }
+        if (visible(switches + 2)) {
+            isolateButton.setBounds(left, rowTop(switches + 2), fieldWidth);
         }
         eulaButton.setBounds(left, eulaTop, fieldWidth);
         saveButton.setBounds(left, height - SAVE_BOTTOM, half);
@@ -244,6 +251,7 @@ public final class ServerEditScreen extends Screen {
         onlineModeButton.setLabel(Lang.t("edit.online", yes(profile.onlineMode())));
         secureProfileButton.setLabel(Lang.t("edit.secure", yes(profile.enforceSecureProfile())));
         opButton.setLabel(Lang.t("edit.op", yes(profile.focusPlayerOp())));
+        isolateButton.setLabel(Lang.t("edit.isolate", yes(profile.isolated())));
         boolean accepted = profile.eulaAccepted();
         eulaButton.setLabel(Lang.t("edit.eula", yes(accepted)));
         eulaButton.setLabelColor(accepted ? UiColors.GREEN : UiColors.WARNING);
@@ -290,6 +298,9 @@ public final class ServerEditScreen extends Screen {
         if (visible(switches + 1)) {
             live.add(secureProfileButton);
             live.add(opButton);
+        }
+        if (visible(switches + 2)) {
+            live.add(isolateButton);
         }
         return live;
     }

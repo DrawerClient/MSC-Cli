@@ -78,7 +78,7 @@ public final class ServerInstance {
         }
     }
 
-    private final ServerLayout layout;
+    private volatile ServerLayout layout;
     /** 构造时的真 stdout：宿主开服后会把它换成 tee，日志必须继续写到这个上，否则自我回调。 */
     private final java.io.PrintStream out = System.out;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(runnable ->
@@ -151,6 +151,13 @@ public final class ServerInstance {
 
     public ServerLayout layout() {
         return layout;
+    }
+
+    /** 切换下一次启动使用的服务端目录；运行中不允许换。 */
+    public void useLayout(ServerLayout next) {
+        if (phase == Phase.IDLE || phase == Phase.STOPPED || phase == Phase.FAILED) {
+            layout = next;
+        }
     }
 
     /** 服务端 loader；没起起来就是 null，插件面靠它决定能不能反射。 */

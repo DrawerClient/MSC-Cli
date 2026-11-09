@@ -35,6 +35,7 @@ public final class ServerProfile {
     private boolean onlineMode;
     private boolean enforceSecureProfile;
     private boolean eulaAccepted;
+    private boolean isolated;
     /**
      * server.properties 的附加项：键就是文件里那一行的键名（level-seed、view-distance 这些），
      * 值原样写下去。服务端设置页摆的那些项全存在这里，不用加一个选项就改一次条目结构。
@@ -60,6 +61,7 @@ public final class ServerProfile {
         properties.setProperty("enforceSecureProfile", Boolean.toString(enforceSecureProfile));
         // EULA 只记用户勾没勾，绝不替他勾
         properties.setProperty("eulaAccepted", Boolean.toString(eulaAccepted));
+        properties.setProperty("isolated", Boolean.toString(isolated));
         for (Map.Entry<String, String> option : options.entrySet()) {
             properties.setProperty(OPTION_PREFIX + option.getKey(), option.getValue());
         }
@@ -82,6 +84,7 @@ public final class ServerProfile {
         profile.enforceSecureProfile = Boolean.parseBoolean(
                 properties.getProperty("enforceSecureProfile", "false"));
         profile.eulaAccepted = Boolean.parseBoolean(properties.getProperty("eulaAccepted", "false"));
+        profile.isolated = Boolean.parseBoolean(properties.getProperty("isolated", "false"));
         for (String name : properties.stringPropertyNames()) {
             if (name.startsWith(OPTION_PREFIX)) {
                 String value = properties.getProperty(name);
@@ -207,6 +210,14 @@ public final class ServerProfile {
 
     public void setEulaAccepted(boolean eulaAccepted) {
         this.eulaAccepted = eulaAccepted;
+    }
+
+    public boolean isolated() {
+        return isolated;
+    }
+
+    public void setIsolated(boolean value) {
+        isolated = value;
     }
 
     /** 现在挂在这条目上的 server.properties 附加项（键就是文件里那一行的键名）。 */
