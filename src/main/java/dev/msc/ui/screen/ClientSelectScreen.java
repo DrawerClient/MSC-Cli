@@ -34,6 +34,11 @@ public final class ClientSelectScreen extends Screen {
     private final List<GuiButton> tabs = new ArrayList<>();
     private final List<Path> versions = new ArrayList<>();
     private final List<GuiButton> versionButtons = new ArrayList<>();
+    private final dev.msc.ui.ScrollArea versionScroll = new dev.msc.ui.ScrollArea();
+    private int listLeft;
+    private int listTop;
+    private int listWidth;
+    private int listHeight;
     private GuiTextField folderField;
     private GuiButton browseButton;
     private GuiButton launchButton;
@@ -105,6 +110,7 @@ public final class ClientSelectScreen extends Screen {
         if (!versions.isEmpty()) {
             selectedVersion = 0;
         }
+        versionScroll.setRows(versions.size());
     }
 
     private void launch() {
@@ -141,8 +147,7 @@ public final class ClientSelectScreen extends Screen {
             }
             String classpath = classpath(versionDir);
             Path javaHome = Path.of(System.getProperty("java.home"), "bin");
-            Path java = Files.isRegularFile(javaHome.resolve("javaw.exe"))
-                    ? javaHome.resolve("javaw.exe") : javaHome.resolve("java.exe");
+            Path java = javaHome.resolve("java.exe");
             List<String> command = new ArrayList<>();
             command.add(java.toString());
             Path natives = versionDir.resolve("natives");
@@ -206,17 +211,20 @@ public final class ClientSelectScreen extends Screen {
         if (mode == 0) {
             folderField.render(graphics, seconds);
             browseButton.render(graphics, mouseX, mouseY);
+            graphics.fill(listLeft, listTop, listWidth, listHeight, 0x50000000);
+            graphics.outline(listLeft, listTop, listWidth, listHeight, UiColors.EDGE);
             if (versions.isEmpty()) {
                 graphics.textCentered(Lang.t("clientselect.noVersions"), width / 2,
-                        panelTop + 44, 8, UiColors.HINT, false);
+                        listTop + 16, 8, UiColors.HINT, false);
             }
             for (int i = 0; i < versionButtons.size(); i++) {
                 versionButtons.get(i).render(graphics, mouseX, mouseY);
             }
+            versionScroll.render(graphics, mouseX, mouseY);
             launchButton.render(graphics, mouseX, mouseY);
             if (!status.isEmpty()) {
                 graphics.textCentered(graphics.fit(status, panelWidth - 16), width / 2,
-                        panelBottom - 20, 8, UiColors.HINT, false);
+                        panelBottom - 9, 8, UiColors.HINT, false);
             }
             graphics.text(Lang.t("clientselect.world", worldName), panelLeft + 8,
                     panelTop + 12, UiColors.GOLD);
@@ -235,17 +243,27 @@ public final class ClientSelectScreen extends Screen {
         panelBottom = height - DONE_BOTTOM - 10;
         folderField.setBounds(panelLeft + 8, panelTop + 26, panelWidth - 84);
         browseButton.setBounds(panelLeft + panelWidth - 70, panelTop + 26, 62);
-        int row = panelTop + 52;
+        listLeft = panelLeft + 8;
+        listWidth = panelWidth - 16;
+        listTop = panelTop + 52;
+        listHeight = Math.max(24, panelBottom - 44 - listTop);
+        versionScroll.layout(listLeft, listTop, listWidth, listHeight, 15);
+        versionScroll.setRows(versions.size());
         versionButtons.clear();
-        for (int i = 0; i < Math.min(versions.size(), 6); i++) {
-            final int index = i;
-            GuiButton button = new GuiButton(panelLeft + 8, row + i * 15, panelWidth - 16,
-                    13, versions.get(i).getFileName().toString(), () -> selectedVersion = index);
-            button.setSelected(i == selectedVersion);
+        int visible = Math.max(1, listHeight / 15);
+        int first = versionScroll.first();
+        for (int i = 0; i < visible; i++) {
+            int index = first + i;
+            if (index >= versions.size()) {
+                break;
+            }
+            final int chosen = index;
+            GuiButton button = new GuiButton(listLeft, listTop + i * 15, listWidth, 14,
+                    versions.get(index).getFileName().toString(), () -> selectedVersion = chosen);
+            button.setSelected(index == selectedVersion);
             versionButtons.add(button);
         }
-        int launchY = panelTop + 52 + Math.min(versions.size(), 6) * 15 + 6;
-        launchButton.setBounds(panelLeft + panelWidth / 2 - 70, launchY, 140);
+        launchButton.setBounds(panelLeft + panelWidth - 108, panelBottom - 30, 100);
         int doneWidth = Math.min(200, panelWidth);
         doneButton.setBounds(panelLeft + (panelWidth - doneWidth) / 2, height - DONE_BOTTOM,
                 doneWidth);
@@ -262,6 +280,9 @@ public final class ClientSelectScreen extends Screen {
             if (folderField.click(mouseX, mouseY) || browseButton.click(mouseX, mouseY)) {
                 return true;
             }
+            if (versionScroll.press(mouseX, mouseY)) {
+                return true;
+            }
             for (GuiButton version : versionButtons) {
                 if (version.click(mouseX, mouseY)) {
                     return true;
@@ -272,6 +293,27 @@ public final class ClientSelectScreen extends Screen {
             }
         }
         return doneButton.click(mouseX, mouseY);
+    }
+
+    @Override
+    public boolean mouseDragged(int mouseX, int mouseY, int button) {
+        versionScroll.drag(mouseY);
+        return true;
+    }
+
+    @Override
+    public boolean mouseReleased(int mouseX, int mouseY, int button) {
+        versionScroll.release();
+        return false;
+    }
+
+    @Override
+    public boolean mouseScrolled(int mouseX, int mouseY, double amount) {
+        if (mode == 0) {
+            versionScroll.scroll(amount);
+            return true;
+        }
+        return false;
     }
 
     @Override
