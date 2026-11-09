@@ -182,7 +182,14 @@ public final class ClientSelectScreen extends Screen {
             String configuredJava = GlobalSettings.shared().launchJava();
             if (configuredJava != null && !configuredJava.isBlank()
                     && Files.isRegularFile(Path.of(configuredJava))) {
-                java = Path.of(configuredJava);
+                Path candidate = Path.of(configuredJava);
+                int required = requiredJavaMajor(json);
+                int actual = javaMajor(candidate);
+                if (actual > 0 && required > 0 && actual < required) {
+                    setProgress(18, Lang.t("clientselect.step.javaTooOld", actual, required), 1);
+                } else {
+                    java = candidate;
+                }
             }
             int memory = GlobalSettings.shared().launchMemoryMb();
             List<String> command = new ArrayList<>();
@@ -276,6 +283,30 @@ public final class ClientSelectScreen extends Screen {
         launchPercent = Math.max(0, Math.min(100, percent));
         launchStep = step;
         launchSeverity = severity;
+    }
+
+    private static int requiredJavaMajor(String versionJson) {
+        Matcher matcher = Pattern.compile("\"majorVersion\"\\s*:\\s*(\\d+)")
+                .matcher(versionJson);
+        return matcher.find() ? Integer.parseInt(matcher.group(1)) : 0;
+    }
+
+    private static int javaMajor(Path javaExe) {
+        try {
+            Path release = javaExe.toAbsolutePath().getParent().getParent().resolve("release");
+            if (!Files.isRegularFile(release)) {
+                return 0;
+            }
+            for (String line : Files.readAllLines(release, StandardCharsets.UTF_8)) {
+                if (line.startsWith("JAVA_VERSION=")) {
+                    Matcher matcher = Pattern.compile("(\\d+)").matcher(line);
+                    return matcher.find() ? Integer.parseInt(matcher.group(1)) : 0;
+                }
+            }
+        } catch (Exception ignored) {
+            // 无法判断时沿用用户指定路径
+        }
+        return 0;
     }
 
     /** 原版 launcher 会把 natives jar 里的 dll 解出来；这里做同样的事。 */
