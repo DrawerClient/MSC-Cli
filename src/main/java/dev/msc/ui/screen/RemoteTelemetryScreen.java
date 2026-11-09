@@ -57,7 +57,7 @@ public final class RemoteTelemetryScreen extends Screen {
     private GuiButton disconnectButton;
     private GuiButton backButton;
     private GuiButton roomButton;
-    private GuiButton spareButton1;
+    private GuiButton playButton;
     private GuiButton spareButton2;
     private final List<GuiButton> walkButtons = new ArrayList<>();
     private final List<GuiButton> lookButtons = new ArrayList<>();
@@ -122,15 +122,29 @@ public final class RemoteTelemetryScreen extends Screen {
         roomButton = new GuiButton(actionLeft + buttonWidth + gap, bottomRow, buttonWidth,
                 Lang.t("remotetelemetry.room"), this::openRoomManagement)
                 .setTooltip(Lang.t("remotetelemetry.tip.room"));
-        spareButton1 = new GuiButton(actionLeft + (buttonWidth + gap) * 2, bottomRow,
-                buttonWidth, Lang.t("remotetelemetry.spare"), null);
-        spareButton1.setEnabled(false);
+        playButton = new GuiButton(actionLeft + (buttonWidth + gap) * 2, bottomRow,
+                buttonWidth, Lang.t("remotetelemetry.play"), this::launchGame)
+                .setTooltip(Lang.t("remotetelemetry.tip.play"));
         spareButton2 = new GuiButton(actionLeft + (buttonWidth + gap) * 3, bottomRow,
                 buttonWidth, Lang.t("remotetelemetry.spare"), null);
         spareButton2.setEnabled(false);
         buildStrip();
         readNow();
         notice(Lang.t("notice.remotetelemetry.idle"));
+    }
+
+    private void launchGame() {
+        if (!connection.connected() || connection.entry() == null) {
+            noticeWarn(Lang.t("remotetelemetry.play.notConnected"));
+            return;
+        }
+        var result = dev.msc.client.RemoteGameLauncher.launch(connection.entry().address());
+        if (result.ok()) {
+            notice(Lang.t("remotetelemetry.play.started", result.version(),
+                    connection.entry().address()));
+        } else {
+            noticeWarn(Lang.t("remotetelemetry.play.failed", result.error()));
+        }
     }
 
     private void openRoomManagement() {
@@ -328,7 +342,7 @@ public final class RemoteTelemetryScreen extends Screen {
 
     private List<GuiButton> buttons() {
         return List.of(probeButton, refreshButton, viewButton, disconnectButton, backButton,
-                roomButton, spareButton1, spareButton2);
+                roomButton, playButton, spareButton2);
     }
 
     private List<RowWidget> stripWidgets() {
