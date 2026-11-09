@@ -1026,15 +1026,34 @@ public final class MainMenuScreen extends Screen {
                 && dev.msc.auth.SkinFetcher.avatarAssets() == null) {
             return;
         }
-        String name = account == null || account.name() == null || account.name().isBlank()
-                ? "Avatar" : account.name();
+        String online = account == null || account.name() == null || account.name().isBlank()
+                ? "" : account.name();
+        String first = online.isEmpty() ? "Avatar" : online;
+        String offline = dev.msc.config.GlobalSettings.shared().offlineName();
+        if (offline == null || offline.isBlank()) {
+            offline = "MSC";
+        }
         int textSize = 10;
-        int textWidth = graphics.textWidth(name, textSize);
         int centerX = 56;
-        int left = centerX - textWidth / 2 - 3;
         int top = 72;
-        graphics.fill(left, top, textWidth + 6, 14, 0x90000000);
-        graphics.textCentered(name, centerX, top + 2, textSize, 0xFFFFFFFF, true);
+
+        int firstWidth = graphics.textWidth(first, textSize);
+        int firstLeft = centerX - firstWidth / 2 - 3;
+        graphics.fill(firstLeft, top, firstWidth + 6, 14, 0x90000000);
+        graphics.textCentered(first, centerX, top + 2, textSize, 0xFFFFFFFF, true);
+
+        String prefix = online.isEmpty() ? "Offline: " : "MS Online: ";
+        int prefixColor = online.isEmpty() ? 0xFFFF5555 : 0xFF55FF55;
+        int prefixWidth = graphics.textWidth(prefix, textSize);
+        int valueWidth = graphics.textWidth(online.isEmpty() ? offline : online, textSize);
+        int secondWidth = prefixWidth + valueWidth;
+        int secondLeft = centerX - secondWidth / 2 - 3;
+        int secondTop = top + 14;
+        graphics.fill(secondLeft, secondTop, secondWidth + 6, 14, 0x90000000);
+        int textX = centerX - secondWidth / 2;
+        graphics.textShadow(prefix, textX, secondTop + 2, prefixColor);
+        graphics.textShadow(online.isEmpty() ? offline : online, textX + prefixWidth,
+                secondTop + 2, 0xFFFFFFFF);
     }
 
     /** 有成套贴图就转天空盒；四壁凑不齐就退回静态一张（等比铺满、裁掉多余）。 */
