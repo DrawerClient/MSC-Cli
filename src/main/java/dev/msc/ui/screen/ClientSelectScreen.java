@@ -189,14 +189,29 @@ public final class ClientSelectScreen extends Screen {
                     "--width", GlobalSettings.shared().launchWindow() == 1 ? "854" : "1280",
                     "--height", GlobalSettings.shared().launchWindow() == 1 ? "480" : "720",
                     "--quickPlaySingleplayer", worldName));
-            ProcessBuilder builder = new ProcessBuilder(command);
+            // Windows 命令行有约 32K 上限，Minecraft 的 libraries 很容易超；
+            // 用 Java 参数文件把整条命令行移出 CreateProcess。
+            List<String> args = command.subList(1, command.size());
+            Path argFile = Files.createTempFile("msc-launch-", ".args");
+            argFile.toFile().deleteOnExit();
+            StringBuilder argText = new StringBuilder();
+            for (String arg : args) {
+                argText.append(quoteArg(arg)).append('\n');
+            }
+            Files.writeString(argFile, argText.toString(), StandardCharsets.UTF_8);
+            ProcessBuilder builder = new ProcessBuilder(command.get(0), "@" + argFile);
             builder.directory(minecraftDir.toFile());
             builder.redirectErrorStream(true);
             builder.start();
             status = Lang.t("clientselect.started", version);
         } catch (Exception failure) {
-            status = Lang.t("clientselect.failed", failure.getMessage());
+            System.err.println("[ClientSelect] launch failed: " + failure);
+            status = Lang.t("clientselect.failed", failure.toString());
         }
+    }
+
+    private static String quoteArg(String arg) {
+        return '"' + arg.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
     }
 
     private String classpath(Path versionDir) throws Exception {
