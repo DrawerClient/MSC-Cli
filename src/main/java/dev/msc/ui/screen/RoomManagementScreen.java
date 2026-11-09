@@ -6,6 +6,9 @@ import java.util.List;
 import dev.msc.auth.DrawerAccountStore;
 import dev.msc.auth.SkinFetcher;
 import dev.msc.bridge.RemoteConnection;
+import dev.msc.protocol.MinecraftVersions;
+import dev.msc.remote.RemotePing;
+import dev.msc.remote.RemoteServerEntry;
 import dev.msc.i18n.Lang;
 import dev.msc.ui.GuiButton;
 import dev.msc.ui.GuiGraphics;
@@ -23,7 +26,7 @@ public final class RoomManagementScreen extends Screen {
     }
 
     private final RemoteConnection connection;
-    private final List<Player> players = new ArrayList<>();
+    private volatile List<Player> players = List.of();
     private final ScrollArea scroll = new ScrollArea();
     private GuiTextField search;
     private GuiButton backButton;
@@ -64,14 +67,13 @@ public final class RoomManagementScreen extends Screen {
     }
 
     private void reload() {
-        players.clear();
         if (connection == null) {
+            players = List.of();
             return;
         }
         var drawer = DrawerAccountStore.current();
-        String name = drawer != null ? drawer.displayName()
-                : Lang.t("room.localPlayer");
-        String uuid = drawer != null ? drawer.uuid() : "offline";
+        String selfName = drawer != null ? drawer.displayName() : Lang.t("room.localPlayer");
+        String selfUuid = drawer != null ? drawer.uuid() : "offline";
         Sprite skin = null;
         try {
             var assets = SkinFetcher.avatarAssets();
@@ -84,7 +86,41 @@ public final class RoomManagementScreen extends Screen {
         } catch (Exception ignored) {
             // 没有皮肤时只画空头
         }
-        players.add(new Player(name, uuid, connection.targetLine(), skin));
+        Sprite head = skin;
+        List<Player> local = new ArrayList<>();
+        local.add(new Player(selfName, selfUuid, connection.targetLine(), head));
+        players = List.copyOf(local);
+
+        RemoteServerEntry entry = connection.entry();
+        if (entry == null) {
+            return;
+        }
+        Thread worker = new Thread(() -> {
+            try {
+                RemotePing ping = RemotePing.fetch(entry,
+                        MinecraftVersions.DEFAULT.protocol(), 3000);
+                if (!ping.ok()) {
+                    return;
+                }
+                List<Player> merged = new ArrayList<>();
+                for (String name : ping.playerNames()) {
+                    if (name.equalsIgnoreCase(selfName)) {
+                        merged.add(new Player(selfName, selfUuid, connection.targetLine(), head));
+                    } else {
+                        merged.add(new Player(name, "unknown",
+                                Lang.t("room.sampleSource"), head));
+                    }
+                }
+                if (merged.stream().noneMatch(player -> player.name().equalsIgnoreCase(selfName))) {
+                    merged.add(0, new Player(selfName, selfUuid, connection.targetLine(), head));
+                }
+                players = List.copyOf(merged);
+            } catch (Exception ignored) {
+                // 保留本机玩家
+            }
+        }, "MSC 房间玩家列表");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     private void command(String command) {

@@ -76,6 +76,7 @@ public final class RemoteConnection {
 
     private volatile ProtocolClient client;
     private volatile PlaySession session;
+    private volatile RemoteServerEntry entry;
     private volatile Thread worker;
     private volatile boolean running;
     private volatile String state = "未连接";
@@ -104,6 +105,7 @@ public final class RemoteConnection {
         if (running) {
             return "远程客户端已在运行（" + state + "），不重复连接；换目标请先断开";
         }
+        this.entry = entry;
         String name = playerName == null || playerName.isBlank() ? "MSC" : playerName.trim();
         targetLine = entry.displayName() + " - " + entry.address() + " - 昵称 " + name;
         long startedAt = System.currentTimeMillis();
@@ -263,6 +265,10 @@ public final class RemoteConnection {
     /** 连的是哪台、协议号与牌子从哪来的那一行。 */
     public String targetLine() {
         return targetLine;
+    }
+
+    public RemoteServerEntry entry() {
+        return entry;
     }
 
     /** 最近若干行原始日志的副本 —— 泵线程一直在写，所以这里必须拷。 */
