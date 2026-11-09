@@ -163,7 +163,10 @@ public final class ClientSelectScreen extends Screen {
             launchVersion = version;
             setProgress(12, Lang.t("clientselect.step.read"), 0);
             String mainClass = value(json, "mainClass", "net.minecraft.client.main.Main");
-            String assetIndex = value(json, "assetIndex", version);
+            Matcher assetMatcher = Pattern.compile(
+                            "\"assetIndex\"\\s*:\\s*\\{[^}]*?\"id\"\\s*:\\s*\"([^\"]+)\"")
+                    .matcher(json);
+            String assetIndex = assetMatcher.find() ? assetMatcher.group(1) : version;
             String uuid = offlineUuid();
             String name = GlobalSettings.shared().offlineName();
             String token = "0";
@@ -317,9 +320,11 @@ public final class ClientSelectScreen extends Screen {
         if (!Files.isDirectory(libraries)) {
             return natives;
         }
-        try (var stream = Files.walk(libraries)) {
-            for (Path jar : stream.filter(path -> path.toString().endsWith(".jar")
-                    && path.getFileName().toString().contains("natives-windows")).toList()) {
+        try {
+            for (Path jar : libraryJars(versionDir)) {
+                if (!jar.getFileName().toString().contains("natives-windows")) {
+                    continue;
+                }
                 try (var zip = new java.util.zip.ZipFile(jar.toFile())) {
                     var entries = zip.entries();
                     while (entries.hasMoreElements()) {
@@ -341,6 +346,8 @@ public final class ClientSelectScreen extends Screen {
                             + " (" + brokenJar + ")");
                 }
             }
+        } catch (Exception brokenLibraries) {
+            System.err.println("[ClientSelect] natives scan failed: " + brokenLibraries);
         }
         return natives;
     }
@@ -352,14 +359,35 @@ public final class ClientSelectScreen extends Screen {
     private String classpath(Path versionDir) throws Exception {
         List<String> entries = new ArrayList<>();
         entries.add(versionDir.resolve(versionDir.getFileName() + ".jar").toString());
-        Path libraries = minecraftDir.resolve("libraries");
-        if (Files.isDirectory(libraries)) {
-            try (var stream = Files.walk(libraries)) {
-                stream.filter(path -> path.toString().endsWith(".jar"))
-                        .forEach(path -> entries.add(path.toString()));
-            }
+        for (Path jar : libraryJars(versionDir)) {
+            entries.add(jar.toString());
         }
         return String.join(File.pathSeparator, entries);
+    }
+
+    /** 按版本 JSON 的 Maven 坐标挑库，避免把 libraries 下多个版本的同名库全塞进 classpath。 */
+    private List<Path> libraryJars(Path versionDir) throws Exception {
+        String json = Files.readString(versionDir.resolve(versionDir.getFileName() + ".json"),
+                StandardCharsets.UTF_8);
+        Matcher matcher = Pattern.compile("\"name\"\\s*:\\s*\"([^\"]+)\"").matcher(json);
+        java.util.LinkedHashSet<Path> jars = new java.util.LinkedHashSet<>();
+        Path libraries = minecraftDir.resolve("libraries");
+        while (matcher.find()) {
+            String[] parts = matcher.group(1).split(":");
+            if (parts.length < 3) {
+                continue;
+            }
+            String group = parts[0].replace('.', '/');
+            String artifact = parts[1];
+            String version = parts[2];
+            String classifier = parts.length > 3 ? "-" + parts[3] : "";
+            Path jar = libraries.resolve(group).resolve(artifact).resolve(version)
+                    .resolve(artifact + "-" + version + classifier + ".jar");
+            if (Files.isRegularFile(jar)) {
+                jars.add(jar);
+            }
+        }
+        return new ArrayList<>(jars);
     }
 
     private String offlineUuid() {
