@@ -56,7 +56,7 @@ public final class MscChannelScreen extends Screen {
                 Math.max(60, createX - gap - addressX), "");
         createButton = new GuiButton(createX, row2, action, Lang.t("channel.create"),
                 this::create);
-        backButton = new GuiButton(width / 2 - 40, height - 28, 80, Lang.t("common.back"),
+        backButton = new GuiButton(width - 8 - 80, height - 28, 80, Lang.t("common.back"),
                 () -> window.pop());
         loginButton = new GuiButton(width / 2 - 70, height / 2 - 10, 140,
                 Lang.t("channel.login"), () -> window.push(new LoginOptionsScreen()));
