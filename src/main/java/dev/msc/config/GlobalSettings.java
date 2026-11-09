@@ -727,7 +727,7 @@ public final class GlobalSettings {
 
     public void setLoginMode(String mode) {
         if ("verify".equals(mode) || "offline".equals(mode) || "skin".equals(mode)
-                || "local".equals(mode)) {
+                || "local".equals(mode) || "drawer".equals(mode)) {
             loginMode = mode;
             save();
         }
