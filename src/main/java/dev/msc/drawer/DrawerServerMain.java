@@ -91,10 +91,15 @@ public final class DrawerServerMain {
                   created_at INTEGER NOT NULL,
                   status TEXT NOT NULL DEFAULT 'active'
                 )""");
-        try {
-            db.createStatement().executeUpdate("ALTER TABLE accounts ADD COLUMN cape_png BLOB");
-        } catch (SQLException ignored) {
-            // 已存在
+        for (String sql : new String[]{
+                "ALTER TABLE accounts ADD COLUMN cape_png BLOB",
+                "ALTER TABLE accounts ADD COLUMN skin_png BLOB",
+                "ALTER TABLE accounts ADD COLUMN slim INTEGER NOT NULL DEFAULT 0"}) {
+            try {
+                db.createStatement().executeUpdate(sql);
+            } catch (SQLException ignored) {
+                // 已存在
+            }
         }
         db.createStatement().executeUpdate(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_msa ON accounts(msa_uuid) WHERE msa_uuid <> ''");
@@ -108,6 +113,9 @@ public final class DrawerServerMain {
         server.createContext("/v1/accounts/register/msa", this::registerMsa);
         server.createContext("/v1/accounts/me", this::me);
         server.createContext("/v1/accounts/cape", this::cape);
+        server.createContext("/v1/accounts/skin", this::skin);
+        server.createContext("/v1/accounts/refresh", this::refresh);
+        server.createContext("/v1/accounts/profile/", this::publicProfile);
         server.start();
         System.out.println("[Drawer] listening on http://127.0.0.1:" + port + " db="
                 + Path.of("drawer.db").toAbsolutePath());
@@ -282,6 +290,100 @@ public final class DrawerServerMain {
             write(ex, 200, Map.of("ok", true));
         } catch (Exception failure) {
             writeError(ex, 400, "披风保存失败：" + failure.getMessage());
+        }
+    }
+
+    private void skin(HttpExchange ex) throws IOException {
+        if (preflight(ex)) return;
+        if (!"POST".equals(ex.getRequestMethod())) {
+            writeError(ex, 405, "method not allowed");
+            return;
+        }
+        Claims claims = verify(bearer(ex));
+        if (claims == null) {
+            writeError(ex, 401, "未登录或登录已过期");
+            return;
+        }
+        JsonObject body = body(ex);
+        try {
+            byte[] png = Base64.getDecoder().decode(str(body, "png"));
+            if (png.length == 0 || png.length > 128_000) {
+                writeError(ex, 400, "皮肤文件过大或为空");
+                return;
+            }
+            java.awt.image.BufferedImage image = javax.imageio.ImageIO.read(
+                    new java.io.ByteArrayInputStream(png));
+            if (image == null || image.getWidth() != 64
+                    || (image.getHeight() != 64 && image.getHeight() != 32)) {
+                writeError(ex, 400, "皮肤必须是 64x64 或 64x32 PNG");
+                return;
+            }
+            try (PreparedStatement ps = db.prepareStatement(
+                    "UPDATE accounts SET skin_png = ?, slim = ? WHERE id = ?")) {
+                ps.setBytes(1, png);
+                ps.setInt(2, body.has("slim") && body.get("slim").getAsBoolean() ? 1 : 0);
+                ps.setString(3, claims.sub());
+                ps.executeUpdate();
+            }
+            write(ex, 200, Map.of("ok", true));
+        } catch (Exception failure) {
+            writeError(ex, 400, "皮肤保存失败：" + failure.getMessage());
+        }
+    }
+
+    private void refresh(HttpExchange ex) throws IOException {
+        if (preflight(ex)) return;
+        Claims claims = verify(bearer(ex));
+        if (claims == null) {
+            writeError(ex, 401, "未登录或登录已过期");
+            return;
+        }
+        try {
+            Row row = findById(claims.sub());
+            if (row == null) {
+                writeError(ex, 401, "账号不存在");
+                return;
+            }
+            write(ex, 200, session(row.id(), row.username(), row.displayName(), row.email(),
+                    row.msaUuid()));
+        } catch (Exception failure) {
+            writeError(ex, 500, failure.getMessage());
+        }
+    }
+
+    private void publicProfile(HttpExchange ex) throws IOException {
+        if (preflight(ex)) return;
+        String path = ex.getRequestURI().getPath();
+        String uuid = path.substring(path.lastIndexOf('/') + 1);
+        try {
+            if (!uuid.matches("[0-9a-fA-F-]{8,40}")) {
+                writeError(ex, 400, "invalid uuid");
+                return;
+            }
+            try (PreparedStatement ps = db.prepareStatement(
+                    "SELECT username,display_name,skin_png,slim,cape_png,msa_uuid "
+                            + "FROM accounts WHERE id = ?")) {
+                ps.setString(1, uuid);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        writeError(ex, 404, "not found");
+                        return;
+                    }
+                    JsonObject out = new JsonObject();
+                    out.addProperty("uuid", uuid);
+                    out.addProperty("username", rs.getString("username"));
+                    out.addProperty("displayName", rs.getString("display_name"));
+                    out.addProperty("slim", rs.getInt("slim") != 0);
+                    out.addProperty("msaUuid", rs.getString("msa_uuid"));
+                    byte[] skin = rs.getBytes("skin_png");
+                    byte[] cape = rs.getBytes("cape_png");
+                    if (skin != null) out.addProperty("skin", Base64.getEncoder().encodeToString(skin));
+                    if (cape != null) out.addProperty("cape", Base64.getEncoder().encodeToString(cape));
+                    write(ex, 200, out);
+                }
+            }
+        } catch (Exception failure) {
+            writeError(ex, 500, failure.getMessage());
         }
     }
 

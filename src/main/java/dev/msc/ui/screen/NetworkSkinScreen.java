@@ -219,6 +219,21 @@ public final class NetworkSkinScreen extends Screen {
         if (Account.current() != null) {
             SkinFetcher.cache(Account.current().uuid(), assets, result.name());
         }
+        if (dev.msc.auth.DrawerAccountStore.current() != null) {
+            String skinError = dev.msc.auth.DrawerAccountStore.equipSkin(result.skin(),
+                    result.slim());
+            if (!skinError.isEmpty()) {
+                noticeWarn(skinError);
+                return;
+            }
+            if (result.cape() != null) {
+                String capeError = dev.msc.auth.DrawerAccountStore.equipCape(result.cape());
+                if (!capeError.isEmpty()) {
+                    noticeWarn(capeError);
+                    return;
+                }
+            }
+        }
         notice(Lang.t("net.skin.used", result.name()));
     }
 

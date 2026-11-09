@@ -69,6 +69,63 @@ public final class DrawerApiClient {
         }
     }
 
+    public static Result uploadSkin(String token, byte[] png, boolean slim) {
+        JsonObject body = new JsonObject();
+        body.addProperty("png", java.util.Base64.getEncoder().encodeToString(png));
+        body.addProperty("slim", slim);
+        return authorizedPost(token, "/v1/accounts/skin", body);
+    }
+
+    public static Result refresh(String token) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder(
+                            URI.create(GlobalSettings.shared().drawerApiUrl() + "/v1/accounts/refresh"))
+                    .header("Authorization", "Bearer " + token)
+                    .timeout(Duration.ofSeconds(10)).GET().build();
+            return parse(HTTP.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)));
+        } catch (Exception failure) {
+            return new Result("无法连接 Drawer API：" + failure.getMessage(), "", null);
+        }
+    }
+
+    private static Result authorizedPost(String token, String path, JsonObject body) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder(
+                            URI.create(GlobalSettings.shared().drawerApiUrl() + path))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + token)
+                    .timeout(Duration.ofSeconds(20))
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build();
+            return parse(HTTP.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)));
+        } catch (Exception failure) {
+            return new Result("无法连接 Drawer API：" + failure.getMessage(), "", null);
+        }
+    }
+
+    private static Result parse(HttpResponse<String> response) {
+        try {
+            JsonObject json = JsonParser.parseString(response.body()).getAsJsonObject();
+            if (response.statusCode() / 100 != 2) {
+                return new Result(json.has("error") ? json.get("error").getAsString()
+                        : "HTTP " + response.statusCode(), "", null);
+            }
+            if (!json.has("account")) {
+                return new Result("", json.has("token") ? json.get("token").getAsString() : "", null);
+            }
+            JsonObject account = json.getAsJsonObject("account");
+            DrawerAccountStore.Account value = new DrawerAccountStore.Account(
+                    account.get("username").getAsString(),
+                    account.get("displayName").getAsString(),
+                    account.get("uuid").getAsString(),
+                    account.has("email") ? account.get("email").getAsString() : "",
+                    account.has("msaUuid") ? account.get("msaUuid").getAsString() : "");
+            return new Result("", json.get("token").getAsString(), value);
+        } catch (Exception failure) {
+            return new Result("Drawer API 返回无效响应", "", null);
+        }
+    }
+
     private static Result post(String path, JsonObject body) {
         try {
             HttpRequest request = HttpRequest.newBuilder(

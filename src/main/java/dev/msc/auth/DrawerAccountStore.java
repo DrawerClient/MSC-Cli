@@ -60,6 +60,28 @@ public final class DrawerAccountStore {
         save();
     }
 
+    public static String equipSkin(byte[] png, boolean slim) {
+        if (current() == null || token == null || token.isBlank()) {
+            return "请先登录 MSC Drawer 账号";
+        }
+        DrawerApiClient.Result result = DrawerApiClient.uploadSkin(token, png, slim);
+        return result.ok() ? "" : result.error();
+    }
+
+    public static void refresh() {
+        if (current() == null || token == null || token.isBlank()) {
+            return;
+        }
+        DrawerApiClient.Result result = DrawerApiClient.refresh(token);
+        if (result.ok() && result.token() != null && !result.token().isBlank()) {
+            token = result.token();
+            if (result.account() != null) {
+                current = result.account();
+            }
+            save();
+        }
+    }
+
     public static String equipCape(byte[] png) {
         if (current() == null || token == null || token.isBlank()) {
             return "请先登录 MSC Drawer 账号";
