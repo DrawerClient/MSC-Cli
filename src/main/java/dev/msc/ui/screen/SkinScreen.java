@@ -48,6 +48,10 @@ public final class SkinScreen extends Screen {
             window.push(new NetworkSkinScreen());
             return;
         }
+        if (index == 2) {
+            window.push(new CapeScreen());
+            return;
+        }
         GlobalSettings.shared().setSkinIndex(index);
         init();
     }

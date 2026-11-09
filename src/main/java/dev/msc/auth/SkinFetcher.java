@@ -54,6 +54,62 @@ public final class SkinFetcher {
         return avatarRevision.get();
     }
 
+    private static volatile byte[] clientCape = loadClientCape();
+    private static final java.util.concurrent.atomic.AtomicInteger capeRevision =
+            new java.util.concurrent.atomic.AtomicInteger(1);
+
+    public static byte[] clientCape() {
+        return clientCape;
+    }
+
+    public static int capeRevision() {
+        return capeRevision.get();
+    }
+
+    public static void setCape(byte[] png) {
+        clientCape = png;
+        capeRevision.incrementAndGet();
+        saveClientCape(png);
+    }
+
+    public static void clearCape() {
+        clientCape = null;
+        capeRevision.incrementAndGet();
+        try {
+            Files.deleteIfExists(capeDir().resolve("cape.png"));
+        } catch (Exception ignored) {
+            // 清不掉只影响下次启动
+        }
+    }
+
+    private static Path capeDir() {
+        return Path.of(System.getProperty("msc.home",
+                System.getProperty("user.home") + "/.msc"), "cape");
+    }
+
+    private static byte[] loadClientCape() {
+        try {
+            Path file = capeDir().resolve("cape.png");
+            return Files.isRegularFile(file) ? Files.readAllBytes(file) : null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static void saveClientCape(byte[] png) {
+        try {
+            Files.createDirectories(capeDir());
+            Path file = capeDir().resolve("cape.png");
+            if (png == null) {
+                Files.deleteIfExists(file);
+            } else {
+                Files.write(file, png);
+            }
+        } catch (Exception ignored) {
+            // 缓存失败不影响本次会话
+        }
+    }
+
     private static Path avatarDir() {
         return Path.of(System.getProperty("msc.home",
                 System.getProperty("user.home") + "/.msc"), "avatar");

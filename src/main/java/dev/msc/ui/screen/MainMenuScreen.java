@@ -97,6 +97,7 @@ public final class MainMenuScreen extends Screen {
     private Sprite paperDollSword;
     private String paperDollSwordPath = "";
     private int paperDollAvatarRevision;
+    private int paperDollCapeRevision;
     private float paperDollSwordOpacity;
     private long paperDollSwordSampleAt;
     private float paperDollYaw = 40f;
@@ -224,6 +225,7 @@ public final class MainMenuScreen extends Screen {
             paperDollRequested = true;
         }
         paperDollAvatarRevision = dev.msc.auth.SkinFetcher.avatarRevision();
+        paperDollCapeRevision = dev.msc.auth.SkinFetcher.capeRevision();
         if (!loggedInAtBuild) {
             buttons.add(new GuiButton(4, 4, GuiButton.HEIGHT, GuiButton.HEIGHT, "",
                     () -> window.push(new LoginOptionsScreen()))
@@ -402,7 +404,10 @@ public final class MainMenuScreen extends Screen {
             if (paperDollTexture == null) {
                 paperDollTexture = pngSprite(assets.skin());
             }
-            if (paperDollCape == null && assets.cape() != null) {
+            byte[] clientCape = dev.msc.auth.SkinFetcher.clientCape();
+            if (clientCape != null) {
+                paperDollCape = pngSprite(clientCape);
+            } else if (paperDollCape == null && assets.cape() != null) {
                 paperDollCape = pngSprite(assets.cape());
             }
             System.err.println("[MSC] 皮肤已加载 " + paperDollTexture.width() + "x"
@@ -465,8 +470,10 @@ public final class MainMenuScreen extends Screen {
     @Override
     public void onResume() {
         dev.msc.engine.render.ItemRenderer.clearPreview();
-        if (paperDollAvatarRevision != dev.msc.auth.SkinFetcher.avatarRevision()) {
+        if (paperDollAvatarRevision != dev.msc.auth.SkinFetcher.avatarRevision()
+                || paperDollCapeRevision != dev.msc.auth.SkinFetcher.capeRevision()) {
             paperDollAvatarRevision = dev.msc.auth.SkinFetcher.avatarRevision();
+            paperDollCapeRevision = dev.msc.auth.SkinFetcher.capeRevision();
             refreshPaperDoll();
         }
         if (!Lang.locale().equals(builtLocale) || panoramaSetting != GlobalSettings.shared().panorama()
@@ -1050,17 +1057,18 @@ public final class MainMenuScreen extends Screen {
         graphics.fill(firstLeft, top, firstWidth + 6, 14, bgAlpha);
         graphics.textCentered(first, centerX, top + 2, textSize, 0xFFFFFFFF, true);
 
-        String prefix = online.isEmpty() ? "Offline: " : "MS Online: ";
+        String prefix = online.isEmpty() ? "Offline:" : "MS Online:";
         int prefixColor = online.isEmpty() ? 0xFFFF5555 : 0xFF55FF55;
         int prefixWidth = graphics.textWidth(prefix, textSize);
+        int gap = graphics.textWidth(" ", textSize);
         int valueWidth = graphics.textWidth(online.isEmpty() ? offline : online, textSize);
-        int secondWidth = prefixWidth + valueWidth;
+        int secondWidth = prefixWidth + gap + valueWidth;
         int secondLeft = centerX - secondWidth / 2 - 3;
         int secondTop = top + 14;
         graphics.fill(secondLeft, secondTop, secondWidth + 6, 14, bgAlpha);
         int textX = centerX - secondWidth / 2;
         graphics.textShadow(prefix, textX, secondTop + 2, prefixColor);
-        graphics.textShadow(online.isEmpty() ? offline : online, textX + prefixWidth,
+        graphics.textShadow(online.isEmpty() ? offline : online, textX + prefixWidth + gap,
                 secondTop + 2, 0xFFFFFFFF);
     }
 
