@@ -329,11 +329,16 @@ public final class ClientSelectScreen extends Screen {
                                 || name.endsWith(".so") || name.endsWith(".dylib"))) {
                             continue;
                         }
-                        Path target = natives.resolve(Path.of(name).getFileName().toString());
                         try (var in = zip.getInputStream(entry)) {
+                            Path target = natives.resolve(Path.of(name).getFileName().toString());
                             Files.copy(in, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        } catch (Exception brokenEntry) {
+                            // 单个损坏条目不应拖垮整个启动
                         }
                     }
+                } catch (Exception brokenJar) {
+                    System.err.println("[ClientSelect] skip broken natives jar: " + jar
+                            + " (" + brokenJar + ")");
                 }
             }
         }
