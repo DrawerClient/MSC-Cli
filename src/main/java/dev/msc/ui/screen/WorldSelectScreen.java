@@ -163,9 +163,7 @@ public final class WorldSelectScreen extends Screen {
             noticeWarn(Lang.t("worldselect.noProfile"));
             return;
         }
-        notice(Lang.t("worldselect.starting", save.name()));
-        server.start(profile);
-        window.push(new FocusRunScreen(server));
+        window.push(new ClientSelectScreen(save.name(), save.path()));
     }
 
     private void create() {
