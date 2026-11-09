@@ -60,6 +60,18 @@ public final class DrawerAccountStore {
         save();
     }
 
+    public static String equipCape(byte[] png) {
+        if (current() == null || token == null || token.isBlank()) {
+            return "请先登录 MSC Drawer 账号";
+        }
+        DrawerApiClient.Result result = DrawerApiClient.uploadCape(token, png);
+        if (!result.ok()) {
+            return result.error();
+        }
+        SkinFetcher.setCape(png);
+        return "";
+    }
+
     public static void logout() {
         current = null;
         token = null;

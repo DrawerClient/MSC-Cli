@@ -45,6 +45,30 @@ public final class DrawerApiClient {
         return post("/v1/accounts/register/msa", body);
     }
 
+    public static Result uploadCape(String token, byte[] png) {
+        JsonObject body = new JsonObject();
+        body.addProperty("png", java.util.Base64.getEncoder().encodeToString(png));
+        try {
+            HttpRequest request = HttpRequest.newBuilder(
+                            URI.create(GlobalSettings.shared().drawerApiUrl() + "/v1/accounts/cape"))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + token)
+                    .timeout(Duration.ofSeconds(20))
+                    .POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
+                    .build();
+            HttpResponse<String> response = HTTP.send(request,
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() / 100 != 2) {
+                JsonObject json = JsonParser.parseString(response.body()).getAsJsonObject();
+                return new Result(json.has("error") ? json.get("error").getAsString()
+                        : "HTTP " + response.statusCode(), "", null);
+            }
+            return new Result("", token, null);
+        } catch (Exception failure) {
+            return new Result("无法连接 Drawer API：" + failure.getMessage(), "", null);
+        }
+    }
+
     private static Result post(String path, JsonObject body) {
         try {
             HttpRequest request = HttpRequest.newBuilder(

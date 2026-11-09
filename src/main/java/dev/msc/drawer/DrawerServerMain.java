@@ -91,6 +91,11 @@ public final class DrawerServerMain {
                   created_at INTEGER NOT NULL,
                   status TEXT NOT NULL DEFAULT 'active'
                 )""");
+        try {
+            db.createStatement().executeUpdate("ALTER TABLE accounts ADD COLUMN cape_png BLOB");
+        } catch (SQLException ignored) {
+            // 已存在
+        }
         db.createStatement().executeUpdate(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_msa ON accounts(msa_uuid) WHERE msa_uuid <> ''");
     }
@@ -102,6 +107,7 @@ public final class DrawerServerMain {
         server.createContext("/v1/accounts/login", this::login);
         server.createContext("/v1/accounts/register/msa", this::registerMsa);
         server.createContext("/v1/accounts/me", this::me);
+        server.createContext("/v1/accounts/cape", this::cape);
         server.start();
         System.out.println("[Drawer] listening on http://127.0.0.1:" + port + " db="
                 + Path.of("drawer.db").toAbsolutePath());
@@ -240,6 +246,42 @@ public final class DrawerServerMain {
             write(ex, 200, session(id, unique, msaName, "", msaUuid));
         } catch (Exception failure) {
             writeError(ex, 500, "Microsoft 注册失败：" + failure.getMessage());
+        }
+    }
+
+    private void cape(HttpExchange ex) throws IOException {
+        if (preflight(ex)) return;
+        if (!"POST".equals(ex.getRequestMethod())) {
+            writeError(ex, 405, "method not allowed");
+            return;
+        }
+        Claims claims = verify(bearer(ex));
+        if (claims == null) {
+            writeError(ex, 401, "未登录或登录已过期");
+            return;
+        }
+        JsonObject body = body(ex);
+        try {
+            byte[] png = Base64.getDecoder().decode(str(body, "png"));
+            if (png.length == 0 || png.length > 256_000) {
+                writeError(ex, 400, "披风文件过大或为空");
+                return;
+            }
+            java.awt.image.BufferedImage image = javax.imageio.ImageIO.read(
+                    new java.io.ByteArrayInputStream(png));
+            if (image == null || image.getWidth() != 64 || image.getHeight() != 32) {
+                writeError(ex, 400, "披风必须是 64x32 PNG");
+                return;
+            }
+            try (PreparedStatement ps = db.prepareStatement(
+                    "UPDATE accounts SET cape_png = ? WHERE id = ?")) {
+                ps.setBytes(1, png);
+                ps.setString(2, claims.sub());
+                ps.executeUpdate();
+            }
+            write(ex, 200, Map.of("ok", true));
+        } catch (Exception failure) {
+            writeError(ex, 400, "披风保存失败：" + failure.getMessage());
         }
     }
 

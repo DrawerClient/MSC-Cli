@@ -41,6 +41,9 @@ public final class CapeScreen extends Screen {
     private int listTop;
     private int listWidth;
     private int listHeight;
+    private float previewYaw = 25f;
+    private boolean draggingPreview;
+    private int lastMouseX;
 
     @Override
     protected void init() {
@@ -141,11 +144,11 @@ public final class CapeScreen extends Screen {
             noticeWarn(Lang.t("cape.none"));
             return;
         }
-        try {
-            SkinFetcher.setCape(capes.get(selected).data());
+        String error = dev.msc.auth.DrawerAccountStore.equipCape(capes.get(selected).data());
+        if (error.isEmpty()) {
             notice(Lang.t("cape.equipped"));
-        } catch (Exception failure) {
-            noticeWarn(Lang.t("cape.failed", failure.getMessage()));
+        } else {
+            noticeWarn(error);
         }
     }
 
@@ -186,9 +189,12 @@ public final class CapeScreen extends Screen {
         graphics.fill(rightLeft, listTop, rightWidth, listHeight, 0xC8000000);
         graphics.outline(rightLeft - 1, listTop - 1, rightWidth + 2, listHeight + 2, UiColors.EDGE);
         if (skinSprite != null) {
-            PaperDollRenderer.render(rightLeft + 2, listTop + 4, rightWidth - 4, listHeight - 8,
-                    skinSprite, capeSprite, false, 25f, 0f, 0f, 0f, 0f, 0f, 0f, 0f,
-                    0f, 0f, 2.5f, false, 0f, false, 1, 1f, null, 0f,
+            int previewHeight = listHeight - 8;
+            int lift = Math.round(previewHeight * 0.75f);
+            PaperDollRenderer.render(rightLeft + 2, listTop + 4 - lift, rightWidth - 4,
+                    previewHeight, skinSprite, capeSprite, false, previewYaw, 0f, 0f, 0f, 0f,
+                    0f, 0f, 0f, 0f,
+                    0f, 2.5f, false, 0f, false, 1, 1f, null, 0f,
                     0f, 0f, 0f, 0f, width, height);
         }
 
@@ -202,6 +208,13 @@ public final class CapeScreen extends Screen {
     @Override
     public boolean mouseClicked(int mouseX, int mouseY, int button) {
         if (scroll.press(mouseX, mouseY)) {
+            return true;
+        }
+        int rightLeft = listLeft + listWidth + 8;
+        if (mouseX >= rightLeft && mouseX < width - 8
+                && mouseY >= listTop && mouseY < listTop + listHeight) {
+            draggingPreview = true;
+            lastMouseX = mouseX;
             return true;
         }
         if (mouseX >= listLeft && mouseX < listLeft + listWidth
@@ -220,12 +233,17 @@ public final class CapeScreen extends Screen {
     @Override
     public boolean mouseDragged(int mouseX, int mouseY, int button) {
         scroll.drag(mouseY);
+        if (draggingPreview) {
+            previewYaw += (mouseX - lastMouseX) * 0.8f;
+            lastMouseX = mouseX;
+        }
         return true;
     }
 
     @Override
     public boolean mouseReleased(int mouseX, int mouseY, int button) {
         scroll.release();
+        draggingPreview = false;
         return false;
     }
 
