@@ -36,14 +36,65 @@ public final class SkinFetcher {
         return matcher.find() ? matcher.group(1) : null;
     }
 
-    private static volatile Assets avatarAssets;
+    private static volatile Assets avatarAssets = loadAvatar();
+    private static final java.util.concurrent.atomic.AtomicInteger avatarRevision =
+            new java.util.concurrent.atomic.AtomicInteger(1);
 
     public static void setAvatar(Assets assets) {
         avatarAssets = assets;
+        avatarRevision.incrementAndGet();
+        saveAvatar(assets);
     }
 
     public static Assets avatarAssets() {
         return avatarAssets;
+    }
+
+    public static int avatarRevision() {
+        return avatarRevision.get();
+    }
+
+    private static Path avatarDir() {
+        return Path.of(System.getProperty("msc.home",
+                System.getProperty("user.home") + "/.msc"), "avatar");
+    }
+
+    private static Assets loadAvatar() {
+        try {
+            Path skin = avatarDir().resolve("skin.png");
+            if (!Files.isRegularFile(skin)) {
+                return null;
+            }
+            Path cape = avatarDir().resolve("cape.png");
+            return new Assets(Files.readAllBytes(skin),
+                    Files.isRegularFile(cape) ? Files.readAllBytes(cape) : null,
+                    Files.isRegularFile(avatarDir().resolve("slim")));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static void saveAvatar(Assets assets) {
+        if (assets == null) {
+            return;
+        }
+        try {
+            Path dir = avatarDir();
+            Files.createDirectories(dir);
+            Files.write(dir.resolve("skin.png"), assets.skin());
+            if (assets.cape() != null) {
+                Files.write(dir.resolve("cape.png"), assets.cape());
+            } else {
+                Files.deleteIfExists(dir.resolve("cape.png"));
+            }
+            if (assets.slim()) {
+                Files.writeString(dir.resolve("slim"), "1");
+            } else {
+                Files.deleteIfExists(dir.resolve("slim"));
+            }
+        } catch (Exception ignored) {
+            // 缓存失败不影响本次会话
+        }
     }
 
     /** 把查询到的皮肤写入本地缓存，主界面会直接复用。 */

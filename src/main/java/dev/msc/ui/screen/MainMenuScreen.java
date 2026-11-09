@@ -96,6 +96,7 @@ public final class MainMenuScreen extends Screen {
     private boolean paperDollDoubleClick;
     private Sprite paperDollSword;
     private String paperDollSwordPath = "";
+    private int paperDollAvatarRevision;
     private float paperDollSwordOpacity;
     private long paperDollSwordSampleAt;
     private float paperDollYaw = 40f;
@@ -222,6 +223,7 @@ public final class MainMenuScreen extends Screen {
             paperDollUuid = "avatar";
             paperDollRequested = true;
         }
+        paperDollAvatarRevision = dev.msc.auth.SkinFetcher.avatarRevision();
         if (!loggedInAtBuild) {
             buttons.add(new GuiButton(4, 4, GuiButton.HEIGHT, GuiButton.HEIGHT, "",
                     () -> window.push(new LoginOptionsScreen()))
@@ -463,6 +465,10 @@ public final class MainMenuScreen extends Screen {
     @Override
     public void onResume() {
         dev.msc.engine.render.ItemRenderer.clearPreview();
+        if (paperDollAvatarRevision != dev.msc.auth.SkinFetcher.avatarRevision()) {
+            paperDollAvatarRevision = dev.msc.auth.SkinFetcher.avatarRevision();
+            refreshPaperDoll();
+        }
         if (!Lang.locale().equals(builtLocale) || panoramaSetting != GlobalSettings.shared().panorama()
                 || loggedInAtBuild != (Account.current() != null)
                 || skinIndexAtBuild != GlobalSettings.shared().skinIndex()) {
@@ -1036,10 +1042,12 @@ public final class MainMenuScreen extends Screen {
         int textSize = 10;
         int centerX = 56;
         int top = 72;
+        int bgAlpha = Math.round(dev.msc.config.GlobalSettings.shared().chatOpacity()
+                / 100f * 0xD0) << 24;
 
         int firstWidth = graphics.textWidth(first, textSize);
         int firstLeft = centerX - firstWidth / 2 - 3;
-        graphics.fill(firstLeft, top, firstWidth + 6, 14, 0x90000000);
+        graphics.fill(firstLeft, top, firstWidth + 6, 14, bgAlpha);
         graphics.textCentered(first, centerX, top + 2, textSize, 0xFFFFFFFF, true);
 
         String prefix = online.isEmpty() ? "Offline: " : "MS Online: ";
@@ -1049,7 +1057,7 @@ public final class MainMenuScreen extends Screen {
         int secondWidth = prefixWidth + valueWidth;
         int secondLeft = centerX - secondWidth / 2 - 3;
         int secondTop = top + 14;
-        graphics.fill(secondLeft, secondTop, secondWidth + 6, 14, 0x90000000);
+        graphics.fill(secondLeft, secondTop, secondWidth + 6, 14, bgAlpha);
         int textX = centerX - secondWidth / 2;
         graphics.textShadow(prefix, textX, secondTop + 2, prefixColor);
         graphics.textShadow(online.isEmpty() ? offline : online, textX + prefixWidth,
