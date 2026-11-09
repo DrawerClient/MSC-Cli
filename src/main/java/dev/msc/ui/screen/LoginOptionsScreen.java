@@ -4,6 +4,7 @@ import java.awt.Desktop;
 import java.net.URI;
 
 import dev.msc.auth.Account;
+import dev.msc.auth.DrawerAccountStore;
 import dev.msc.auth.MicrosoftAuth;
 import dev.msc.config.GlobalSettings;
 import dev.msc.i18n.Lang;
@@ -36,7 +37,7 @@ public final class LoginOptionsScreen extends Screen {
     private GuiButton verifyButton;
     private GuiButton offlineButton;
     private GuiButton skinButton;
-    private GuiButton localButton;
+    private GuiButton drawerButton;
     private GuiButton authButton;
     private GuiButton copyCodeButton;
     private GuiButton logoutButton;
@@ -46,6 +47,12 @@ public final class LoginOptionsScreen extends Screen {
     private GuiTextField activeField;
 
     private boolean offlineConfirmed;
+    private boolean drawerRegister;
+    private GuiTextField drawerUser;
+    private GuiTextField drawerPassword;
+    private GuiTextField drawerConfirm;
+    private GuiTextField drawerEmail;
+    private String drawerStatus = "";
     private volatile boolean onlineConfirmed;
     private volatile String authStatus = "";
     private volatile String authName = "";
@@ -72,7 +79,7 @@ public final class LoginOptionsScreen extends Screen {
         verifyButton = modeButton(Lang.t("login.verify"), "verify");
         offlineButton = modeButton(Lang.t("login.offline"), "offline");
         skinButton = modeButton(Lang.t("login.skin"), "skin");
-        localButton = modeButton(Lang.t("login.local"), "local");
+        drawerButton = modeButton(Lang.t("login.drawer"), "drawer");
         doneButton = new GuiButton(0, 0, RowBlock.WIDE_WIDTH, Lang.t("common.done"), () -> window.pop());
 
         rows.clear();
@@ -81,7 +88,7 @@ public final class LoginOptionsScreen extends Screen {
             case "verify" -> buildVerify();
             case "offline" -> buildOffline();
             case "skin" -> rows.full(new RowLabel(Lang.t("login.skin.note"), UiColors.DIM));
-            default -> rows.full(new RowLabel(Lang.t("login.local.note"), UiColors.DIM));
+            default -> buildDrawer();
         }
         layout();
     }
@@ -111,6 +118,98 @@ public final class LoginOptionsScreen extends Screen {
         offlineConfirm = new GuiButton(0, 0, 80, Lang.t("login.ok"), this::confirmOffline);
         rows.full(new InputRow(name, offlineConfirm));
         activeField = name;
+    }
+
+    private void buildDrawer() {
+        DrawerAccountStore.Account account = DrawerAccountStore.current();
+        if (account != null) {
+            rows.full(new RowLabel(Lang.t("drawer.loggedIn", account.displayName()),
+                    UiColors.GREEN));
+            rows.full(new RowLabel(Lang.t("drawer.uuid", account.uuid()), UiColors.DIM));
+            addWide(Lang.t("drawer.logout"), () -> {
+                DrawerAccountStore.logout();
+                init();
+            });
+            return;
+        }
+        if (!drawerRegister) {
+            drawerUser = field("drawer.username");
+            drawerPassword = field("drawer.password").password();
+            addWide(Lang.t("drawer.login"), this::doDrawerLogin);
+            addWide(Lang.t("drawer.noAccount"), () -> {
+                drawerRegister = true;
+                init();
+            });
+            addWide(Lang.t("drawer.microsoft"), this::drawerMicrosoft);
+        } else {
+            drawerUser = field("drawer.username");
+            drawerPassword = field("drawer.password").password();
+            drawerConfirm = field("drawer.confirm").password();
+            drawerEmail = field("drawer.email");
+            addWide(Lang.t("drawer.register"), this::doDrawerRegister);
+            addWide(Lang.t("drawer.hasAccount"), () -> {
+                drawerRegister = false;
+                init();
+            });
+            addWide(Lang.t("drawer.microsoft"), this::drawerMicrosoft);
+        }
+        if (!drawerStatus.isEmpty()) {
+            rows.full(new RowLabel(drawerStatus, UiColors.HINT));
+        }
+    }
+
+    private GuiTextField field(String labelKey) {
+        rows.full(new RowLabel(Lang.t(labelKey), UiColors.TEXT));
+        GuiTextField field = new GuiTextField(0, 0, 0, "");
+        rows.full(field);
+        return field;
+    }
+
+    private void doDrawerLogin() {
+        String error = DrawerAccountStore.login(drawerUser.value(), drawerPassword.value());
+        if (!error.isEmpty()) {
+            drawerStatus = error;
+            init();
+        } else {
+            drawerStatus = "";
+            init();
+        }
+    }
+
+    private void doDrawerRegister() {
+        if (!drawerPassword.value().equals(drawerConfirm.value())) {
+            drawerStatus = Lang.t("drawer.passwordMismatch");
+            init();
+            return;
+        }
+        String error = DrawerAccountStore.register(drawerUser.value(), drawerPassword.value(),
+                drawerEmail.value());
+        if (!error.isEmpty()) {
+            drawerStatus = error;
+            init();
+        } else {
+            drawerStatus = "";
+            init();
+        }
+    }
+
+    private void drawerMicrosoft() {
+        drawerStatus = Lang.t("drawer.microsoftStarting");
+        Thread worker = new Thread(() -> {
+            try {
+                MicrosoftAuth.DeviceCode code = MicrosoftAuth.startDeviceCode(text -> drawerStatus = text);
+                pendingLink = code.verificationUri();
+                MicrosoftAuth.Profile profile = MicrosoftAuth.pollDeviceCode(code,
+                        text -> drawerStatus = text);
+                DrawerAccountStore.loginMicrosoft(profile.name(), profile.uuid());
+                drawerStatus = "";
+                init();
+            } catch (Throwable failure) {
+                drawerStatus = Lang.t("drawer.microsoftFailed", failure.getMessage());
+            }
+        }, "MSC Drawer 微软注册");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     private GuiButton addWide(String label, Runnable action) {
@@ -229,7 +328,7 @@ public final class LoginOptionsScreen extends Screen {
         verifyButton.setBounds(panelLeft, MODE_Y, each);
         offlineButton.setBounds(panelLeft + each + gap, MODE_Y, each);
         skinButton.setBounds(panelLeft + (each + gap) * 2, MODE_Y, each);
-        localButton.setBounds(panelLeft + (each + gap) * 3, MODE_Y, each);
+        drawerButton.setBounds(panelLeft + (each + gap) * 3, MODE_Y, each);
 
         // 黑框顶上留两行给设备码/状态，下面全部是可滚内容
         int contentTop = panelTop + 28;
@@ -301,12 +400,12 @@ public final class LoginOptionsScreen extends Screen {
             case "verify" -> verifyButton.setPressed(true);
             case "offline" -> offlineButton.setPressed(true);
             case "skin" -> skinButton.setPressed(true);
-            default -> localButton.setPressed(true);
+            default -> drawerButton.setPressed(true);
         }
         paint(verifyButton, onlineConfirmed);
         paint(offlineButton, offlineConfirmed);
         paint(skinButton, false);
-        paint(localButton, false);
+        paint(drawerButton, false);
         if (authButton != null) {
             authButton.setLabel(Lang.t(onlineConfirmed ? "login.refresh" : "login.openPage"));
             paint(authButton, onlineConfirmed);
@@ -329,7 +428,7 @@ public final class LoginOptionsScreen extends Screen {
     }
 
     private java.util.List<GuiButton> modeButtons() {
-        return java.util.List.of(verifyButton, offlineButton, skinButton, localButton);
+        return java.util.List.of(verifyButton, offlineButton, skinButton, drawerButton);
     }
 
     private WidgetTip tipAt(int mouseX, int mouseY) {
@@ -381,16 +480,12 @@ public final class LoginOptionsScreen extends Screen {
 
     @Override
     public boolean keyPressed(int key) {
-        return activeField != null && activeField.keyPressed(key);
+        return rows.keyPressed(key);
     }
 
     @Override
     public boolean keyChar(char value) {
-        if (activeField == null) {
-            return false;
-        }
-        activeField.charTyped(value);
-        return activeField.focused();
+        return rows.keyChar(value);
     }
 
     /** 输入框 + 右侧确认按钮。 */
