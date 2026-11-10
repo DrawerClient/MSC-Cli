@@ -25,6 +25,8 @@ import com.destroystokyo.paper.profile.ProfileProperty;
 /** MSC 房间通道 + Drawer 皮肤/披风注入。 */
 public final class MscProbePlugin extends JavaPlugin implements PluginMessageListener, Listener {
     private static final String CHANNEL = "msc:room";
+    private static final String API = System.getenv().getOrDefault(
+            "MSC_DRAWER_API", "http://127.0.0.1:8765");
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5)).build();
 
@@ -51,10 +53,9 @@ public final class MscProbePlugin extends JavaPlugin implements PluginMessageLis
 
     private void applyDrawerTextures(Player player) {
         try {
-            String base = System.getenv().getOrDefault("MSC_DRAWER_API", "http://127.0.0.1:8765");
             String name = URLEncoder.encode(player.getName(), StandardCharsets.UTF_8);
             HttpRequest request = HttpRequest.newBuilder(
-                            URI.create(base + "/v1/accounts/by-name/" + name))
+                            URI.create(API + "/v1/accounts/by-name/" + name))
                     .timeout(Duration.ofSeconds(6)).GET().build();
             HttpResponse<String> response = HTTP.send(request,
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -62,21 +63,28 @@ public final class MscProbePlugin extends JavaPlugin implements PluginMessageLis
                 return;
             }
             String uuid = field(response.body(), "uuid");
-            if (uuid.isEmpty()) {
-                return;
+            if (!uuid.isEmpty()) {
+                applyTexture(player, uuid);
             }
+        } catch (Exception failure) {
+            getLogger().warning("[MscProbe] Drawer 纹理加载失败 " + player.getName() + ": "
+                    + failure.getMessage());
+        }
+    }
+
+    private void applyTexture(Player player, String uuid) {
+        try {
             String noDashes = uuid.replace("-", "");
-            HttpRequest profileRequest = HttpRequest.newBuilder(
-                            URI.create(base + "/sessionserver/session/minecraft/profile/"
-                                    + noDashes))
+            HttpRequest request = HttpRequest.newBuilder(
+                            URI.create(API + "/sessionserver/session/minecraft/profile/" + noDashes))
                     .timeout(Duration.ofSeconds(6)).GET().build();
-            HttpResponse<String> profileResponse = HTTP.send(profileRequest,
+            HttpResponse<String> response = HTTP.send(request,
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (profileResponse.statusCode() != 200) {
+            if (response.statusCode() != 200) {
                 return;
             }
-            String value = field(profileResponse.body(), "value");
-            String signature = field(profileResponse.body(), "signature");
+            String value = field(response.body(), "value");
+            String signature = field(response.body(), "signature");
             if (value.isEmpty()) {
                 return;
             }
@@ -90,9 +98,38 @@ public final class MscProbePlugin extends JavaPlugin implements PluginMessageLis
                 player.setPlayerProfile(profile);
             });
         } catch (Exception failure) {
-            getLogger().warning("[MscProbe] Drawer 纹理加载失败 " + player.getName() + ": "
+            getLogger().warning("[MscProbe] Drawer 纹理注入失败 " + player.getName() + ": "
                     + failure.getMessage());
         }
+    }
+
+    private void loadRoomMembers(String code) {
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            try {
+                HttpRequest request = HttpRequest.newBuilder(
+                                URI.create(API + "/v1/rooms/" + code + "/members"))
+                        .timeout(Duration.ofSeconds(6)).GET().build();
+                HttpResponse<String> response = HTTP.send(request,
+                        HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                if (response.statusCode() != 200) {
+                    return;
+                }
+                Matcher matcher = Pattern.compile(
+                        "\\{[^{}]*\"uuid\"\\s*:\\s*\"([^\"]+)\"[^{}]*"
+                                + "\"name\"\\s*:\\s*\"([^\"]+)\"[^{}]*\\}")
+                        .matcher(response.body());
+                while (matcher.find()) {
+                    String uuid = matcher.group(1);
+                    String name = matcher.group(2);
+                    Player player = Bukkit.getPlayerExact(name);
+                    if (player != null) {
+                        applyTexture(player, uuid);
+                    }
+                }
+            } catch (Exception failure) {
+                getLogger().warning("[MscProbe] 房间成员纹理加载失败: " + failure.getMessage());
+            }
+        });
     }
 
     @Override
@@ -103,6 +140,10 @@ public final class MscProbePlugin extends JavaPlugin implements PluginMessageLis
         String command = new String(message, StandardCharsets.UTF_8);
         if (command.equals("LIST")) {
             sender.sendPluginMessage(this, CHANNEL, roster().getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        if (command.startsWith("JOIN ")) {
+            loadRoomMembers(command.substring(5).trim());
             return;
         }
         if (!sender.isOp()) {

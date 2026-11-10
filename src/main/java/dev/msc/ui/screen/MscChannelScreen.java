@@ -101,6 +101,14 @@ public final class MscChannelScreen extends Screen {
             RemoteServerEntry entry = new RemoteServerEntry(room.name(), host, port);
             RemoteSessions sessions = RemoteSessions.shared();
             boolean isHost = drawer != null && drawer.uuid().equals(room.hostId());
+            if (drawer != null) {
+                String joinError = DrawerApiClient.joinRoom(DrawerAccountStore.token(), code);
+                if (!joinError.isEmpty()) {
+                    status = Lang.t("channel.failed", joinError);
+                    return;
+                }
+            }
+            sessions.connection().setRoomCode(code);
             window.push(new RemoteTelemetryScreen(sessions, isHost));
             status = sessions.connect(entry, null,
                     drawer == null ? "MSC" : drawer.displayName());

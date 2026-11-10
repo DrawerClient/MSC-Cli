@@ -78,6 +78,7 @@ public final class RemoteConnection {
     private volatile PlaySession session;
     private volatile RemoteServerEntry entry;
     private volatile String roomPayload = "";
+    private volatile String roomCode = "";
     private volatile Thread worker;
     private volatile boolean running;
     private volatile String state = "未连接";
@@ -191,6 +192,9 @@ public final class RemoteConnection {
         client = connected;
         session = play;
         play.setRoomMessageListener(payload -> roomPayload = payload);
+        if (!roomCode.isBlank()) {
+            play.sendRoomMessage("JOIN " + roomCode);
+        }
         running = true;
         pending.clear();
         Thread thread = new Thread(() -> pump(play), "msc-remote-player");
@@ -271,6 +275,10 @@ public final class RemoteConnection {
 
     public RemoteServerEntry entry() {
         return entry;
+    }
+
+    public void setRoomCode(String code) {
+        roomCode = code == null ? "" : code;
     }
 
     public void requestRoomList() {

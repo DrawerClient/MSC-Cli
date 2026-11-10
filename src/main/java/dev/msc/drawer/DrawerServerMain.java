@@ -108,6 +108,13 @@ public final class DrawerServerMain {
         db.createStatement().executeUpdate(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_msa ON accounts(msa_uuid) WHERE msa_uuid <> ''");
         db.createStatement().executeUpdate("""
+                CREATE TABLE IF NOT EXISTS room_members(
+                  room_code TEXT NOT NULL,
+                  account_id TEXT NOT NULL,
+                  joined_at INTEGER NOT NULL,
+                  PRIMARY KEY(room_code, account_id)
+                )""");
+        db.createStatement().executeUpdate("""
                 CREATE TABLE IF NOT EXISTS rooms(
                   code TEXT PRIMARY KEY,
                   host_id TEXT NOT NULL,
@@ -470,6 +477,14 @@ public final class DrawerServerMain {
                 ps.setLong(8, expires);
                 ps.executeUpdate();
             }
+            try (PreparedStatement member = db.prepareStatement(
+                    "INSERT OR IGNORE INTO room_members(room_code,account_id,joined_at) "
+                            + "VALUES(?,?,?)")) {
+                member.setString(1, code);
+                member.setString(2, claims.sub());
+                member.setLong(3, now);
+                member.executeUpdate();
+            }
             com.google.gson.JsonObject out = new JsonObject();
             out.addProperty("code", code);
             out.addProperty("expiresAt", expires);
@@ -482,7 +497,23 @@ public final class DrawerServerMain {
     private void roomByCode(HttpExchange ex) throws IOException {
         if (preflight(ex)) return;
         String path = ex.getRequestURI().getPath();
-        String code = path.substring(path.lastIndexOf('/') + 1).toUpperCase();
+        String[] segments = path.split("/");
+        String code;
+        String action = "";
+        if (segments.length >= 5 && ("join".equals(segments[4]) || "members".equals(segments[4]))) {
+            code = segments[3].toUpperCase();
+            action = segments[4];
+        } else {
+            code = path.substring(path.lastIndexOf('/') + 1).toUpperCase();
+        }
+        if ("join".equals(action)) {
+            roomJoin(ex, code);
+            return;
+        }
+        if ("members".equals(action)) {
+            roomMembers(ex, code);
+            return;
+        }
         if ("DELETE".equals(ex.getRequestMethod())) {
             Claims claims = verify(bearer(ex));
             if (claims == null) {
@@ -509,6 +540,68 @@ public final class DrawerServerMain {
                 }
                 write(ex, 200, roomJson(rs));
             }
+        } catch (Exception failure) {
+            writeError(ex, 500, failure.getMessage());
+        }
+    }
+
+    private void roomJoin(HttpExchange ex, String code) throws IOException {
+        if (preflight(ex)) return;
+        if (!"POST".equals(ex.getRequestMethod())) {
+            writeError(ex, 405, "method not allowed");
+            return;
+        }
+        Claims claims = verify(bearer(ex));
+        if (claims == null) {
+            writeError(ex, 401, "未登录或登录已过期");
+            return;
+        }
+        try (PreparedStatement room = db.prepareStatement(
+                "SELECT code FROM rooms WHERE code = ? AND expires_at > ?")) {
+            room.setString(1, code);
+            room.setLong(2, System.currentTimeMillis());
+            try (ResultSet rs = room.executeQuery()) {
+                if (!rs.next()) {
+                    writeError(ex, 404, "房间不存在或已过期");
+                    return;
+                }
+            }
+            try (PreparedStatement ps = db.prepareStatement(
+                    "INSERT OR IGNORE INTO room_members(room_code,account_id,joined_at) "
+                            + "VALUES(?,?,?)")) {
+                ps.setString(1, code);
+                ps.setString(2, claims.sub());
+                ps.setLong(3, System.currentTimeMillis());
+                ps.executeUpdate();
+            }
+            write(ex, 200, Map.of("ok", true));
+        } catch (Exception failure) {
+            writeError(ex, 500, failure.getMessage());
+        }
+    }
+
+    private void roomMembers(HttpExchange ex, String code) throws IOException {
+        if (preflight(ex)) return;
+        try (PreparedStatement ps = db.prepareStatement(
+                "SELECT a.id,a.username,a.display_name,a.msa_uuid,a.skin_png,a.cape_png "
+                        + "FROM room_members m JOIN accounts a ON a.id=m.account_id "
+                        + "WHERE m.room_code = ?")) {
+            ps.setString(1, code);
+            com.google.gson.JsonArray list = new com.google.gson.JsonArray();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    JsonObject item = new JsonObject();
+                    item.addProperty("uuid", rs.getString("id"));
+                    item.addProperty("name", rs.getString("username"));
+                    item.addProperty("displayName", rs.getString("display_name"));
+                    item.addProperty("skin", rs.getBytes("skin_png") != null);
+                    item.addProperty("cape", rs.getBytes("cape_png") != null);
+                    list.add(item);
+                }
+            }
+            JsonObject out = new JsonObject();
+            out.add("members", list);
+            write(ex, 200, out);
         } catch (Exception failure) {
             writeError(ex, 500, failure.getMessage());
         }

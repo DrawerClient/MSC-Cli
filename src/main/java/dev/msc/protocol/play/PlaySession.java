@@ -436,13 +436,17 @@ public final class PlaySession implements AutoCloseable {
     }
 
     public boolean requestRoomList() {
+        return sendRoomMessage("LIST");
+    }
+
+    public boolean sendRoomMessage(String message) {
         try {
             PacketBuffer body = new PacketBuffer(64);
             body.writeString("msc:room");
-            body.writeBytes("LIST".getBytes(StandardCharsets.UTF_8));
-            return send("custom_payload", body, "请求 MSC 房间玩家列表");
+            body.writeBytes(message.getBytes(StandardCharsets.UTF_8));
+            return send("custom_payload", body, "MSC 房间消息 " + message);
         } catch (IOException failure) {
-            log.accept("房间列表请求失败：" + failure.getMessage());
+            log.accept("房间消息发送失败：" + failure.getMessage());
             return false;
         }
     }

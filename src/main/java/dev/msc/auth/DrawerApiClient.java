@@ -175,6 +175,22 @@ public final class DrawerApiClient {
                 object.get("expiresAt").getAsLong());
     }
 
+    public static String joinRoom(String token, String code) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder(
+                            URI.create(GlobalSettings.shared().drawerApiUrl()
+                                    + "/v1/rooms/" + code + "/join"))
+                    .header("Authorization", "Bearer " + token)
+                    .timeout(Duration.ofSeconds(10))
+                    .POST(HttpRequest.BodyPublishers.noBody()).build();
+            HttpResponse<String> response = HTTP.send(request,
+                    HttpResponse.BodyHandlers.ofString());
+            return response.statusCode() / 100 == 2 ? "" : "HTTP " + response.statusCode();
+        } catch (Exception failure) {
+            return failure.getMessage();
+        }
+    }
+
     public static String createRoom(String token, String name, String address, String version,
                                     int minutes) {
         JsonObject body = new JsonObject();
