@@ -57,7 +57,7 @@ class LangTest {
         assertEquals("MSC", Lang.t("brand.msc"));
         // zh_CN 里的是界面上的话，带参数走 String.format
         assertEquals("完成", Lang.t("common.done"));
-        assertEquals("焦点服务端 - 试验台", Lang.t("run.title", "试验台"));
+        assertEquals("Drawer Flux 服务端 - 试验台", Lang.t("run.title", "试验台"));
     }
 
     @Test

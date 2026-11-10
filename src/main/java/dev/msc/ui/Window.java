@@ -30,7 +30,7 @@ public final class Window implements AutoCloseable {
     private final long handle;
     private final GuiGraphics graphics;
     private final Deque<Screen> screens = new ArrayDeque<>();
-    private String windowTitle = "MSC";
+    private String windowTitle = "Drawer Client";
     private boolean fullscreen;
     private int windowedX;
     private int windowedY;
@@ -112,7 +112,7 @@ public final class Window implements AutoCloseable {
             GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_FALSE);
             GLFW.glfwWindowHint(GLFW.GLFW_RESIZABLE, GLFW.GLFW_FALSE);
         }
-        long handle = GLFW.glfwCreateWindow(requestedWidth, requestedHeight, "MSC", 0L, 0L);
+        long handle = GLFW.glfwCreateWindow(requestedWidth, requestedHeight, "Drawer Client", 0L, 0L);
         if (handle == MemoryUtil.NULL) {
             throw new IllegalStateException("创建窗口失败（本机无法取得 OpenGL 上下文）");
         }
@@ -241,7 +241,7 @@ public final class Window implements AutoCloseable {
 
     private void syncWindowTitle(Screen screen) {
         String suffix = screen == null ? null : screen.titleSuffix();
-        String title = "MSC" + (suffix == null ? "" : suffix);
+        String title = "Drawer Client" + (suffix == null ? "" : suffix);
         if (!title.equals(windowTitle)) {
             windowTitle = title;
             GLFW.glfwSetWindowTitle(handle, title);
