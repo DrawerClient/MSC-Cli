@@ -50,11 +50,14 @@ public final class DrawerServerMain {
     private final Connection db;
     private final byte[] secret;
     private final int port;
+    private final java.security.KeyPair yggKey;
 
-    private DrawerServerMain(Connection db, byte[] secret, int port) {
+    private DrawerServerMain(Connection db, byte[] secret, int port,
+                             java.security.KeyPair yggKey) {
         this.db = db;
         this.secret = secret;
         this.port = port;
+        this.yggKey = yggKey;
     }
 
     public static void main(String[] args) throws Exception {
@@ -74,7 +77,8 @@ public final class DrawerServerMain {
             Files.writeString(secretFile, Base64.getEncoder().encodeToString(secret));
         }
         int port = Integer.parseInt(System.getenv().getOrDefault("DRAWER_PORT", "8765"));
-        DrawerServerMain app = new DrawerServerMain(db, secret, port);
+        java.security.KeyPair yggKey = loadYggKey(base);
+        DrawerServerMain app = new DrawerServerMain(db, secret, port, yggKey);
         app.start();
     }
 
@@ -639,6 +643,7 @@ public final class DrawerServerMain {
         domains.add("127.0.0.1");
         domains.add("localhost");
         out.add("skinDomains", domains);
+        out.addProperty("signaturePublickey", publicKeyPem(yggKey));
         write(ex, 200, out);
     }
 
@@ -799,8 +804,10 @@ public final class DrawerServerMain {
         payload.add("textures", textures);
         JsonObject property = new JsonObject();
         property.addProperty("name", "textures");
-        property.addProperty("value", Base64.getEncoder().encodeToString(
-                payload.toString().getBytes(StandardCharsets.UTF_8)));
+        String encoded = Base64.getEncoder().encodeToString(
+                payload.toString().getBytes(StandardCharsets.UTF_8));
+        property.addProperty("value", encoded);
+        property.addProperty("signature", signYgg(encoded));
         com.google.gson.JsonArray properties = new com.google.gson.JsonArray();
         properties.add(property);
         JsonObject out = new JsonObject();
@@ -808,6 +815,45 @@ public final class DrawerServerMain {
         out.addProperty("name", row.username());
         out.add("properties", properties);
         return out;
+    }
+
+    private static java.security.KeyPair loadYggKey(Path base) throws Exception {
+        Path privateFile = base.resolve("yggdrasil-private.key");
+        if (Files.isRegularFile(privateFile)) {
+            byte[] der = Base64.getDecoder().decode(Files.readString(privateFile).trim());
+            var factory = java.security.KeyFactory.getInstance("RSA");
+            var privateKey = factory.generatePrivate(
+                    new java.security.spec.PKCS8EncodedKeySpec(der));
+            byte[] pub = Files.readAllBytes(base.resolve("yggdrasil-public.der"));
+            var publicKey = factory.generatePublic(
+                    new java.security.spec.X509EncodedKeySpec(pub));
+            return new java.security.KeyPair(publicKey, privateKey);
+        }
+        var generator = java.security.KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        var pair = generator.generateKeyPair();
+        Files.writeString(privateFile, Base64.getEncoder()
+                .encodeToString(pair.getPrivate().getEncoded()));
+        Files.write(base.resolve("yggdrasil-public.der"), pair.getPublic().getEncoded());
+        return pair;
+    }
+
+    private static String publicKeyPem(java.security.KeyPair pair) {
+        return "-----BEGIN PUBLIC KEY-----\n"
+                + Base64.getMimeEncoder(64, new byte[]{'\n'})
+                .encodeToString(pair.getPublic().getEncoded())
+                + "\n-----END PUBLIC KEY-----\n";
+    }
+
+    private String signYgg(String value) {
+        try {
+            var signature = java.security.Signature.getInstance("SHA1withRSA");
+            signature.initSign(yggKey.getPrivate());
+            signature.update(value.getBytes(StandardCharsets.UTF_8));
+            return Base64.getEncoder().encodeToString(signature.sign());
+        } catch (Exception failure) {
+            throw new IllegalStateException(failure);
+        }
     }
 
     private static String publicBase(HttpExchange ex) {

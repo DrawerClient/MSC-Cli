@@ -44,9 +44,12 @@ public final class RemoteGameLauncher {
             var drawer = dev.msc.auth.DrawerAccountStore.current();
             if (drawer != null) {
                 name = drawer.displayName();
+                uuid = drawer.uuid().replace("-", "");
+                token = dev.msc.auth.DrawerAccountStore.token();
+                userType = "mojang";
             }
             var profile = Account.current();
-            if (profile != null) {
+            if (drawer == null && profile != null) {
                 uuid = profile.uuid() == null ? uuid : profile.uuid().replace("-", "");
                 name = profile.name() == null ? name : profile.name();
                 token = profile.accessToken() == null ? token : profile.accessToken();
@@ -73,6 +76,13 @@ public final class RemoteGameLauncher {
                 command.add("-XX:MaxGCPauseMillis=50");
             } else if (GlobalSettings.shared().launchPerformance() == 2) {
                 command.add("-XX:+UseSerialGC");
+            }
+            if (drawer != null) {
+                Path injector = injectorJar();
+                if (injector != null) {
+                    command.add("-javaagent:" + injector + "="
+                            + GlobalSettings.shared().drawerApiUrl());
+                }
             }
             command.add("-Djava.library.path=" + prepareNatives(minecraftDir, versionDir));
             command.add("-cp");
@@ -101,6 +111,27 @@ public final class RemoteGameLauncher {
             return new Result(builder.start(), version, "");
         } catch (Exception failure) {
             return new Result(null, "", failure.toString());
+        }
+    }
+
+    private static Path injectorJar() {
+        try {
+            Path target = Path.of(System.getProperty("msc.home",
+                    System.getProperty("user.home") + "/.msc"), "authlib-injector.jar");
+            if (Files.isRegularFile(target)) {
+                return target;
+            }
+            try (var in = RemoteGameLauncher.class.getResourceAsStream(
+                    "/msc/authlib-injector.jar")) {
+                if (in == null) {
+                    return null;
+                }
+                Files.createDirectories(target.getParent());
+                Files.copy(in, target);
+                return target;
+            }
+        } catch (Exception ignored) {
+            return null;
         }
     }
 
