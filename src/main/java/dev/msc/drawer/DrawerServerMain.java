@@ -115,6 +115,12 @@ public final class DrawerServerMain {
                   PRIMARY KEY(room_code, account_id)
                 )""");
         db.createStatement().executeUpdate("""
+                CREATE TABLE IF NOT EXISTS ygg_sessions(
+                  server_id TEXT PRIMARY KEY,
+                  account_id TEXT NOT NULL,
+                  created_at INTEGER NOT NULL
+                )""");
+        db.createStatement().executeUpdate("""
                 CREATE TABLE IF NOT EXISTS rooms(
                   code TEXT PRIMARY KEY,
                   host_id TEXT NOT NULL,
@@ -146,7 +152,7 @@ public final class DrawerServerMain {
         server.createContext("/authserver/validate", this::yggValidate);
         server.createContext("/authserver/invalidate", this::yggNoContent);
         server.createContext("/authserver/signout", this::yggNoContent);
-        server.createContext("/sessionserver/session/minecraft/join", this::yggNoContent);
+        server.createContext("/sessionserver/session/minecraft/join", this::yggJoin);
         server.createContext("/sessionserver/session/minecraft/hasJoined", this::yggHasJoined);
         server.createContext("/sessionserver/session/minecraft/profile/", this::yggProfile);
         server.createContext("/api/profiles/minecraft", this::yggProfiles);
@@ -805,6 +811,42 @@ public final class DrawerServerMain {
         ex.close();
     }
 
+    private void yggJoin(HttpExchange ex) throws IOException {
+        if (preflight(ex)) return;
+        JsonObject body = body(ex);
+        Claims claims = verify(str(body, "accessToken"));
+        if (claims == null) {
+            writeError(ex, 403, "Invalid token");
+            return;
+        }
+        String serverId = str(body, "serverId");
+        String selected = "";
+        if (body.has("selectedProfile") && body.get("selectedProfile").isJsonObject()) {
+            selected = str(body.getAsJsonObject("selectedProfile"), "id");
+        }
+        if (serverId.isBlank() || selected.isBlank()) {
+            writeError(ex, 400, "serverId/selectedProfile required");
+            return;
+        }
+        String accountId = claims.sub().replace("-", "");
+        if (!selected.equalsIgnoreCase(accountId)) {
+            writeError(ex, 403, "Invalid profile");
+            return;
+        }
+        try (PreparedStatement ps = db.prepareStatement(
+                "INSERT OR REPLACE INTO ygg_sessions(server_id,account_id,created_at) "
+                        + "VALUES(?,?,?)")) {
+            ps.setString(1, serverId);
+            ps.setString(2, claims.sub());
+            ps.setLong(3, System.currentTimeMillis());
+            ps.executeUpdate();
+            ex.sendResponseHeaders(204, -1);
+            ex.close();
+        } catch (Exception failure) {
+            writeError(ex, 500, failure.getMessage());
+        }
+    }
+
     private void yggNoContent(HttpExchange ex) throws IOException {
         if (preflight(ex)) return;
         ex.sendResponseHeaders(204, -1);
@@ -823,11 +865,32 @@ public final class DrawerServerMain {
             }
         }
         try {
+            String serverId = null;
+            if (query != null) {
+                for (String part : query.split("&")) {
+                    if (part.startsWith("serverId=")) {
+                        serverId = java.net.URLDecoder.decode(part.substring(9),
+                                StandardCharsets.UTF_8);
+                    }
+                }
+            }
             Row row = name == null ? null : findByUsername(name);
-            if (row == null) {
+            if (row == null || serverId == null) {
                 ex.sendResponseHeaders(204, -1);
                 ex.close();
                 return;
+            }
+            try (PreparedStatement ps = db.prepareStatement(
+                    "SELECT 1 FROM ygg_sessions WHERE server_id = ? AND account_id = ?")) {
+                ps.setString(1, serverId);
+                ps.setString(2, row.id());
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        ex.sendResponseHeaders(204, -1);
+                        ex.close();
+                        return;
+                    }
+                }
             }
             write(ex, 200, yggProfileJson(ex, row));
         } catch (Exception failure) {
