@@ -28,6 +28,8 @@ public final class RoomManagementScreen extends Screen {
     private final RemoteConnection connection;
     private final boolean roomHost;
     private volatile List<Player> players = List.of();
+    private final java.util.Map<String, byte[]> headBytes = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<String, Sprite> headSprites = new java.util.concurrent.ConcurrentHashMap<>();
     private final ScrollArea scroll = new ScrollArea();
     private GuiTextField search;
     private GuiButton backButton;
@@ -97,6 +99,7 @@ public final class RoomManagementScreen extends Screen {
         List<Player> local = new ArrayList<>();
         local.add(new Player(selfName, selfUuid, connection.targetLine(), head));
         players = List.copyOf(local);
+        fetchHeads(local);
 
         RemoteServerEntry entry = connection.entry();
         if (entry == null) {
@@ -139,6 +142,7 @@ public final class RoomManagementScreen extends Screen {
                 }
                 if (!merged.isEmpty()) {
                     players = List.copyOf(merged);
+                fetchHeads(merged);
                 }
             } catch (Exception ignored) {
                 // 插件未安装或回包不是玩家表，保留本机玩家
@@ -146,6 +150,44 @@ public final class RoomManagementScreen extends Screen {
         }, "MSC 房间玩家列表");
         worker.setDaemon(true);
         worker.start();
+    }
+
+    private void fetchHeads(List<Player> list) {
+        for (Player player : list) {
+            String uuid = player.uuid();
+            if (uuid == null || uuid.isBlank() || "unknown".equals(uuid)
+                    || player.skin() != null || headBytes.containsKey(uuid)
+                    || headSprites.containsKey(uuid)) {
+                continue;
+            }
+            Thread worker = new Thread(() -> {
+                byte[] png = dev.msc.auth.DrawerApiClient.skinBytes(uuid);
+                if (png != null) {
+                    headBytes.put(uuid, png);
+                }
+            }, "MSC 玩家头像 " + uuid);
+            worker.setDaemon(true);
+            worker.start();
+        }
+    }
+
+    private Sprite headFor(Player player) {
+        if (player.skin() != null) {
+            return player.skin();
+        }
+        Sprite cached = headSprites.get(player.uuid());
+        if (cached != null) {
+            return cached;
+        }
+        byte[] png = headBytes.remove(player.uuid());
+        if (png == null) {
+            return null;
+        }
+        Sprite loaded = TextureLoader.fromPng(png).orElse(null);
+        if (loaded != null) {
+            headSprites.put(player.uuid(), loaded);
+        }
+        return loaded;
     }
 
     private void command(String command) {
@@ -195,8 +237,9 @@ public final class RoomManagementScreen extends Screen {
             if (row == selected) {
                 graphics.fill(left + 1, y, widthLeft - 12, 17, UiColors.ROW_SELECTED);
             }
-            if (player.skin() != null) {
-                graphics.sprite(player.skin(), left + 3, y + 3, 12, 12, 8, 8, 8, 8);
+            Sprite head = headFor(player);
+            if (head != null) {
+                graphics.sprite(head, left + 3, y + 3, 12, 12, 8, 8, 8, 8);
             }
             graphics.text(graphics.fit(player.name() + "  " + player.uuid(),
                     widthLeft - 24), left + 19, y + 5,
@@ -230,7 +273,7 @@ public final class RoomManagementScreen extends Screen {
                 button.render(graphics, mouseX, mouseY);
             }
             if (!roomHost) {
-                graphics.text(Lang.t("room.hostOnly"), right + 4, top + 122,
+                graphics.text(Lang.t("room.hostOnly"), right + 4, top + 146,
                         UiColors.WARNING);
             }
         } else {

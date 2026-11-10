@@ -175,6 +175,20 @@ public final class DrawerApiClient {
                 object.get("expiresAt").getAsLong());
     }
 
+    public static byte[] skinBytes(String uuid) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder(
+                            URI.create(GlobalSettings.shared().drawerApiUrl()
+                                    + "/v1/textures/" + uuid + "/skin.png"))
+                    .timeout(Duration.ofSeconds(8)).GET().build();
+            HttpResponse<byte[]> response = HTTP.send(request,
+                    HttpResponse.BodyHandlers.ofByteArray());
+            return response.statusCode() / 100 == 2 ? response.body() : null;
+        } catch (Exception failure) {
+            return null;
+        }
+    }
+
     public static String joinRoom(String token, String code) {
         try {
             HttpRequest request = HttpRequest.newBuilder(
