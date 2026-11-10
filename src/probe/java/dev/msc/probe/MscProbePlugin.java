@@ -20,6 +20,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.plugin.messaging.PluginMessageListener;
 import com.destroystokyo.paper.profile.PlayerProfile;
 import org.bukkit.profile.PlayerTextures;
+import com.destroystokyo.paper.profile.ProfileProperty;
 
 /** MSC 房间通道 + Drawer 皮肤/披风注入。 */
 public final class MscProbePlugin extends JavaPlugin implements PluginMessageListener, Listener {
@@ -60,33 +61,32 @@ public final class MscProbePlugin extends JavaPlugin implements PluginMessageLis
             if (response.statusCode() != 200) {
                 return;
             }
-            String json = response.body();
-            String uuid = field(json, "uuid");
-            String skin = field(json, "skin");
-            String cape = field(json, "cape");
-            String slim = field(json, "slim");
+            String uuid = field(response.body(), "uuid");
             if (uuid.isEmpty()) {
                 return;
             }
-            URL skinUrl = "true".equals(skin)
-                    ? URI.create(base + "/v1/textures/" + uuid + "/skin.png").toURL() : null;
-            URL capeUrl = "true".equals(cape)
-                    ? URI.create(base + "/v1/textures/" + uuid + "/cape.png").toURL() : null;
-            PlayerTextures.SkinModel model = "true".equals(slim)
-                    ? PlayerTextures.SkinModel.SLIM : PlayerTextures.SkinModel.CLASSIC;
+            String noDashes = uuid.replace("-", "");
+            HttpRequest profileRequest = HttpRequest.newBuilder(
+                            URI.create(base + "/sessionserver/session/minecraft/profile/"
+                                    + noDashes))
+                    .timeout(Duration.ofSeconds(6)).GET().build();
+            HttpResponse<String> profileResponse = HTTP.send(profileRequest,
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (profileResponse.statusCode() != 200) {
+                return;
+            }
+            String value = field(profileResponse.body(), "value");
+            String signature = field(profileResponse.body(), "signature");
+            if (value.isEmpty()) {
+                return;
+            }
             Bukkit.getScheduler().runTask(this, () -> {
                 if (!player.isOnline()) {
                     return;
                 }
                 PlayerProfile profile = player.getPlayerProfile();
-                PlayerTextures textures = profile.getTextures();
-                if (skinUrl != null) {
-                    textures.setSkin(skinUrl, model);
-                }
-                if (capeUrl != null) {
-                    textures.setCape(capeUrl);
-                }
-                profile.setTextures(textures);
+                profile.setProperty(new ProfileProperty("textures", value,
+                        signature.isEmpty() ? null : signature));
                 player.setPlayerProfile(profile);
             });
         } catch (Exception failure) {
