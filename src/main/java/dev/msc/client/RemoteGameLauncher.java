@@ -64,6 +64,9 @@ public final class RemoteGameLauncher {
             command.add(java.toString());
             command.add("-Xms" + Math.max(256, memory / 2) + "M");
             command.add("-Xmx" + memory + "M");
+            // 多开 MSC 时 Netty direct buffer 容易先撞上进程/系统内存上限，强制走堆缓冲。
+            command.add("-Dio.netty.maxDirectMemory=0");
+            command.add("-XX:MaxDirectMemorySize=512M");
             if (GlobalSettings.shared().launchPerformance() == 1) {
                 command.add("-XX:+UseG1GC");
                 command.add("-XX:+ParallelRefProcEnabled");
