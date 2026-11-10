@@ -65,12 +65,13 @@ public final class MscProbePlugin extends JavaPlugin implements PluginMessageLis
             String skin = field(json, "skin");
             String cape = field(json, "cape");
             String slim = field(json, "slim");
-            if (uuid.isEmpty() || skin.isEmpty()) {
+            if (uuid.isEmpty()) {
                 return;
             }
-            URL skinUrl = URI.create(base + "/v1/textures/" + uuid + "/skin.png").toURL();
-            URL capeUrl = cape.isEmpty() ? null
-                    : URI.create(base + "/v1/textures/" + uuid + "/cape.png").toURL();
+            URL skinUrl = "true".equals(skin)
+                    ? URI.create(base + "/v1/textures/" + uuid + "/skin.png").toURL() : null;
+            URL capeUrl = "true".equals(cape)
+                    ? URI.create(base + "/v1/textures/" + uuid + "/cape.png").toURL() : null;
             PlayerTextures.SkinModel model = "true".equals(slim)
                     ? PlayerTextures.SkinModel.SLIM : PlayerTextures.SkinModel.CLASSIC;
             Bukkit.getScheduler().runTask(this, () -> {
@@ -79,7 +80,9 @@ public final class MscProbePlugin extends JavaPlugin implements PluginMessageLis
                 }
                 PlayerProfile profile = player.getPlayerProfile();
                 PlayerTextures textures = profile.getTextures();
-                textures.setSkin(skinUrl, model);
+                if (skinUrl != null) {
+                    textures.setSkin(skinUrl, model);
+                }
                 if (capeUrl != null) {
                     textures.setCape(capeUrl);
                 }
