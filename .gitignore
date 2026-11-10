@@ -14,3 +14,4 @@ msc-local.properties
 build-out/
 
 MSC-GUI/
+dist/
