@@ -127,6 +127,18 @@ public final class DrawerServerMain {
         server.createContext("/v1/accounts/skin", this::skin);
         server.createContext("/v1/accounts/refresh", this::refresh);
         server.createContext("/v1/accounts/profile/", this::publicProfile);
+        server.createContext("/v1/accounts/by-name/", this::byName);
+        server.createContext("/v1/textures/", this::texture);
+        server.createContext("/", this::yggdrasilRoot);
+        server.createContext("/authserver/authenticate", this::yggAuthenticate);
+        server.createContext("/authserver/refresh", this::yggRefresh);
+        server.createContext("/authserver/validate", this::yggValidate);
+        server.createContext("/authserver/invalidate", this::yggNoContent);
+        server.createContext("/authserver/signout", this::yggNoContent);
+        server.createContext("/sessionserver/session/minecraft/join", this::yggNoContent);
+        server.createContext("/sessionserver/session/minecraft/hasJoined", this::yggHasJoined);
+        server.createContext("/sessionserver/session/minecraft/profile/", this::yggProfile);
+        server.createContext("/api/profiles/minecraft", this::yggProfiles);
         server.createContext("/v1/rooms", this::rooms);
         server.createContext("/v1/rooms/", this::roomByCode);
         server.start();
@@ -515,6 +527,293 @@ public final class DrawerServerMain {
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < 6; i++) out.append(alphabet.charAt(RANDOM.nextInt(alphabet.length())));
         return out.toString();
+    }
+
+    private void byName(HttpExchange ex) throws IOException {
+        if (preflight(ex)) return;
+        String path = ex.getRequestURI().getPath();
+        String name = java.net.URLDecoder.decode(
+                path.substring(path.lastIndexOf('/') + 1), StandardCharsets.UTF_8);
+        try {
+            Row row = findByUsername(name);
+            if (row == null) {
+                writeError(ex, 404, "not found");
+                return;
+            }
+            byte[] skin = skinBytes(row.id());
+            byte[] cape = capeBytes(row.id());
+            JsonObject out = new JsonObject();
+            out.addProperty("uuid", row.id());
+            out.addProperty("name", row.username());
+            out.addProperty("displayName", row.displayName());
+            out.addProperty("skin", skin != null);
+            out.addProperty("cape", cape != null);
+            out.addProperty("slim", slim(row.id()));
+            write(ex, 200, out);
+        } catch (Exception failure) {
+            writeError(ex, 500, failure.getMessage());
+        }
+    }
+
+    private void texture(HttpExchange ex) throws IOException {
+        if (preflight(ex)) return;
+        String path = ex.getRequestURI().getPath();
+        String[] parts = path.split("/");
+        // /v1/textures/<uuid>/<skin|cape>.png
+        if (parts.length < 5) {
+            writeError(ex, 404, "not found");
+            return;
+        }
+        String uuid = parts[3];
+        String kind = parts[4];
+        try {
+            byte[] png = kind.startsWith("cape") ? capeBytes(uuid) : skinBytes(uuid);
+            if (png == null) {
+                writeError(ex, 404, "not found");
+                return;
+            }
+            String etag = "\"" + Integer.toHexString(java.util.Arrays.hashCode(png)) + "\"";
+            if (etag.equals(ex.getRequestHeaders().getFirst("If-None-Match"))) {
+                ex.sendResponseHeaders(304, -1);
+                ex.close();
+                return;
+            }
+            ex.getResponseHeaders().set("Content-Type", "image/png");
+            ex.getResponseHeaders().set("Cache-Control", "public, max-age=3600");
+            ex.getResponseHeaders().set("ETag", etag);
+            ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
+            ex.sendResponseHeaders(200, png.length);
+            try (OutputStream out = ex.getResponseBody()) {
+                out.write(png);
+            }
+        } catch (Exception failure) {
+            writeError(ex, 500, failure.getMessage());
+        }
+    }
+
+    private boolean slim(String id) throws SQLException {
+        try (PreparedStatement ps = db.prepareStatement(
+                "SELECT slim FROM accounts WHERE id = ?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getInt(1) != 0;
+            }
+        }
+    }
+
+    private byte[] skinBytes(String id) throws SQLException {
+        try (PreparedStatement ps = db.prepareStatement(
+                "SELECT skin_png FROM accounts WHERE id = ?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getBytes(1) : null;
+            }
+        }
+    }
+
+    private byte[] capeBytes(String id) throws SQLException {
+        try (PreparedStatement ps = db.prepareStatement(
+                "SELECT cape_png FROM accounts WHERE id = ?")) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getBytes(1) : null;
+            }
+        }
+    }
+
+    private void yggdrasilRoot(HttpExchange ex) throws IOException {
+        if (!"/".equals(ex.getRequestURI().getPath())) {
+            writeError(ex, 404, "not found");
+            return;
+        }
+        JsonObject meta = new JsonObject();
+        meta.addProperty("serverName", "MSC Drawer");
+        meta.addProperty("implementationName", "MSC Drawer");
+        meta.addProperty("implementationVersion", "0.1.0");
+        JsonObject links = new JsonObject();
+        links.addProperty("homepage", "https://github.com/LimDN/MSC");
+        meta.add("links", links);
+        JsonObject out = new JsonObject();
+        out.add("meta", meta);
+        com.google.gson.JsonArray domains = new com.google.gson.JsonArray();
+        domains.add("127.0.0.1");
+        domains.add("localhost");
+        out.add("skinDomains", domains);
+        write(ex, 200, out);
+    }
+
+    private void yggAuthenticate(HttpExchange ex) throws IOException {
+        if (preflight(ex)) return;
+        JsonObject body = body(ex);
+        String username = str(body, "username").trim();
+        String password = str(body, "password");
+        try {
+            Row row = findByUsername(username);
+            if (row == null || row.passwordHash().isEmpty()
+                    || !hash(password, Base64.getDecoder().decode(row.salt()))
+                    .equals(row.passwordHash())) {
+                writeError(ex, 403, "Invalid credentials. Invalid username or password.");
+                return;
+            }
+            JsonObject out = authPayload(ex, row);
+            write(ex, 200, out);
+        } catch (Exception failure) {
+            writeError(ex, 500, failure.getMessage());
+        }
+    }
+
+    private void yggRefresh(HttpExchange ex) throws IOException {
+        if (preflight(ex)) return;
+        JsonObject body = body(ex);
+        Claims claims = verify(str(body, "accessToken"));
+        if (claims == null) {
+            writeError(ex, 403, "Invalid token");
+            return;
+        }
+        try {
+            Row row = findById(claims.sub());
+            if (row == null) {
+                writeError(ex, 403, "Invalid token");
+                return;
+            }
+            write(ex, 200, authPayload(ex, row));
+        } catch (Exception failure) {
+            writeError(ex, 500, failure.getMessage());
+        }
+    }
+
+    private JsonObject authPayload(HttpExchange ex, Row row) {
+        String access = token(row.id(), row.username());
+        JsonObject profile = new JsonObject();
+        profile.addProperty("id", row.id().replace("-", ""));
+        profile.addProperty("name", row.username());
+        JsonObject out = new JsonObject();
+        out.addProperty("accessToken", access);
+        out.addProperty("clientToken", Long.toHexString(System.nanoTime()));
+        out.add("selectedProfile", profile);
+        out.add("availableProfiles", com.google.gson.JsonParser.parseString("[" + profile + "]"));
+        out.addProperty("userType", "legacy");
+        return out;
+    }
+
+    private void yggValidate(HttpExchange ex) throws IOException {
+        if (preflight(ex)) return;
+        JsonObject body = body(ex);
+        if (verify(str(body, "accessToken")) == null) {
+            writeError(ex, 403, "Invalid token");
+            return;
+        }
+        ex.sendResponseHeaders(204, -1);
+        ex.close();
+    }
+
+    private void yggNoContent(HttpExchange ex) throws IOException {
+        if (preflight(ex)) return;
+        ex.sendResponseHeaders(204, -1);
+        ex.close();
+    }
+
+    private void yggHasJoined(HttpExchange ex) throws IOException {
+        if (preflight(ex)) return;
+        String query = ex.getRequestURI().getRawQuery();
+        String name = null;
+        if (query != null) {
+            for (String part : query.split("&")) {
+                if (part.startsWith("username=")) {
+                    name = java.net.URLDecoder.decode(part.substring(9), StandardCharsets.UTF_8);
+                }
+            }
+        }
+        try {
+            Row row = name == null ? null : findByUsername(name);
+            if (row == null) {
+                ex.sendResponseHeaders(204, -1);
+                ex.close();
+                return;
+            }
+            write(ex, 200, yggProfileJson(ex, row));
+        } catch (Exception failure) {
+            writeError(ex, 500, failure.getMessage());
+        }
+    }
+
+    private void yggProfile(HttpExchange ex) throws IOException {
+        if (preflight(ex)) return;
+        String path = ex.getRequestURI().getPath();
+        String id = path.substring(path.lastIndexOf('/') + 1);
+        if (id.length() == 32) {
+            id = id.substring(0, 8) + "-" + id.substring(8, 12) + "-" + id.substring(12, 16)
+                    + "-" + id.substring(16, 20) + "-" + id.substring(20);
+        }
+        try {
+            Row row = findById(id);
+            if (row == null) {
+                writeError(ex, 404, "not found");
+                return;
+            }
+            write(ex, 200, yggProfileJson(ex, row));
+        } catch (Exception failure) {
+            writeError(ex, 500, failure.getMessage());
+        }
+    }
+
+    private void yggProfiles(HttpExchange ex) throws IOException {
+        if (preflight(ex)) return;
+        com.google.gson.JsonArray names = body(ex).getAsJsonArray("names");
+        com.google.gson.JsonArray out = new com.google.gson.JsonArray();
+        try {
+            for (var element : names) {
+                Row row = findByUsername(element.getAsString());
+                if (row != null) {
+                    JsonObject item = new JsonObject();
+                    item.addProperty("id", row.id().replace("-", ""));
+                    item.addProperty("name", row.username());
+                    out.add(item);
+                }
+            }
+            write(ex, 200, out);
+        } catch (Exception failure) {
+            writeError(ex, 500, failure.getMessage());
+        }
+    }
+
+    private JsonObject yggProfileJson(HttpExchange ex, Row row) throws SQLException {
+        String base = publicBase(ex);
+        JsonObject textures = new JsonObject();
+        byte[] skin = skinBytes(row.id());
+        byte[] cape = capeBytes(row.id());
+        if (skin != null) {
+            JsonObject item = new JsonObject();
+            item.addProperty("url", base + "/v1/textures/" + row.id() + "/skin.png");
+            textures.add("SKIN", item);
+        }
+        if (cape != null) {
+            JsonObject item = new JsonObject();
+            item.addProperty("url", base + "/v1/textures/" + row.id() + "/cape.png");
+            textures.add("CAPE", item);
+        }
+        JsonObject payload = new JsonObject();
+        payload.addProperty("timestamp", System.currentTimeMillis());
+        payload.addProperty("profileId", row.id().replace("-", ""));
+        payload.addProperty("profileName", row.username());
+        payload.add("textures", textures);
+        JsonObject property = new JsonObject();
+        property.addProperty("name", "textures");
+        property.addProperty("value", Base64.getEncoder().encodeToString(
+                payload.toString().getBytes(StandardCharsets.UTF_8)));
+        com.google.gson.JsonArray properties = new com.google.gson.JsonArray();
+        properties.add(property);
+        JsonObject out = new JsonObject();
+        out.addProperty("id", row.id().replace("-", ""));
+        out.addProperty("name", row.username());
+        out.add("properties", properties);
+        return out;
+    }
+
+    private static String publicBase(HttpExchange ex) {
+        String host = ex.getRequestHeaders().getFirst("Host");
+        if (host == null || host.isBlank()) host = "127.0.0.1:" + ex.getLocalAddress().getPort();
+        return "http://" + host;
     }
 
     private void me(HttpExchange ex) throws IOException {
