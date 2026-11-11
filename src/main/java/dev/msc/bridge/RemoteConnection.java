@@ -79,6 +79,7 @@ public final class RemoteConnection {
     private volatile RemoteServerEntry entry;
     private volatile String roomPayload = "";
     private volatile String roomCode = "";
+    private final dev.msc.remote.RemoteTerrain terrain = new dev.msc.remote.RemoteTerrain();
     private volatile Thread worker;
     private volatile boolean running;
     private volatile String state = "未连接";
@@ -191,10 +192,19 @@ public final class RemoteConnection {
         PlaySession play = connected.toPlay(line -> log("[远程-play] " + line));
         client = connected;
         session = play;
-        play.setRoomMessageListener(payload -> roomPayload = payload);
+        play.setRoomMessageListener(payload -> {
+            roomPayload = payload;
+            if (payload.startsWith("INVENTORY ")) {
+                applyInventory(payload.substring(10));
+            } else if (payload.startsWith("WORLD ")) {
+                terrain.ingest(payload.substring(6));
+            }
+        });
         if (!roomCode.isBlank()) {
             play.sendRoomMessage("JOIN " + roomCode);
         }
+        play.sendRoomMessage("INV");
+        play.sendRoomMessage("WORLD");
         running = true;
         pending.clear();
         Thread thread = new Thread(() -> pump(play), "msc-remote-player");
@@ -273,8 +283,64 @@ public final class RemoteConnection {
         return targetLine;
     }
 
+    private static void applyInventory(String json) {
+        try {
+            var root = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+            var slots = root.getAsJsonArray("slots");
+            dev.msc.item.PlayerInventory inventory = dev.msc.item.ClientInventory.shared();
+            for (int i = 0; i < dev.msc.item.PlayerInventory.SIZE; i++) {
+                inventory.set(i, dev.msc.item.ItemStack.EMPTY);
+            }
+            for (var element : slots) {
+                var item = element.getAsJsonObject();
+                int index = item.get("i").getAsInt();
+                String id = item.get("id").getAsString();
+                int count = item.get("count").getAsInt();
+                inventory.set(index, new dev.msc.item.ItemStack(id, count));
+            }
+        } catch (Exception ignored) {
+            // 插件未启用或回包不是库存表
+        }
+    }
+
     public RemoteServerEntry entry() {
         return entry;
+    }
+
+    public dev.msc.remote.RemoteTerrain terrain() {
+        return terrain;
+    }
+
+    public double claimedX() {
+        PlaySession play = session;
+        return play == null ? 0 : play.claimedX();
+    }
+
+    public double claimedY() {
+        PlaySession play = session;
+        return play == null ? 64 : play.claimedY();
+    }
+
+    public double claimedZ() {
+        PlaySession play = session;
+        return play == null ? 0 : play.claimedZ();
+    }
+
+    public float claimedYaw() {
+        PlaySession play = session;
+        return play == null ? 0 : play.claimedYRot();
+    }
+
+    public float claimedPitch() {
+        PlaySession play = session;
+        return play == null ? 0 : play.claimedXRot();
+    }
+
+    public void requestWorld() {
+        PlaySession play = session;
+        if (play != null) {
+            play.sendRoomMessage("WORLD");
+        }
     }
 
     public void setRoomCode(String code) {

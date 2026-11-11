@@ -58,7 +58,7 @@ public final class RemoteTelemetryScreen extends Screen {
     private GuiButton backButton;
     private GuiButton roomButton;
     private GuiButton playButton;
-    private GuiButton spareButton2;
+    private GuiButton terrainButton;
     private final List<GuiButton> walkButtons = new ArrayList<>();
     private final List<GuiButton> lookButtons = new ArrayList<>();
     private GuiSlider stepSlider;
@@ -125,9 +125,9 @@ public final class RemoteTelemetryScreen extends Screen {
         playButton = new GuiButton(actionLeft + (buttonWidth + gap) * 2, bottomRow,
                 buttonWidth, Lang.t("remotetelemetry.play"), this::launchGame)
                 .setTooltip(Lang.t("remotetelemetry.tip.play"));
-        spareButton2 = new GuiButton(actionLeft + (buttonWidth + gap) * 3, bottomRow,
-                buttonWidth, Lang.t("remotetelemetry.spare"), null);
-        spareButton2.setEnabled(false);
+        terrainButton = new GuiButton(actionLeft + (buttonWidth + gap) * 3, bottomRow,
+                buttonWidth, Lang.t("remotetelemetry.terrain"), this::openTerrain)
+                .setTooltip(Lang.t("remotetelemetry.tip.terrain"));
         buildStrip();
         readNow();
         notice(Lang.t("notice.remotetelemetry.idle"));
@@ -145,6 +145,10 @@ public final class RemoteTelemetryScreen extends Screen {
         } else {
             noticeWarn(Lang.t("remotetelemetry.play.failed", result.error()));
         }
+    }
+
+    private void openTerrain() {
+        window.push(new RemoteTerrainScreen(connection));
     }
 
     private void openRoomManagement() {
@@ -342,7 +346,7 @@ public final class RemoteTelemetryScreen extends Screen {
 
     private List<GuiButton> buttons() {
         return List.of(probeButton, refreshButton, viewButton, disconnectButton, backButton,
-                roomButton, playButton, spareButton2);
+                roomButton, playButton, terrainButton);
     }
 
     private List<RowWidget> stripWidgets() {

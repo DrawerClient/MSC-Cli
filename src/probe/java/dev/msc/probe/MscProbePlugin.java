@@ -142,6 +142,11 @@ public final class MscProbePlugin extends JavaPlugin implements PluginMessageLis
             sender.sendPluginMessage(this, CHANNEL, roster().getBytes(StandardCharsets.UTF_8));
             return;
         }
+        if (command.equals("INV")) {
+            sender.sendPluginMessage(this, CHANNEL,
+                    ("INVENTORY " + inventory(sender)).getBytes(StandardCharsets.UTF_8));
+            return;
+        }
         if (command.startsWith("JOIN ")) {
             loadRoomMembers(command.substring(5).trim());
             return;
@@ -166,6 +171,23 @@ public final class MscProbePlugin extends JavaPlugin implements PluginMessageLis
         } catch (Exception failure) {
             reply(sender, "{\"error\":\"" + escape(failure.getMessage()) + "\"}");
         }
+    }
+
+    private String inventory(Player player) {
+        StringBuilder out = new StringBuilder("{\"slots\":[");
+        boolean first = true;
+        for (int index = 0; index < 41; index++) {
+            org.bukkit.inventory.ItemStack item = player.getInventory().getItem(index);
+            if (item == null || item.getType().isAir() || item.getAmount() <= 0) {
+                continue;
+            }
+            if (!first) out.append(',');
+            first = false;
+            out.append("{\"i\":").append(index)
+                    .append(",\"id\":\"").append(item.getType().getKey())
+                    .append("\",\"count\":").append(item.getAmount()).append('}');
+        }
+        return out.append("]}").toString();
     }
 
     private String roster() {
