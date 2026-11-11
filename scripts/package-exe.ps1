@@ -50,6 +50,7 @@ Write-Host "打包 DrawerClient.exe ..."
     --main-jar $mainJar.Name `
     --main-class dev.msc.client.MscClient `
     --app-version $Version `
+    --icon (Join-Path $root "src\main\resources\msc\drawer.ico") `
     --vendor "Drawer MSC" `
     --description "Drawer Client - Minecraft client and Paper host" `
     --java-options "-Dfile.encoding=UTF-8" `
@@ -59,7 +60,7 @@ Write-Host "打包 DrawerClient.exe ..."
     --java-options "-javaagent:`$APPDIR\$($mainJar.Name)"
 if ($LASTEXITCODE -ne 0) { throw "jpackage 失败" }
 
-$serverTarget = Join-Path $appDir "server"
+$serverTarget = Join-Path $appDir "app\server"
 if ($WithServer) {
     if (Test-Path $serverTarget) { Remove-Item $serverTarget -Recurse -Force }
     Write-Host "复制本地 server 目录（可能较大）..."
