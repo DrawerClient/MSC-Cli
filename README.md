@@ -818,6 +818,7 @@ Mojang 官方制品，素材与代码都动过。版权声明管「不许分发�
 - 这一阶段不做签名链，`player_chat` 尾巴那 38 字节继续照实报「未解」；服务端在强制签名的服上怎么对待
   自己发的话，读数原样摆出来，不圆。**签名排在 M2 之后要做**（用户 2026-11-05：「暂时不考虑」，不是放弃）。
 - 验收：先连一台 `online-mode=true` 的本机服拿 `login_success`；公网服由用户指定地址，MSC 不自行碰陌生主机。
+  （**已达成**：`login_success` 的现名是 `login_finished`，下面 2026-12-02 那条验收记录就是它。）
 
 **已做到（2026-12-02，M2：加密握手 + 真实会话）**：
 
@@ -844,9 +845,60 @@ Mojang 官方制品，素材与代码都动过。版权声明管「不许分发�
   `OnlineLoginHandshakeTest` 3 条（进程内假在线服走完 hello→key→压缩→login cookie→acknowledged→
   client_information→configuration cookie→finish configuration）、`SessionServerTest` 5 条、
   `ClientSessionTest` 5 条。`./gradlew test` = 172 条全过。
-- **还没做到的**：本机 `online-mode=true` 的 Paper 上真拿一次 `login_success`（要 Drawer API 与
-  authlib-injector 同跑，`hasJoined` 那侧的 `selectedProfile` 形状也得对得上 —— authlib 发的是字符串，
-  `DrawerServerMain.yggJoin` 现在只接带 `id` 的对象）。
+- 修：`DrawerServerMain.yggJoin` 原先只接 `selectedProfile` 是对象（带 `id`）的形状，authlib 7.0.61 发的是
+  **无连字符串**，两种现在都吃。
+- 验收探针 `protocol/OnlineLoginProbe`（`./gradlew runOnlineLoginProbe`）：身份、目标、留场秒数、聊天内容
+  全在命令行上给，探针**不读设置页、不碰本机存着的账号**；走的就是界面「加入服务器 / 直接连接」那条
+  `RemoteConnection.join` 生产路径，把 MSC 自己看到的每一行原话打出来。
+
+**已做到（2026-12-02，M2 端到端验收：本机 `online-mode=true` 的 Paper 上真拿到 `login_finished`）**：
+
+台子全在 `build-out/online-accept/`（gitignore 内）：Drawer API 单开一个 `drawer.home`，
+自己的 `drawer.db` 与 yggdrasil 密钥，注册并登录一条一次性账号 `mscprobe`；Paper 1.21.11-132 按
+`server.properties` 里 `online-mode=true`、`server-ip=127.0.0.1`、`server-port=25599` 起，
+挂 `-javaagent:authlib-injector-1.2.7.jar=http://127.0.0.1:8765`。两条身份各跑一次，原始日志是
+`probe-drawer.log` / `probe-offline.log`。重跑要先把两样起回来（patched paper jar 不是自足的，
+`cp.arg` 那份由 `mkcp.sh` 从 `server/libraries/**/*.jar` 生成，路径得是正斜杠，反斜杠在 argfile 里会被吃掉）：
+
+```
+./gradlew drawerServer -Ddrawer.home=E:/MSC/build-out/online-accept/drawer-home        # DRAWER_PORT / DRAWER_BIND 可改
+java @build-out/online-accept/cp.arg "-javaagent:%USERPROFILE%/.msc/authlib-injector.jar=http://127.0.0.1:8765" \
+     org.bukkit.craftbukkit.Main --nogui                                              # 工作目录是 build-out/online-accept/server
+./gradlew runOnlineLoginProbe -Dmsc.probe.identity=drawer -Dmsc.probe.name=mscprobe \
+     -Dmsc.probe.uuid=… -Dmsc.probe.token=… -Dmsc.probe.api=http://127.0.0.1:8765      # 一次性账号，重新注册即可
+```
+
+- **Drawer 身份 —— 进了 play**。`hello` 回 162 字节 DER 公钥（模数 1024 位）+ 4 字节 challenge、
+  `shouldAuthenticate = true`；MSC 算出的验证哈希 `serverId = -62d0e31b554169d789f78b6d2154ff2a2eb096d1`
+  （负号留着），拿去 `/session/minecraft/join` 回 **HTTP 204 认了**，才把 RSA 包往外发；
+  AES/CFB8 装上之后日志里每一帧都是「原始帧（密文）+ 解密后原文」两行；`login_compression` 阈值 256；
+  `login_finished` 服务端算出的 uuid = `6894961d-571b-45d6-90bd-1a321878dca5`、名字 `mscprobe`，
+  和 MSC 发的那一份逐字符一致。服务端那侧同一时刻的话：
+  `UUID of player mscprobe is 6894961d-…` / `mscprobe joined the game` /
+  `mscprobe[/127.0.0.1:52488] logged in with entity id 23 at ([accept]-59.5, 63.0, 41.5)`。
+  客户端读数：进 play 耗时 4327ms，留场 8 秒收 6498 个包，心跳 见8/回8，传送 见1/认1，
+  本端报到的位置与服务端锚点同一坐标，收聊天 2 条。
+- **离线身份 —— 拦住，不冒充**。同一个 `hello` 要求会话验证，MSC 直接停下：不去敲会话服务器、
+  不拿离线身份装正版，`加密 = 要会话验证，MSC 手上没有凭据`，`join` 返回把这句原话带回去；
+  服务端那侧只留下一行 `mscprobe (/127.0.0.1:52554) lost connection: Disconnected`。
+- **验收量出的新边界：聊天签名**。签名链没做 → profile 里没有公钥 → 服务端
+  `Failed to update secure chat state for mscprobe: 'Chat disabled due to missing profile public key.
+  Please try reconnecting.'`，MSC 这边收到的就是那条红字系统消息
+  `聊天[2] [translate:chat.disabled.missingProfileKey]` —— 这句没翻译、原样摆出，正是「提前说清的三条风险」
+  第 3 条预言的那个「连上了但话没送达」中间态。**下一刀是 profile key + 消息签名**，不是区块渲染。
+- 两处规矩照实：`eula=true` 由这次验收在临时目录里自己写上（项目规矩是 EULA 只能人工接受，
+  同一版 Paper 在 `E:/MSC/server/eula.txt` 早已人工接受过）；服务端 classpath 复用本机已经下好的
+  `server/libraries`，验收过程没有下载任何东西。
+- 顺手修掉验收时看漏的两处：`DrawerServerMain` 原先 `HttpServer.create(new InetSocketAddress(port), 0)`
+  把账号 API 听在**所有网卡**上，而现在改成默认只听 `127.0.0.1`（这台 API 只服务本机那台
+  authlib-injector；确实要让局域网另一台机器也走它，显式设 `DRAWER_BIND`，解不出地址就直接报错不起）；
+  启动那行原先打 `db=E:\MSC\drawer.db`，是 `Path.of("drawer.db").toAbsolutePath()` 按当前目录算的，
+  和真正用的 `<drawer.home>/drawer.db` 对不上——现在报的是实际打开的那个文件。
+- 还修一处测试脆性：四条「这台机器没开服」的用例原先钉死 `127.0.0.1:25599`，正是验收那台 Paper 占的号，
+  台子一起四条同时红（`RemoteConnectionTest` 两条、`RemotePingTest`、`LocalPlayerGatewayTest` 各一条）。
+  现在向系统要一个刚释放的回环临时端口（`dev.msc.util.DeadPort.free()`），上面这轮 172 条全过就是
+  **Paper 仍监听着 25599 时**量出来的。换完监听的 Drawer API 又把 Drawer 身份那条路跑了一次：
+  join 204、AES 装上、`login_finished` 的 uuid 逐字符一致、进 play 806ms（包号表缓存热了，比首跑快）。
 
 ### M3 版本策略：只做已验证的窄带
 

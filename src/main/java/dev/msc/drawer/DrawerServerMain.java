@@ -50,13 +50,17 @@ public final class DrawerServerMain {
     private final Connection db;
     private final byte[] secret;
     private final int port;
+    private final String bindHost;
+    private final Path dbFile;
     private final java.security.KeyPair yggKey;
 
-    private DrawerServerMain(Connection db, byte[] secret, int port,
+    private DrawerServerMain(Connection db, byte[] secret, int port, String bindHost, Path dbFile,
                              java.security.KeyPair yggKey) {
         this.db = db;
         this.secret = secret;
         this.port = port;
+        this.bindHost = bindHost;
+        this.dbFile = dbFile;
         this.yggKey = yggKey;
     }
 
@@ -65,7 +69,8 @@ public final class DrawerServerMain {
                 System.getProperty("user.home") + "/.msc/drawer"));
         Files.createDirectories(base);
         Class.forName("org.sqlite.JDBC");
-        Connection db = DriverManager.getConnection("jdbc:sqlite:" + base.resolve("drawer.db"));
+        Path dbFile = base.resolve("drawer.db");
+        Connection db = DriverManager.getConnection("jdbc:sqlite:" + dbFile);
         init(db);
         Path secretFile = base.resolve("drawer-secret.key");
         byte[] secret;
@@ -77,8 +82,10 @@ public final class DrawerServerMain {
             Files.writeString(secretFile, Base64.getEncoder().encodeToString(secret));
         }
         int port = Integer.parseInt(System.getenv().getOrDefault("DRAWER_PORT", "8765"));
+        // 账号 API 只管本机那台 authlib-injector，默认只听回环；要让局域网别台机器也能用，显式写 DRAWER_BIND
+        String bindHost = System.getenv().getOrDefault("DRAWER_BIND", "127.0.0.1");
         java.security.KeyPair yggKey = loadYggKey(base);
-        DrawerServerMain app = new DrawerServerMain(db, secret, port, yggKey);
+        DrawerServerMain app = new DrawerServerMain(db, secret, port, bindHost, dbFile, yggKey);
         app.start();
     }
 
@@ -134,7 +141,11 @@ public final class DrawerServerMain {
     }
 
     private void start() throws IOException {
-        HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
+        InetSocketAddress bind = new InetSocketAddress(bindHost, port);
+        if (bind.getAddress() == null) {
+            throw new IOException("DRAWER_BIND=" + bindHost + " 解不出地址，服务没起");
+        }
+        HttpServer server = HttpServer.create(bind, 0);
         server.createContext("/v1/health", this::health);
         server.createContext("/v1/accounts/register", this::register);
         server.createContext("/v1/accounts/login", this::login);
@@ -159,8 +170,8 @@ public final class DrawerServerMain {
         server.createContext("/v1/rooms", this::rooms);
         server.createContext("/v1/rooms/", this::roomByCode);
         server.start();
-        System.out.println("[Drawer] listening on http://127.0.0.1:" + port + " db="
-                + Path.of("drawer.db").toAbsolutePath());
+        System.out.println("[Drawer] listening on http://" + bindHost + ":" + port + " db="
+                + dbFile.toAbsolutePath());
     }
 
     private void health(HttpExchange ex) throws IOException {
@@ -820,9 +831,14 @@ public final class DrawerServerMain {
             return;
         }
         String serverId = str(body, "serverId");
+        // selectedProfile 两种形状都要接：authlib（和服务端自己）发的是无连字符串，
+        // 老的 Yggdrasil 客户端发的是 {"id": "..."} 对象
         String selected = "";
-        if (body.has("selectedProfile") && body.get("selectedProfile").isJsonObject()) {
-            selected = str(body.getAsJsonObject("selectedProfile"), "id");
+        if (body.has("selectedProfile")) {
+            var profile = body.get("selectedProfile");
+            selected = profile.isJsonObject()
+                    ? str(profile.getAsJsonObject(), "id")
+                    : profile.isJsonNull() ? "" : profile.getAsString();
         }
         if (serverId.isBlank() || selected.isBlank()) {
             writeError(ex, 400, "serverId/selectedProfile required");

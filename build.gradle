@@ -214,6 +214,28 @@ tasks.register('runProtocolProbe', JavaExec) {
     ])
 }
 
+// M2 端到端验收：拿一条命令行拼出来的身份，走界面同一条生产路径连一台真服务端
+tasks.register('runOnlineLoginProbe', JavaExec) {
+    group = 'msc'
+    description = '用 RemoteConnection.join 连一台服务端，把加密握手、会话验证与进 play 的每一行原话打出来'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'dev.msc.protocol.OnlineLoginProbe'
+    systemProperties([
+            'file.encoding'   : 'UTF-8',
+            'stdout.encoding' : 'UTF-8',
+            'stderr.encoding' : 'UTF-8'
+    ])
+    // 身份与目标都在命令行上给；msc.home 不重写，包号表缓存就用本机那一份
+    ['msc.probe.host', 'msc.probe.port', 'msc.probe.identity', 'msc.probe.name', 'msc.probe.uuid',
+     'msc.probe.token', 'msc.probe.api', 'msc.probe.hold', 'msc.probe.chat', 'msc.home']
+            .each { name ->
+        def value = System.getProperty(name)
+        if (value != null) {
+            systemProperty(name, value)
+        }
+    }
+}
+
 // 焦点服务端门面 + 插件模块的端到端探针：不起界面，把每一步的原话打出来
 tasks.register('runFocusProbe', JavaExec) {
     group = 'msc'
@@ -289,4 +311,8 @@ tasks.register('drawerServer', JavaExec) {
     classpath = sourceSets.main.runtimeClasspath
     mainClass = 'dev.msc.drawer.DrawerServerMain'
     standardInput = System.in
+    // 验收跑要用一套隔离的库（drawer.home）与端口（DRAWER_PORT），不能往使用者自己的 ~/.msc/drawer 里塞测试账号
+    if (System.getProperty('drawer.home') != null) {
+        systemProperty('drawer.home', System.getProperty('drawer.home'))
+    }
 }

@@ -49,9 +49,12 @@ class RemoteConnectionTest {
         }
     }
 
-    /** 没开服的本地端口：走到 socket 那一层的用例只会拿到「拒绝连接」，不会碰到任何真实机器。 */
-    private static RemoteServerEntry deadEntry() {
-        return new RemoteServerEntry("测试用远程条目", "127.0.0.1", 25599);
+    /** 没开服的本地端口，向系统要一个临时号：钉死在固定号上会被本机真开着的服顶掉。 */
+    private final int deadPort = dev.msc.util.DeadPort.free();
+
+    /** 走到 socket 那一层的用例只会拿到「拒绝连接」，不会碰到任何真实机器。 */
+    private RemoteServerEntry deadEntry() {
+        return new RemoteServerEntry("测试用远程条目", "127.0.0.1", deadPort);
     }
 
     /**
@@ -151,7 +154,7 @@ class RemoteConnectionTest {
         String result = connection.join(deadEntry(), status("1.21.11", "Paper", 774), "Tester");
 
         assertFalse(result.contains("没有包号表"), result);
-        assertTrue(result.contains("未连上 127.0.0.1:25599"), result + " 日志=" + log);
+        assertTrue(result.contains("未连上 127.0.0.1:" + deadPort), result + " 日志=" + log);
         assertEquals("未连上", connection.describe());
         assertTrue(log.stream().anyMatch(line -> line.contains("包号表来源 = 缓存 ")
                 && line.contains("tables-774.tsv")), log.toString());

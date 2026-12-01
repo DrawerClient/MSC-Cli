@@ -131,10 +131,11 @@ class RemotePingTest {
         assertEquals(0, reading.pingMicros());
     }
 
-    /** 端口上没人听（本机 25599，不碰任何外部主机）：error 是「连不上」或「超时」这一句，字段一律 null。 */
+    /** 端口上没人听（刚释放的本机临时端口，不碰任何外部主机）：error 是「连不上」或「超时」这一句，字段一律 null。 */
     @Test
     void reportsAPortThatIsNotListening() {
-        RemotePing reading = RemotePing.fetch(new RemoteServerEntry("没人听", "127.0.0.1", 25599), 774, 1500);
+        RemotePing reading = RemotePing.fetch(
+                new RemoteServerEntry("没人听", "127.0.0.1", dev.msc.util.DeadPort.free()), 774, 1500);
         assertFalse(reading.ok());
         assertTrue(reading.error().startsWith("无法连接（端口未监听或连接被拒）")
                 || reading.error().startsWith("等待回包超时"), reading.error());
