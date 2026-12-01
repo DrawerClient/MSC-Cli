@@ -36,24 +36,21 @@ import dev.msc.util.BuildInfo;
 
 /**
  * 主界面：旧 Forge 那一版的排布 —— 三个整宽按钮、Plugin/Realms 并排一行、设置收尾，
- * 背景是 1.12 之前的地形 panorama，顶部用原版标题 logo 与「JAVA EDITION」条。
+ * 背景是 1.12 之前的地形 panorama，顶部一张整的标题美术（MINECRAFT / DRAWER CLIENT / JAVA EDITION 三段在同一张图里）。
  *
  * 贴图随 MSC 打包（`src/main/resources/msc/…`），开箱就是原版样子；
  * 内置没带的那张再去使用者自己的 .minecraft 找，都没有才退回程序化绘制。
  */
 public final class MainMenuScreen extends Screen {
     private static final String LOGO_PATH = "textures/gui/title/minecraft.png";
-    private static final String EDITION_PATH = "textures/gui/title/edition.png";
     private static final String PANORAMA_TEMPLATE = "textures/gui/title/background/panorama_%d.png";
 
     /**
-     * 标题两条 logo 画出来的宽度（逻辑像素）：和下面那列按钮同宽，整块看着才是一体的。
+     * 标题 logo 画出来的宽度（逻辑像素）：和下面那列按钮同宽，整块看着才是一体的。
      * 高度一律按图里墨迹的实际宽高比推出来 —— 高清那两张的画布上下都留了全透明，
-     * 按画布算会把「JAVA EDITION」放大到糊满半屏，按整张拉又会把字压扁。
+     * 按画布算会把字放大到糊满半屏，按整张拉又会把字压扁。
      */
     private static final int LOGO_WIDTH = GuiButton.FULL_WIDTH;
-    /** logo 与版本条之间的缝（原版两条是紧挨着的）。 */
-    private static final int LOGO_GAP = 1;
     private static final int BUTTON_SPACING = 22;
     /** 语言那颗小方块：原版就是 20x20 的地球图标按钮，高跟其他按钮一致，所以宽也取 20。 */
     private static final int LANGUAGE_WIDTH = GuiButton.HEIGHT;
@@ -67,10 +64,8 @@ public final class MainMenuScreen extends Screen {
     private Sprite background;
     private Panorama panorama;
     private Sprite logo;
-    private Sprite edition;
-    /** 两张 logo 的墨迹框 {x,y,w,h}（图坐标）：装载时量一次，绘制与提示都用它。 */
+    /** 标题 logo 的墨迹框 {x,y,w,h}（图坐标）：装载时量一次，绘制与提示都用它。 */
     private int[] logoBox;
-    private int[] editionBox;
     private ServerProfile.Store profileStore;
     /** 远程条目目录：和焦点条目各一个目录，读不出来的时候只有「多人客户端」这一个入口降级。 */
     private RemoteServerEntry.Store remoteStore;
@@ -616,16 +611,11 @@ public final class MainMenuScreen extends Screen {
         }
         background = firstPresent(byFace).orElseGet(() -> FallbackArt.terrainBackdrop(20261103L));
         logo = load(LOGO_PATH);
-        edition = load(EDITION_PATH);
-        // 高清的两张图往 200 逻辑宽上画是缩小（1024 墨迹 → 400 设备像素），不三线性就掉描边
+        // 高清的图往 200 逻辑宽上画是缩小（1024 墨迹 → 400 设备像素），不三线性就掉描边
         if (logo != null) {
             logo.smoothScaled();
         }
-        if (edition != null) {
-            edition.smoothScaled();
-        }
         logoBox = inkBox(logo);
-        editionBox = inkBox(edition);
         logoNote = logo == null ? "logo missing, text title in use"
                 : "logo " + shortOrigin(assets.hitOf(LOGO_PATH)) + " ink @" + logoBox[0] + "," + logoBox[1]
                         + " " + logoBox[2] + "x" + logoBox[3]
@@ -1109,14 +1099,8 @@ public final class MainMenuScreen extends Screen {
         int centerX = width / 2;
         int logoTop = 20;
         if (logo != null && logoBox != null) {
-            int logoHeight = drawnHeight(logoBox);
-            graphics.sprite(logo, centerX - LOGO_WIDTH / 2, logoTop, LOGO_WIDTH, logoHeight,
+            graphics.sprite(logo, centerX - LOGO_WIDTH / 2, logoTop, LOGO_WIDTH, drawnHeight(logoBox),
                     logoBox[0], logoBox[1], logoBox[2], logoBox[3]);
-            if (edition != null && editionBox != null) {
-                graphics.sprite(edition, centerX - LOGO_WIDTH / 2, logoTop + logoHeight + LOGO_GAP,
-                        LOGO_WIDTH, drawnHeight(editionBox),
-                        editionBox[0], editionBox[1], editionBox[2], editionBox[3]);
-            }
         } else {
             graphics.textCentered(Lang.t("brand.minecraft"), centerX, logoTop, 16, 0xFFFFFFFF, true);
             graphics.textCentered(Lang.t("brand.subtitle"), centerX, logoTop + 20, 8, 0xFFE0E0E0, true);
@@ -1128,7 +1112,7 @@ public final class MainMenuScreen extends Screen {
         return sprite == null ? null : sprite.inkBounds();
     }
 
-    /** 宽钉死成 {@link #LOGO_WIDTH}，高按墨迹自己的宽高比推 —— 两条 logo 因此永远不变形。 */
+    /** 宽钉死成 {@link #LOGO_WIDTH}，高按墨迹自己的宽高比推 —— 标题因此不会变形。 */
     private static int drawnHeight(int[] box) {
         return Math.max(1, Math.round((float) LOGO_WIDTH * box[3] / box[2]));
     }
