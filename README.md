@@ -184,7 +184,8 @@ src/test/java/dev/msc/            LangTest（词条读写与缺词条）、Times
 | 内容 | 来源 | 备注 |
 | --- | --- | --- |
 | 按钮三态 `button_light/hover/dark.png` | 从原版 `gui.png` 切出，200x20 | 半宽按钮走三段拉伸（左右各 4 像素不缩放），整张拉宽会把 1 像素描边挤糊 |
-| `title/minecraft.png`、`title/edition.png`、`title/background/panorama_0..5.png` | 1.12.2 版本 jar | panorama 必须成套，缺帧也不混 1.18 的美术；本机 1.12.2 的 `panorama_3/5` 连 zip CRC 都对不上，所以内置一份 |
+| `title/minecraft.png` | MSC 自己的标题美术（2048x706，MINECRAFT / DRAWER CLIENT / JAVA EDITION 三段在一张图里） | 顶栏只画这一张，不再叠原版的 `edition.png`；宽钉死 200 逻辑像素，高按图里墨迹的宽高比推 |
+| `title/background/panorama_0..5.png` | 1.12.2 版本 jar | panorama 必须成套，缺帧也不混 1.18 的美术；本机 1.12.2 的 `panorama_3/5` 连 zip CRC 都对不上，所以内置一份 |
 | 泥土底 `options_background.png` | 1.12 | 子界面背景，16x16 一块平铺 |
 | 进度条 `progress_bar.png` | 从给的条图里切出的最上面那条紫色渐变，182x10 | 整条压暗当槽、原色那份按 fraction 铺过去当填充；条高必须留 10，压扁会丢掉渐变那几行 |
 | 拉丁字形 `font/minecraft-seven.ttf` | MC 自带像素字体 | 大写是 0.656 em，按 24 烘才凑出 16 像素墨迹；基线固定在图集第 16 行 |
@@ -817,6 +818,35 @@ Mojang 官方制品，素材与代码都动过。版权声明管「不许分发�
 - 这一阶段不做签名链，`player_chat` 尾巴那 38 字节继续照实报「未解」；服务端在强制签名的服上怎么对待
   自己发的话，读数原样摆出来，不圆。**签名排在 M2 之后要做**（用户 2026-11-05：「暂时不考虑」，不是放弃）。
 - 验收：先连一台 `online-mode=true` 的本机服拿 `login_success`；公网服由用户指定地址，MSC 不自行碰陌生主机。
+
+**已做到（2026-12-02，M2：加密握手 + 真实会话）**：
+
+- `protocol/crypto/LoginCrypto`：RSA/ECB/PKCS1Padding 送 16 字节共享密钥与 challenge、
+  AES/CFB8/NoPadding（key=IV=共享密钥）覆盖**整条流，含帧长 varint**、验证哈希走
+  `BigInteger(SHA-1(serverId ++ secret ++ 公钥 DER)).toString(16)` —— 负号保留、前导零不补。
+- `packet/PacketChannel.enableEncryption(secret)`：装上之后收发两侧都先解密再拆帧，与压缩叠在同一条流上。
+- `protocol/ClientSession`（离线 / 正版 / Drawer 三种身份，各带「该问哪台会话服务器」）与
+  `protocol/SessionServer`（`/session/minecraft/join`、`/hasJoined`；body 形状照 authlib 7.0.61，
+  `selectedProfile` 出的是**无连字符串**）。
+- `protocol/ProtocolClient`：`encryption_request` → 解出公钥 → 要会话验证就先 join，认了才把密钥往外发 →
+  `key` → 装 AES → `encryption_shared`。`login_finished` 之后补 `login_acknowledged` 与 `client_information`
+  （1.20.5+ 的语言/视距/聊天可见性/主手/粒子档位，全部是 `-Dmsc.protocol.*` 可改的参数）；
+  login 与 configuration 两处的 `cookie_request` 都回 `cookie_response`。
+- `auth/Identity` 把设置页那一档与本机存着的账号拼成一条身份：远程列表页走 `fromSettings()`，
+  MSC 通道房间固定走 `drawerRoom()`。协议层与连接层都不读 `GlobalSettings`，单测直接喂一条身份进来。
+- 遥测页多两行读数 ——「本次身份」「加密握手」，后者按语义上色（装上 AES 才绿，未加密 / 公钥读不出 /
+  会话服务器不认都是红）；没连过时两行是「未指定身份 / 未加密」。顺手给这一页也报了 `noticeFloor()`，
+  左下角浮条不再咬掉「延迟探测」那枚按钮。
+- 边界照实：手上没有会话凭据就不去敲会话服务器，直说「服务端要求正版会话验证，而本次身份是离线身份」；
+  聊天签名仍未做，强制签名的服务端会把 MSC 发的话丢掉；`reset_chat` / `server_links` / dialog / transfer 仍未回。
+- 验证：`LoginCryptoTest` 7 条（其中一条把真 Paper jar 的 `net.minecraft.util.Crypt.digestData` 当 oracle
+  逐字符对哈希）、`PacketChannelTest` 10 条（新增整帧密文、对面来的密文帧、加密叠压缩三条）、
+  `OnlineLoginHandshakeTest` 3 条（进程内假在线服走完 hello→key→压缩→login cookie→acknowledged→
+  client_information→configuration cookie→finish configuration）、`SessionServerTest` 5 条、
+  `ClientSessionTest` 5 条。`./gradlew test` = 172 条全过。
+- **还没做到的**：本机 `online-mode=true` 的 Paper 上真拿一次 `login_success`（要 Drawer API 与
+  authlib-injector 同跑，`hasJoined` 那侧的 `selectedProfile` 形状也得对得上 —— authlib 发的是字符串，
+  `DrawerServerMain.yggJoin` 现在只接带 `id` 的对象）。
 
 ### M3 版本策略：只做已验证的窄带
 

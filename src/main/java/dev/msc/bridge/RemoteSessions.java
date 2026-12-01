@@ -39,11 +39,22 @@ public final class RemoteSessions {
     }
 
     /**
-     * 后台连一台远程机器。返回的是「排没排上这次连接」，进没进 play 回来看 {@link RemoteConnection#describe()}。
+     * 后台连一台远程机器（离线身份）。返回的是「排没排上这次连接」，进没进 play 回来看
+     * {@link RemoteConnection#describe()}。
      *
      * @param reading 列表页已有的 status 读数；null 就让它自己再问一次
      */
     public String connect(RemoteServerEntry entry, RemotePing reading, String playerName) {
+        return connect(entry, reading, dev.msc.protocol.ClientSession.offline(
+                playerName == null || playerName.isBlank() ? "MSC" : playerName.trim()));
+    }
+
+    /**
+     * 带身份的那一条：界面把设置页那一档拼好的 {@link dev.msc.protocol.ClientSession} 递进来，
+     * 服务端要加密握手时拿去 join 会话服务器的就是它。
+     */
+    public String connect(RemoteServerEntry entry, RemotePing reading,
+                          dev.msc.protocol.ClientSession identity) {
         if (connection.connected()) {
             return "远程客户端已连着 " + connection.targetLine() + "；换目标请先在遥测页点「断开」";
         }
@@ -56,7 +67,7 @@ public final class RemoteSessions {
         connecting.incrementAndGet();
         Thread thread = new Thread(() -> {
             try {
-                System.out.println("[MSC] [远程] " + connection.join(entry, reading, playerName));
+                System.out.println("[MSC] [远程] " + connection.join(entry, reading, identity));
             } catch (Throwable failure) {
                 System.out.println("[MSC] [远程] 连接流程出错：" + failure.getClass().getSimpleName()
                         + ": " + failure.getMessage());
@@ -66,7 +77,7 @@ public final class RemoteSessions {
         }, "msc-remote-join");
         thread.setDaemon(true);
         thread.start();
-        return "连接已排队：" + entry.displayName() + " - " + entry.address();
+        return "连接已排队：" + entry.displayName() + " - " + entry.address() + " - " + identity.describe();
     }
 
     public String disconnect() {
