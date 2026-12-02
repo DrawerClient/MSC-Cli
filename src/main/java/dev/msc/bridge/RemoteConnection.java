@@ -439,20 +439,24 @@ public final class RemoteConnection {
     }
 
     /**
-     * 实体只有计数，没有位置：{@code add_entity} 那一包 MSC 还没解（远程世界渲染属 M4，明确没排期）。
-     * 界面上这一行就是这句实话，不拿计数编出「附近有几个人」。
+     * 实体读数：{@link dev.msc.protocol.play.PlaySession} 真解出来的那一份 —— 在场几个、各包多少、
+     * 有没有对不上号的、{@code set_entity_data} 停在哪个序列化器。不拿包计数编「附近有几个人」。
      */
     public String entityLine() {
         PlaySession play = session;
         if (!running || play == null) {
-            return "未连接，无实体计数";
+            return "未连接，无实体读数";
         }
-        Map<String, Integer> counts = play.seenByName();
-        return "服务端发来的实体包计数：出现 " + counts.getOrDefault("minecraft:add_entity", 0)
-                + " - 移除 " + counts.getOrDefault("minecraft:remove_entities", 0)
-                + " - 移动 " + (counts.getOrDefault("minecraft:move_entity_pos", 0)
-                + counts.getOrDefault("minecraft:move_entity_pos_rot", 0))
-                + "；实体类型与坐标未解析（远程世界渲染属 M4，未排期）";
+        return play.entitySummary();
+    }
+
+    /** 方块与表：解出几个 {@code block_update}、最近一次是哪个状态；表空着就照说表空着。 */
+    public String blockLine() {
+        PlaySession play = session;
+        if (!running || play == null) {
+            return "未连接，无方块读数";
+        }
+        return play.lastBlockChangeLine() + " - " + play.tableSummary();
     }
 
     // ------------------------------------------------------------------ 动作
