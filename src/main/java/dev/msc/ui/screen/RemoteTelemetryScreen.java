@@ -37,7 +37,7 @@ import java.util.function.Supplier;
  */
 public final class RemoteTelemetryScreen extends Screen {
     private static final int LOG_ROW = 10;
-    private static final int BODY_TOP = 100;
+    private static final int BODY_TOP = 108;
     private static final int BODY_BOTTOM_OFFSET = 94;
     private static final int STRIP_GAP = 2;
     private static final int SLIDER_MIN_WIDTH = 96;
@@ -58,7 +58,7 @@ public final class RemoteTelemetryScreen extends Screen {
     private GuiButton backButton;
     private GuiButton roomButton;
     private GuiButton playButton;
-    private GuiButton spareButton2;
+    private GuiButton terrainButton;
     private final List<GuiButton> walkButtons = new ArrayList<>();
     private final List<GuiButton> lookButtons = new ArrayList<>();
     private GuiSlider stepSlider;
@@ -78,6 +78,8 @@ public final class RemoteTelemetryScreen extends Screen {
     private List<String> countLines = List.of();
     private String stateLine = "";
     private String targetLine = "";
+    private String identityLine = "";
+    private String encryptionLine = "";
     private String positionLine = "";
     private String latencyLine = "";
     private String sessionLine = "";
@@ -125,9 +127,9 @@ public final class RemoteTelemetryScreen extends Screen {
         playButton = new GuiButton(actionLeft + (buttonWidth + gap) * 2, bottomRow,
                 buttonWidth, Lang.t("remotetelemetry.play"), this::launchGame)
                 .setTooltip(Lang.t("remotetelemetry.tip.play"));
-        spareButton2 = new GuiButton(actionLeft + (buttonWidth + gap) * 3, bottomRow,
-                buttonWidth, Lang.t("remotetelemetry.spare"), null);
-        spareButton2.setEnabled(false);
+        terrainButton = new GuiButton(actionLeft + (buttonWidth + gap) * 3, bottomRow,
+                buttonWidth, Lang.t("remotetelemetry.terrain"), this::openTerrain)
+                .setTooltip(Lang.t("remotetelemetry.tip.terrain"));
         buildStrip();
         readNow();
         notice(Lang.t("notice.remotetelemetry.idle"));
@@ -145,6 +147,10 @@ public final class RemoteTelemetryScreen extends Screen {
         } else {
             noticeWarn(Lang.t("remotetelemetry.play.failed", result.error()));
         }
+    }
+
+    private void openTerrain() {
+        window.push(new RemoteTerrainScreen(connection));
     }
 
     private void openRoomManagement() {
@@ -202,6 +208,8 @@ public final class RemoteTelemetryScreen extends Screen {
         countLines = connection.packetCountLines(PACKET_COUNT_LINES);
         stateLine = connection.describe();
         targetLine = connection.targetLine();
+        identityLine = connection.identityLine();
+        encryptionLine = connection.encryptionLine();
         positionLine = connection.positionLine();
         latencyLine = connection.latencyLine();
         sessionLine = connection.sessionLine();
@@ -219,15 +227,19 @@ public final class RemoteTelemetryScreen extends Screen {
         graphics.textCentered(Lang.t("remotetelemetry.state", stateLine), width / 2, 26, 8, UiColors.HINT, false);
         graphics.textCentered(Lang.t("remotetelemetry.target", targetLine), width / 2, 36, 8, UiColors.LOG_TEXT,
                 false);
-        graphics.textCentered(Lang.t("remotetelemetry.position", positionLine), width / 2, 46, 8, UiColors.DIM,
+        graphics.textCentered(Lang.t("remotetelemetry.identity", identityLine), width / 2, 46, 8, UiColors.DIM,
                 false);
-        graphics.textCentered(Lang.t("remotetelemetry.latency", latencyLine), width / 2, 56, 8, UiColors.DIM,
+        // 加密那一行按语义上色：装上 AES 才是绿，其余（未加密、公钥读不出、会话服务器不认）都是进不了在线服的红
+        graphics.textCentered(Lang.t("remotetelemetry.encryption", encryptionLine), width / 2, 56, 8,
+                encryptionLine.startsWith("AES") ? UiColors.GREEN : UiColors.WARNING, false);
+        graphics.textCentered(Lang.t("remotetelemetry.position", positionLine), width / 2, 66, 8, UiColors.DIM,
                 false);
-        graphics.textCentered(Lang.t("remotetelemetry.session", sessionLine), width / 2, 66, 8, UiColors.DIMMER,
+        graphics.textCentered(Lang.t("remotetelemetry.latency", latencyLine), width / 2, 76, 8, UiColors.DIM,
                 false);
-        graphics.textCentered(Lang.t("remotetelemetry.entity", entityLine), width / 2, 76, 8, UiColors.DIMMER,
+        graphics.textCentered(Lang.t("remotetelemetry.session", sessionLine), width / 2, 86, 8, UiColors.DIMMER,
                 false);
-        graphics.textCentered(Lang.t("remotetelemetry.norender"), width / 2, 88, 8, UiColors.WARNING, false);
+        graphics.textCentered(Lang.t("remotetelemetry.entity", entityLine), width / 2, 96, 8, UiColors.DIMMER,
+                false);
 
         int bottom = height - BODY_BOTTOM_OFFSET;
         int stripHeight = GuiButton.HEIGHT * 2 + STRIP_GAP;
@@ -257,6 +269,12 @@ public final class RemoteTelemetryScreen extends Screen {
         }
         renderNotices(graphics, seconds);
         renderTooltips(graphics, tipAmong(tippables(), mouseX, mouseY), seconds);
+    }
+
+    /** 底下两排按钮从 {@code height - 50} 起：浮条报到这里为止，不然长句子会把「延迟探测」咬掉一条边。 */
+    @Override
+    protected int noticeFloor() {
+        return height - 50;
     }
 
     private void buildStrip() {
@@ -342,7 +360,7 @@ public final class RemoteTelemetryScreen extends Screen {
 
     private List<GuiButton> buttons() {
         return List.of(probeButton, refreshButton, viewButton, disconnectButton, backButton,
-                roomButton, playButton, spareButton2);
+                roomButton, playButton, terrainButton);
     }
 
     private List<RowWidget> stripWidgets() {

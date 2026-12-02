@@ -6,16 +6,17 @@ import java.util.List;
 import org.lwjgl.glfw.GLFW;
 
 import dev.msc.i18n.Lang;
+import dev.msc.item.ClientInventory;
+import dev.msc.item.ItemRegistry;
+import dev.msc.item.ItemStack;
+import dev.msc.item.PlayerInventory;
 import dev.msc.ui.GuiGraphics;
 import dev.msc.ui.Screen;
 import dev.msc.ui.Sprite;
 import dev.msc.ui.UiColors;
 import dev.msc.ui.UiTextures;
 
-/**
- * 游戏内物品栏：生存 176x166、创造 195x136；优先读 msc/assets 里 1.18 的原版贴图。
- * 先做展示与交互骨架：标签页、槽位悬停/选中、E/Esc 关闭；物品内容等物品系统接上再填。
- */
+/** 玩家物品栏 / 创造模式物品页，带真实 ItemStack 和鼠标物品交互。 */
 public final class InventoryScreen extends Screen {
     private static final int SLOT = 18;
     private static final int TAB_WIDTH = 28;
@@ -27,23 +28,22 @@ public final class InventoryScreen extends Screen {
             "textures/item/apple.png", "textures/item/iron_pickaxe.png",
             "textures/item/iron_sword.png"};
 
-    private static final String[] ITEM_POOL = {
-            "textures/item/diamond.png", "textures/item/apple.png", "textures/item/stick.png",
-            "textures/item/iron_ingot.png", "textures/item/redstone.png", "textures/item/bow.png",
-            "textures/item/book.png", "textures/item/coal.png", "textures/item/wheat.png"};
-
     private final int gameMode;
     private final Sprite backdrop;
+    private final PlayerInventory inventory = ClientInventory.shared();
     private final List<Slot> slots = new ArrayList<>();
+    private ItemStack cursor = ItemStack.EMPTY;
+    private Slot hovered;
     private int offhandIndex;
     private int left;
     private int top;
     private int panelWidth;
     private int panelHeight;
     private int selectedTab;
-    private Slot selectedSlot;
+    private int mouseX;
+    private int mouseY;
 
-    private record Slot(int x, int y, int index) {
+    private record Slot(int x, int y, int index, String paletteId) {
     }
 
     public InventoryScreen(int gameMode) {
@@ -59,9 +59,12 @@ public final class InventoryScreen extends Screen {
         return gameMode == 1;
     }
 
-    /** 创造页第 6 个书签是玩家物品栏，布局和前面的 9x5 物品页不同。 */
     private boolean playerTab() {
         return creative() && selectedTab == 5;
+    }
+
+    private boolean paletteTab() {
+        return creative() && selectedTab != 5;
     }
 
     @Override
@@ -72,51 +75,66 @@ public final class InventoryScreen extends Screen {
         panelHeight = creative() ? 136 : 166;
         left = (width - panelWidth) / 2;
         top = (height - panelHeight) / 2;
-        if (playerTab()) {
-            // tab_inventory.png：上面是护甲/预览，下面 9x3 主背包 + 9 格快捷栏
+        if (paletteTab()) {
+            for (int row = 0; row < 5; row++) {
+                for (int column = 0; column < 9; column++) {
+                    int paletteIndex = row * 9 + column;
+                    String id = palette(paletteIndex);
+                    slots.add(new Slot(left + 9 + column * SLOT, top + 18 + row * SLOT,
+                            -1, id));
+                }
+            }
+            for (int column = 0; column < 9; column++) {
+                slots.add(new Slot(left + 9 + column * SLOT, top + 112, column, null));
+            }
+            offhandIndex = PlayerInventory.OFFHAND;
+            slots.add(new Slot(left + 9 + 9 * SLOT + 4, top + 112, offhandIndex, null));
+            return;
+        }
+        if (creative()) {
+            for (int index = 0; index < 4; index++) {
+                slots.add(new Slot(left + 8, top + 8 + index * SLOT,
+                        PlayerInventory.ARMOR_START + index, null));
+            }
             for (int row = 0; row < 3; row++) {
                 for (int column = 0; column < 9; column++) {
                     slots.add(new Slot(left + 8 + column * SLOT, top + 55 + row * SLOT,
-                            row * 9 + column));
+                            PlayerInventory.MAIN_START + row * 9 + column, null));
                 }
             }
             for (int column = 0; column < 9; column++) {
-                slots.add(new Slot(left + 8 + column * SLOT, top + 112, 27 + column));
+                slots.add(new Slot(left + 8 + column * SLOT, top + 112, column, null));
             }
-            offhandIndex = 36;
-            slots.add(new Slot(left + 8 + 9 * SLOT + 4, top + 112, offhandIndex));
-        } else if (creative()) {
-            for (int row = 0; row < 5; row++) {
-                for (int column = 0; column < 9; column++) {
-                    slots.add(new Slot(left + 9 + column * SLOT, top + 18 + row * SLOT,
-                            row * 9 + column));
-                }
-            }
-            for (int column = 0; column < 9; column++) {
-                slots.add(new Slot(left + 9 + column * SLOT, top + 112, 45 + column));
-            }
-            offhandIndex = 54;
-            slots.add(new Slot(left + 9 + 9 * SLOT + 4, top + 112, offhandIndex));
-        } else {
-            for (int index = 0; index < 4; index++) {
-                slots.add(new Slot(left + 8, top + 8 + index * SLOT, index));
-            }
-            for (int row = 0; row < 3; row++) {
-                for (int column = 0; column < 9; column++) {
-                    slots.add(new Slot(left + 8 + column * SLOT, top + 84 + row * SLOT,
-                            4 + row * 9 + column));
-                }
-            }
-            for (int column = 0; column < 9; column++) {
-                slots.add(new Slot(left + 8 + column * SLOT, top + 142, 31 + column));
-            }
-            offhandIndex = 40;
-            slots.add(new Slot(left + 8 + 9 * SLOT + 4, top + 142, offhandIndex));
+            offhandIndex = PlayerInventory.OFFHAND;
+            slots.add(new Slot(left + 8 + 9 * SLOT + 4, top + 112, offhandIndex, null));
+            return;
         }
+        for (int index = 0; index < 4; index++) {
+            slots.add(new Slot(left + 8, top + 8 + index * SLOT,
+                    PlayerInventory.ARMOR_START + index, null));
+        }
+        for (int row = 0; row < 3; row++) {
+            for (int column = 0; column < 9; column++) {
+                slots.add(new Slot(left + 8 + column * SLOT, top + 84 + row * SLOT,
+                        PlayerInventory.MAIN_START + row * 9 + column, null));
+            }
+        }
+        for (int column = 0; column < 9; column++) {
+            slots.add(new Slot(left + 8 + column * SLOT, top + 142, column, null));
+        }
+        offhandIndex = PlayerInventory.OFFHAND;
+        slots.add(new Slot(left + 8 + 9 * SLOT + 4, top + 142, offhandIndex, null));
+    }
+
+    private String palette(int index) {
+        List<String> items = ItemRegistry.CREATIVE_ITEMS;
+        return items.get((index + selectedTab * 11) % items.size());
     }
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, double seconds) {
+        this.mouseX = mouseX;
+        this.mouseY = mouseY;
         if (backdrop != null) {
             graphics.sprite(backdrop, 0, 0, width, height);
             graphics.fill(0, 0, width, height, 0x66000000);
@@ -129,15 +147,72 @@ public final class InventoryScreen extends Screen {
                                 : "textures/gui/container/creative_inventory/tab_items.png")
                 : "textures/gui/container/inventory.png";
         if (creative()) {
-            // 主面板压在标签下沿之上：先画标签，再画面板
             drawTabs(graphics, mouseX, mouseY);
         }
         UiTextures.texture(panelPath).ifPresent(sprite -> graphics.sprite(sprite,
                 left, top, panelWidth, panelHeight, 0, 0, panelWidth, panelHeight));
         String title = creative() ? Lang.t("inventory.creative") : Lang.t("inventory.title");
         graphics.textCentered(title, left + panelWidth / 2, top + 6, 8, 0xFF404040, false);
-        drawItems(graphics);
-        drawHover(graphics, mouseX, mouseY);
+
+        hovered = null;
+        for (Slot slot : slots) {
+            ItemStack stack = stackAt(slot);
+            if (!stack.isEmpty()) {
+                drawItem(graphics, slot, stack);
+            }
+            if (mouseX >= slot.x() && mouseX < slot.x() + SLOT
+                    && mouseY >= slot.y() && mouseY < slot.y() + SLOT) {
+                hovered = slot;
+                graphics.fill(slot.x(), slot.y(), SLOT, SLOT, 0x66FFFFFF);
+                drawTooltip(graphics, stack);
+            }
+        }
+        if (!paletteTab()) {
+            graphics.outline(left + 8 + inventory.selected() * SLOT - 1, slotYForHotbar() - 1,
+                    SLOT, SLOT, 0xFFFFFFFF);
+        }
+        if (!cursor.isEmpty()) {
+            drawStack(graphics, cursor, mouseX - 8, mouseY - 8);
+            graphics.textShadow(Integer.toString(cursor.count()), mouseX + 7, mouseY + 4,
+                    0xFFFFFFFF);
+        }
+    }
+
+    private int slotYForHotbar() {
+        return creative() ? top + 112 : top + 142;
+    }
+
+    private ItemStack stackAt(Slot slot) {
+        if (slot.paletteId() != null) {
+            return new ItemStack(slot.paletteId(), ItemStack.maxStack(slot.paletteId()));
+        }
+        return inventory.get(slot.index());
+    }
+
+    private void drawItem(GuiGraphics graphics, Slot slot, ItemStack stack) {
+        drawStack(graphics, stack, slot.x(), slot.y());
+    }
+
+    private void drawStack(GuiGraphics graphics, ItemStack stack, int x, int y) {
+        String texture = ItemRegistry.definition(stack.id()).texture();
+        UiTextures.texture(texture).ifPresent(sprite -> graphics.sprite(sprite, x, y, 16, 16));
+        if (stack.count() > 1) {
+            graphics.textShadow(Integer.toString(stack.count()), x + 17
+                    - graphics.textWidth(Integer.toString(stack.count())), y + 9, 0xFFFFFFFF);
+        }
+    }
+
+    private void drawTooltip(GuiGraphics graphics, ItemStack stack) {
+        if (stack.isEmpty()) {
+            return;
+        }
+        String text = ItemRegistry.definition(stack.id()).displayName();
+        int w = graphics.textWidth(text) + 8;
+        int x = Math.min(mouseX + 10, width - w - 2);
+        int y = Math.max(2, mouseY - 14);
+        graphics.fill(x, y, w, 14, 0xE0000000);
+        graphics.outline(x, y, w, 14, UiColors.EDGE);
+        graphics.text(text, x + 4, y + 3, UiColors.WHITE);
     }
 
     private void drawTabs(GuiGraphics graphics, int mouseX, int mouseY) {
@@ -147,7 +222,6 @@ public final class InventoryScreen extends Screen {
             int y = top - TAB_HEIGHT + 5;
             if (tabs.isPresent()) {
                 int column = Math.min(index, 5);
-                // 原版 tabs.png：每格 28x32，第一行未选中、第二行选中；最后搜索页也套同一张
                 graphics.sprite(tabs.get(), x, y, TAB_WIDTH, TAB_HEIGHT,
                         column * TAB_WIDTH, index == selectedTab ? TAB_HEIGHT : 0,
                         TAB_WIDTH, TAB_HEIGHT);
@@ -165,38 +239,6 @@ public final class InventoryScreen extends Screen {
         }
     }
 
-    private void drawItems(GuiGraphics graphics) {
-        for (Slot slot : slots) {
-            int index = slot.index();
-            String item = index == offhandIndex ? null
-                    : creative() && !playerTab()
-                            ? ITEM_POOL[(index + selectedTab * 2) % ITEM_POOL.length]
-                            : creative()
-                                    ? ITEM_POOL[index % ITEM_POOL.length]
-                                    : index >= 4
-                                            ? ITEM_POOL[(index - 4) % ITEM_POOL.length]
-                                            : null;
-            if (item == null) {
-                continue;
-            }
-            UiTextures.texture(item).ifPresent(sprite -> graphics.sprite(sprite,
-                    slot.x(), slot.y(), 16, 16));
-        }
-        if (selectedSlot != null) {
-            graphics.outline(selectedSlot.x() - 1, selectedSlot.y() - 1, SLOT, SLOT, 0xFFFFFFFF);
-        }
-    }
-
-    private void drawHover(GuiGraphics graphics, int mouseX, int mouseY) {
-        for (Slot slot : slots) {
-            if (mouseX >= slot.x() && mouseX < slot.x() + SLOT
-                    && mouseY >= slot.y() && mouseY < slot.y() + SLOT) {
-                graphics.fill(slot.x(), slot.y(), SLOT, SLOT, 0x66FFFFFF);
-                return;
-            }
-        }
-    }
-
     @Override
     public boolean mouseClicked(int mouseX, int mouseY, int button) {
         if (creative()) {
@@ -206,7 +248,6 @@ public final class InventoryScreen extends Screen {
                 if (mouseX >= x && mouseX < x + TAB_WIDTH && mouseY >= y
                         && mouseY < y + TAB_HEIGHT) {
                     selectedTab = index;
-                    selectedSlot = null;
                     init();
                     return true;
                 }
@@ -215,24 +256,122 @@ public final class InventoryScreen extends Screen {
         for (Slot slot : slots) {
             if (mouseX >= slot.x() && mouseX < slot.x() + SLOT
                     && mouseY >= slot.y() && mouseY < slot.y() + SLOT) {
-                selectedSlot = slot;
+                clickSlot(slot, button);
                 return true;
             }
         }
         return false;
     }
 
+    private void clickSlot(Slot slot, int button) {
+        if (slot.paletteId() != null) {
+            cursor = new ItemStack(slot.paletteId(), ItemStack.maxStack(slot.paletteId()));
+            return;
+        }
+        int index = slot.index();
+        if (index < 0 || index >= PlayerInventory.SIZE) {
+            return;
+        }
+        ItemStack current = inventory.get(index);
+        if ((window.keyDown(GLFW.GLFW_KEY_LEFT_SHIFT)
+                || window.keyDown(GLFW.GLFW_KEY_RIGHT_SHIFT)) && !current.isEmpty()) {
+            quickMove(index);
+            return;
+        }
+        if (button == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
+            if (cursor.isEmpty() && !current.isEmpty()) {
+                int half = (current.count() + 1) / 2;
+                cursor = current.split(half);
+                inventory.set(index, current.withCount(current.count() - cursor.count()));
+            } else if (!cursor.isEmpty()) {
+                if (current.isEmpty()) {
+                    inventory.set(index, cursor.split(1));
+                    cursor = cursor.withCount(cursor.count() - 1);
+                } else if (current.sameItem(cursor) && current.count() < current.maxStack()) {
+                    inventory.set(index, current.grow(1));
+                    cursor = cursor.withCount(cursor.count() - 1);
+                }
+            }
+            return;
+        }
+        if (cursor.isEmpty()) {
+            cursor = current;
+            inventory.set(index, ItemStack.EMPTY);
+        } else if (current.isEmpty()) {
+            inventory.set(index, cursor);
+            cursor = ItemStack.EMPTY;
+        } else if (current.sameItem(cursor)) {
+            int move = Math.min(cursor.count(), current.maxStack() - current.count());
+            inventory.set(index, current.grow(move));
+            cursor = cursor.withCount(cursor.count() - move);
+        } else {
+            inventory.set(index, cursor);
+            cursor = current;
+        }
+    }
+
+    private void quickMove(int from) {
+        ItemStack stack = inventory.get(from);
+        if (stack.isEmpty()) {
+            return;
+        }
+        boolean fromHotbar = from <= PlayerInventory.HOTBAR_END;
+        int start = fromHotbar ? PlayerInventory.MAIN_START : PlayerInventory.HOTBAR_START;
+        int end = fromHotbar ? PlayerInventory.MAIN_END : PlayerInventory.HOTBAR_END;
+        for (int i = start; i <= end; i++) {
+            ItemStack target = inventory.get(i);
+            if (target.sameItem(stack) && target.count() < target.maxStack()) {
+                int move = Math.min(stack.count(), target.maxStack() - target.count());
+                inventory.set(i, target.grow(move));
+                stack = stack.withCount(stack.count() - move);
+                inventory.set(from, stack);
+                if (stack.isEmpty()) return;
+            }
+        }
+        for (int i = start; i <= end; i++) {
+            if (inventory.get(i).isEmpty()) {
+                inventory.set(i, stack);
+                inventory.set(from, ItemStack.EMPTY);
+                return;
+            }
+        }
+    }
+
     @Override
     public boolean keyPressed(int key) {
         if (key == GLFW.GLFW_KEY_E || key == GLFW.GLFW_KEY_ESCAPE) {
+            returnCursor();
             window.pop();
+            return true;
+        }
+        if (key >= GLFW.GLFW_KEY_1 && key <= GLFW.GLFW_KEY_9 && hovered != null
+                && hovered.index() >= 0) {
+            int hotbar = key - GLFW.GLFW_KEY_1;
+            ItemStack slotStack = inventory.get(hovered.index());
+            inventory.set(hovered.index(), inventory.get(hotbar));
+            inventory.set(hotbar, slotStack);
             return true;
         }
         return false;
     }
 
+    private void returnCursor() {
+        if (cursor.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < PlayerInventory.SIZE; i++) {
+            if (inventory.get(i).isEmpty()) {
+                inventory.set(i, cursor);
+                cursor = ItemStack.EMPTY;
+                return;
+            }
+        }
+        cursor = ItemStack.EMPTY;
+    }
+
     @Override
     public boolean onEscape() {
+        returnCursor();
         window.pop();
         return true;
     }

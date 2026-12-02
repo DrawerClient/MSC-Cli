@@ -5,6 +5,7 @@ import java.util.List;
 
 import dev.msc.auth.DrawerAccountStore;
 import dev.msc.auth.DrawerApiClient;
+import dev.msc.auth.Identity;
 import dev.msc.bridge.RemoteSessions;
 import dev.msc.i18n.Lang;
 import dev.msc.remote.RemoteServerEntry;
@@ -110,8 +111,7 @@ public final class MscChannelScreen extends Screen {
             }
             sessions.connection().setRoomCode(code);
             window.push(new RemoteTelemetryScreen(sessions, isHost));
-            status = sessions.connect(entry, null,
-                    drawer == null ? "MSC" : drawer.displayName());
+            status = sessions.connect(entry, null, Identity.drawerRoom());
         } catch (Exception failure) {
             status = Lang.t("channel.failed", failure.getMessage());
         }

@@ -1,7 +1,11 @@
 package dev.msc.protocol.packet;
 
+import dev.msc.protocol.crypto.LoginCrypto;
 import org.junit.jupiter.api.Test;
 
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -9,6 +13,7 @@ import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.DataFormatException;
 import java.util.zip.Deflater;
@@ -19,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
@@ -29,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.fail;
  * 未压缩：        varint(帧长) varint(包号) 载荷
  * 压缩且过阈值：  varint(帧长) varint(解压后长度) zlib(varint(包号) 载荷)
  * 压缩但没过阈值：varint(帧长) 0x00          varint(包号) 载荷
+ * 装了加密：      以上整条（含帧长 varint）再过一遍 AES/CFB8
  * </pre>
  */
 class PacketChannelTest {
@@ -144,6 +151,109 @@ class PacketChannelTest {
         assertArrayEquals(new byte[] {0x03, 0x11}, captured.get());
     }
 
+    /** 装了加密：帧长与帧体一起过 AES/CFB8，对面用自己建的解密器就该还原出「varint 帧长 + varint 包号 + 载荷」。 */
+    @Test
+    void sentFramesAreAesCfb8OverTheWholeStream() throws Exception {
+        byte[] secret = new byte[16];
+        new SecureRandom().nextBytes(secret);
+        AtomicReference<byte[]> restored = new AtomicReference<>();
+        withPeer(listener -> {
+            try (Socket socket = listener.accept()) {
+                restored.set(aes(secret, Cipher.DECRYPT_MODE).doFinal(readAll(socket.getInputStream())));
+            }
+        }, channel -> {
+            channel.enableEncryption(secret);
+            assertTrue(channel.encrypted(), "enableEncryption 之后 encrypted() 还说不加密");
+            assertEquals(LoginCrypto.hex(secret), channel.secretHex(), "日志里报的密钥不是装上的那把");
+            PacketBuffer body = new PacketBuffer(16);
+            body.writeString("hi");
+            channel.send(0x02, body);
+        });
+        assertArrayEquals(new byte[] {0x04, 0x02, 0x02, 'h', 'i'}, restored.get());
+    }
+
+    /**
+     * 对面发来加密帧，且帧长跨两个 varint 字节：帧长是逐字节解密的、帧体是整段解密的，
+     * 两种喂法在同一条流上必须接得上（CFB8 自同步），否则进 play 后第一包就解歪。
+     */
+    @Test
+    void readsEncryptedFramesFromThePeer() throws Exception {
+        byte[] secret = new byte[16];
+        new SecureRandom().nextBytes(secret);
+        PacketBuffer content = new PacketBuffer(512);
+        content.writeVarInt(0x33);
+        content.writeBytes(new byte[200]);
+        byte[] wire = aes(secret, Cipher.ENCRYPT_MODE).doFinal(frame(content.toArray()));
+
+        withPeer(listener -> {
+            try (Socket socket = listener.accept()) {
+                socket.getOutputStream().write(wire);
+                socket.getOutputStream().flush();
+            }
+        }, channel -> {
+            channel.enableEncryption(secret);
+            PacketChannel.Received packet = channel.receive();
+            assertNotNull(packet, "加密帧没读出来");
+            assertEquals(0x33, packet.id());
+            assertEquals(200, packet.body().readableBytes());
+            assertTrue(channel.lastPlainFrameHex().startsWith("33"),
+                    "解密后原文不是从包号起头：" + channel.lastPlainFrameHex());
+        });
+    }
+
+    /** 加密与压缩叠在一起（登录握手后半程的真实状态）：先解密、再按帧内约定解 zlib。 */
+    @Test
+    void encryptionAndCompressionStack() throws Exception {
+        byte[] secret = new byte[16];
+        new SecureRandom().nextBytes(secret);
+        byte[] text = "两层都上了还得读得回来".getBytes(StandardCharsets.UTF_8);
+        PacketBuffer content = new PacketBuffer(128);
+        content.writeVarInt(0x41);
+        content.writeBytes(text);
+        byte[] deflated = deflate(content.toArray());
+        PacketBuffer plainFrame = new PacketBuffer(deflated.length + 16);
+        plainFrame.writeVarInt(content.toArray().length);
+        plainFrame.writeBytes(deflated);
+        byte[] wire = aes(secret, Cipher.ENCRYPT_MODE).doFinal(frame(plainFrame.toArray()));
+
+        AtomicReference<byte[]> restored = new AtomicReference<>();
+        withPeer(listener -> {
+            try (Socket socket = listener.accept()) {
+                socket.setSoTimeout(3000);
+                socket.getOutputStream().write(wire);
+                socket.getOutputStream().flush();
+
+                InputStream in = socket.getInputStream();
+                Cipher decrypting = aes(secret, Cipher.DECRYPT_MODE);
+                // 帧长逐字节解，帧体整段解 —— 对面故意按「客户端会怎么喂」的样子写，好把两边对齐
+                ByteArrayOutputStream head = new ByteArrayOutputStream();
+                int current;
+                do {
+                    current = decrypting.update(new byte[] {(byte) in.read()})[0] & 0xFF;
+                    head.write(current);
+                } while ((current & 0x80) != 0);
+                restored.set(decrypting.doFinal(readFully(in, varInt(head.toByteArray()))));
+            }
+        }, channel -> {
+            channel.enableCompression(4);
+            channel.enableEncryption(secret);
+            PacketChannel.Received packet = channel.receive();
+            assertNotNull(packet);
+            assertEquals(0x41, packet.id());
+            assertArrayEquals(text, packet.body().readBytes(text.length));
+
+            PacketBuffer answer = new PacketBuffer(64);
+            answer.writeByte(0x7F);
+            answer.writeBytes(new byte[40]);
+            channel.send(0x42, answer);
+        });
+        // restored 是帧体（不含帧长 varint）：varint(解压后长度) + zlib(varint(包号) 载荷)
+        PacketBuffer decoded = PacketBuffer.wrap(unwrapCompressed(restored.get()));
+        assertEquals(0x42, decoded.readVarInt(), "对面解出来的包号不对");
+        assertEquals(0x7F, decoded.readUnsignedByte(), "对面解出来的载荷不对");
+        assertEquals(40, decoded.readableBytes(), "对面解出来的载荷长度不对");
+    }
+
     @Test
     void absurdFrameLengthIsRejected() {
         // 5 字节 varint，说帧长是 1.8 GB —— 超上限必须当场炸，不能去分配
@@ -159,7 +269,7 @@ class PacketChannelTest {
     // ------------------------------------------------------------------ 测试用的「对面」
 
     private interface Peer {
-        void serve(ServerSocket listener) throws IOException;
+        void serve(ServerSocket listener) throws Exception;
     }
 
     private interface Client {
@@ -194,6 +304,17 @@ class PacketChannelTest {
     }
 
     // ------------------------------------------------------------------ 对面用的裸字节工具
+
+    /** 对面自己建的 AES/CFB8，变换串与「key 即 IV」的摆法照协议写，不复用 MSC 那份。 */
+    private static Cipher aes(byte[] secret, int mode) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/CFB8/NoPadding");
+        cipher.init(mode, new SecretKeySpec(secret, "AES"), new IvParameterSpec(secret));
+        return cipher;
+    }
+
+    private static int varInt(byte[] bytes) {
+        return PacketBuffer.wrap(bytes).readVarInt();
+    }
 
     /** 帧内容 = varint(解压后长度) + (0 就是原样 / 否则 zlib)；返回解压后的「包号 + 载荷」。 */
     private static byte[] unwrapCompressed(byte[] frame) throws IOException {

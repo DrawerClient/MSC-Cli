@@ -11,10 +11,14 @@ import dev.msc.ui.Backdrop;
 import dev.msc.i18n.Lang;
 import dev.msc.server.FocusGateway;
 import dev.msc.server.ServerInstance;
+import dev.msc.item.ClientInventory;
+import dev.msc.item.ItemRegistry;
+import dev.msc.item.ItemStack;
 import dev.msc.ui.GuiGraphics;
 import dev.msc.ui.GuiTextField;
 import dev.msc.ui.Screen;
 import dev.msc.ui.UiColors;
+import dev.msc.ui.UiTextures;
 
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL11;
@@ -320,7 +324,7 @@ public final class PlayScreen extends Screen {
         var settings = dev.msc.config.GlobalSettings.shared();
         if (button == GLFW.GLFW_MOUSE_BUTTON_MIDDLE
                 && settings.key("hotbarCycle") == 1000 + button) {
-            hotbarSlot = (hotbarSlot + 1) % 9;
+            selectHotbar((hotbarSlot + 1) % 9);
             return true;
         }
         target = raycast(world.latest());
@@ -724,11 +728,32 @@ public final class PlayScreen extends Screen {
             graphics.outline(left, top, hotbarWidth, hotbarHeight, 0xFF555555);
         }
         var selected = dev.msc.ui.UiTextures.texture("textures/gui/game/hotbar/selected.png");
+        int selectedSlot = ClientInventory.shared().selected();
         if (selected.isPresent()) {
-            graphics.sprite(selected.get(), left - 1 + hotbarSlot * 20, top - 1, 24, 24);
+            graphics.sprite(selected.get(), left - 1 + selectedSlot * 20, top - 1, 24, 24);
         } else {
-            graphics.outline(left + hotbarSlot * 20, top, 22, hotbarHeight, 0xFFFFFFFF);
+            graphics.outline(left + selectedSlot * 20, top, 22, hotbarHeight, 0xFFFFFFFF);
         }
+        for (int index = 0; index < 9; index++) {
+            ItemStack stack = ClientInventory.shared().get(index);
+            if (stack.isEmpty()) {
+                continue;
+            }
+            int x = left + 3 + index * 20;
+            int y = top + 3;
+            UiTextures.texture(ItemRegistry.definition(stack.id()).texture())
+                    .ifPresent(sprite -> graphics.sprite(sprite, x, y, 16, 16));
+            if (stack.count() > 1) {
+                String count = Integer.toString(stack.count());
+                graphics.textShadow(count, x + 17 - graphics.textWidth(count), y + 10,
+                        0xFFFFFFFF);
+            }
+        }
+    }
+
+    private void selectHotbar(int slot) {
+        hotbarSlot = Math.max(0, Math.min(8, slot));
+        ClientInventory.shared().select(hotbarSlot);
     }
 
     /** 滚轮换选中格；1-9 直接选。 */
@@ -737,7 +762,7 @@ public final class PlayScreen extends Screen {
         if (amount == 0) {
             return false;
         }
-        hotbarSlot = (hotbarSlot - (int) Math.signum(amount) + 9) % 9;
+        selectHotbar((hotbarSlot - (int) Math.signum(amount) + 9) % 9);
         return true;
     }
 
@@ -834,12 +859,12 @@ public final class PlayScreen extends Screen {
         }
         for (int slot = 1; slot <= 9; slot++) {
             if (key == settings.key("hotbar" + slot)) {
-                hotbarSlot = slot - 1;
+                selectHotbar(slot - 1);
                 return true;
             }
         }
         if (key == settings.key("hotbarCycle")) {
-            hotbarSlot = (hotbarSlot + 1) % 9;
+            selectHotbar((hotbarSlot + 1) % 9);
             return true;
         }
         return false;

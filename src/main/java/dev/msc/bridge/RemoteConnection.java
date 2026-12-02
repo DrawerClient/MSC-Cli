@@ -45,8 +45,9 @@ import java.util.function.Consumer;
  * 走动与转视角的坐标基准是服务端 {@code player_position} 钉下来的那一份，数学与焦点客户端
  * 共用 {@link PlayerMovement}，两边罗盘口径不会各走各的。
  *
- * 做不到就照实说：在线模式要求加密握手（MSC 还没有会话，见 M2）、协议号没登记、盘上没包号表、
- * 服务端中途踢人 —— 这些原话都留在 {@link #describe()} 与日志环里，不假装玩家已经在里面了。
+ * 做不到就照实说：在线服要会话验证而本次身份没凭据、协议号没登记、盘上没包号表、
+ * 服务端中途踢人 —— 这些原话都留在 {@link #describe()}、{@link #encryptionLine()} 与日志环里，
+ * 不假装玩家已经在里面了。
  */
 public final class RemoteConnection {
     /** 日志环容量：遥测页只显示最后这么多行，全量在 stdout。 */
@@ -79,6 +80,7 @@ public final class RemoteConnection {
     private volatile RemoteServerEntry entry;
     private volatile String roomPayload = "";
     private volatile String roomCode = "";
+    private final dev.msc.remote.RemoteTerrain terrain = new dev.msc.remote.RemoteTerrain();
     private volatile Thread worker;
     private volatile boolean running;
     private volatile String state = "未连接";
@@ -86,6 +88,10 @@ public final class RemoteConnection {
     private volatile String targetLine = "未指定条目";
     /** 会话结束时那一份计数；界面线程可能在泵线程收尾之前就来问，所以只让它补这一句。 */
     private volatile String lastSummary = "";
+    /** 这一趟用谁的身份连（离线/正版/Drawer），遥测页把它单独摆一行。 */
+    private volatile String identityLine = "未指定身份";
+    /** 加密握手那一步的读数：没装 AES、装了、还是停在会话服务器那一句。 */
+    private volatile String encryptionLine = "未加密";
 
     public RemoteConnection(Consumer<String> out) {
         this.out = out == null ? line -> {
@@ -96,10 +102,21 @@ public final class RemoteConnection {
      * 连一台远程机器，同步跑到「进 play」为止；返回值是真话，不是「已排入」。
      * 界面要把它放在后台线程上调（{@code RemoteSessions} 就是这么做的），socket 不该让画面等。
      *
-     * @param reading    列表页已经查到的 status 读数；null 或没有协议号时本方法自己问一次
-     * @param playerName 进服昵称，由界面递进来（模型不认得设置类，方便单测喂字符串）
+     * @param reading 列表页已经查到的 status 读数；null 或没有协议号时本方法自己问一次
+     * @param playerName 进服昵称，等价于一条离线身份（单测与不挑身份的调用方用它）
      */
     public String join(RemoteServerEntry entry, RemotePing reading, String playerName) {
+        return join(entry, reading, dev.msc.protocol.ClientSession.offline(
+                playerName == null || playerName.isBlank() ? "MSC" : playerName.trim()));
+    }
+
+    /**
+     * 带身份的那一条：昵称、UUID、有没有会话凭据、该问哪台会话服务器，全在 {@code session} 里。
+     * 服务端要加密握手时，MSC 拿它去 join 会话服务器；没凭据就停在 ProtocolClient 那句实话上。
+     *
+     * @param reading 列表页已经查到的 status 读数；null 或没有协议号时本方法自己问一次
+     */
+    public String join(RemoteServerEntry entry, RemotePing reading, dev.msc.protocol.ClientSession identity) {
         if (entry == null || entry.host().isBlank()) {
             state = "未连接";
             return "远程客户端未连接：条目未填写地址，无可连接目标";
@@ -108,14 +125,12 @@ public final class RemoteConnection {
             return "远程客户端已在运行（" + state + "），不重复连接；换目标请先断开";
         }
         this.entry = entry;
-        String name = playerName == null || playerName.isBlank() ? "MSC" : playerName.trim();
+        String name = identity.name();
+        identityLine = identity.shortLine();
         targetLine = entry.displayName() + " - " + entry.address() + " - 昵称 " + name;
         long startedAt = System.currentTimeMillis();
         log("[远程] 目标 " + targetLine);
-        // 就算本机已经登了微软账号，M1 这一趟走的还是离线 UUID：正版会话在 M2 才接，
-        // 服务端一旦开着在线模式就会在这里停下（见 ProtocolClient 那句「要求加密」）
-        log("[远程] 会话 = 离线（不签名，M2 才接正版会话）");
-
+        log("[远程] 身份 = " + identity.describe() + "（服务端要加密握手时，凭据与哈希都从这条身份来）");
         RemotePing status = reading != null && reading.ok() && reading.protocol() != null
                 ? reading
                 : askStatus(entry);
@@ -174,27 +189,39 @@ public final class RemoteConnection {
         ProtocolClient connected;
         state = "连接中 " + entry.address();
         try {
-            connected = ProtocolClient.connect(entry.host(), entry.port(), protocol, name, BRAND, tables,
+            connected = ProtocolClient.connect(entry.host(), entry.port(), protocol, identity, BRAND, tables,
                     line -> log("[远程-连服] " + line));
         } catch (IOException refused) {
             state = "未连上";
+            encryptionLine = "未加密（没连上）";
             return "远程客户端未连上 " + entry.address() + " —— " + refused.getClass().getSimpleName() + ": "
                     + refused.getMessage();
         }
+        encryptionLine = connected.encryptionNote();
+        log("[远程] 加密 = " + encryptionLine);
         if (!connected.inPlay()) {
             String reason = connected.stopReason();
             connected.close();
             state = "未进入 play";
-            return "远程客户端未进入 play：" + reason;
+            return "远程客户端未进入 play：" + reason + "（加密 = " + encryptionLine + "）";
         }
 
         PlaySession play = connected.toPlay(line -> log("[远程-play] " + line));
         client = connected;
         session = play;
-        play.setRoomMessageListener(payload -> roomPayload = payload);
+        play.setRoomMessageListener(payload -> {
+            roomPayload = payload;
+            if (payload.startsWith("INVENTORY ")) {
+                applyInventory(payload.substring(10));
+            } else if (payload.startsWith("WORLD ")) {
+                terrain.ingest(payload.substring(6));
+            }
+        });
         if (!roomCode.isBlank()) {
             play.sendRoomMessage("JOIN " + roomCode);
         }
+        play.sendRoomMessage("INV");
+        play.sendRoomMessage("WORLD");
         running = true;
         pending.clear();
         Thread thread = new Thread(() -> pump(play), "msc-remote-player");
@@ -273,8 +300,74 @@ public final class RemoteConnection {
         return targetLine;
     }
 
+    /** 这一趟用谁的身份连的那一行。 */
+    public String identityLine() {
+        return identityLine;
+    }
+
+    /** 加密握手那一行：AES 装没装、会话服务器认没认、还是压根没到那一步。 */
+    public String encryptionLine() {
+        return encryptionLine;
+    }
+
+    private static void applyInventory(String json) {
+        try {
+            var root = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+            var slots = root.getAsJsonArray("slots");
+            dev.msc.item.PlayerInventory inventory = dev.msc.item.ClientInventory.shared();
+            for (int i = 0; i < dev.msc.item.PlayerInventory.SIZE; i++) {
+                inventory.set(i, dev.msc.item.ItemStack.EMPTY);
+            }
+            for (var element : slots) {
+                var item = element.getAsJsonObject();
+                int index = item.get("i").getAsInt();
+                String id = item.get("id").getAsString();
+                int count = item.get("count").getAsInt();
+                inventory.set(index, new dev.msc.item.ItemStack(id, count));
+            }
+        } catch (Exception ignored) {
+            // 插件未启用或回包不是库存表
+        }
+    }
+
     public RemoteServerEntry entry() {
         return entry;
+    }
+
+    public dev.msc.remote.RemoteTerrain terrain() {
+        return terrain;
+    }
+
+    public double claimedX() {
+        PlaySession play = session;
+        return play == null ? 0 : play.claimedX();
+    }
+
+    public double claimedY() {
+        PlaySession play = session;
+        return play == null ? 64 : play.claimedY();
+    }
+
+    public double claimedZ() {
+        PlaySession play = session;
+        return play == null ? 0 : play.claimedZ();
+    }
+
+    public float claimedYaw() {
+        PlaySession play = session;
+        return play == null ? 0 : play.claimedYRot();
+    }
+
+    public float claimedPitch() {
+        PlaySession play = session;
+        return play == null ? 0 : play.claimedXRot();
+    }
+
+    public void requestWorld() {
+        PlaySession play = session;
+        if (play != null) {
+            play.sendRoomMessage("WORLD");
+        }
     }
 
     public void setRoomCode(String code) {

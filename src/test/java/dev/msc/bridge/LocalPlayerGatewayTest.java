@@ -43,8 +43,11 @@ class LocalPlayerGatewayTest {
         }
     }
 
-    private static FocusTarget target(boolean onlineMode, ClassLoader loader, String serverVersion) {
-        return new FocusTarget("127.0.0.1", 25599, "MscFocusPlayer", "creative", onlineMode, false, true,
+    /** 没开服的本地端口，向系统要一个临时号：钉死在固定号上会被本机真开着的服顶掉。 */
+    private final int deadPort = dev.msc.util.DeadPort.free();
+
+    private FocusTarget target(boolean onlineMode, ClassLoader loader, String serverVersion) {
+        return new FocusTarget("127.0.0.1", deadPort, "MscFocusPlayer", "creative", onlineMode, false, true,
                 serverVersion, loader, null);
     }
 
@@ -111,7 +114,7 @@ class LocalPlayerGatewayTest {
         String result = gateway.attach(target(false, null, "1.21.11-132-c5eb079 (MC: 1.21.11)"));
 
         assertFalse(result.contains("一张包号表都没有"), result);
-        assertTrue(result.contains("未连上 127.0.0.1:25599"), result + " 日志=" + log);
+        assertTrue(result.contains("未连上 127.0.0.1:" + deadPort), result + " 日志=" + log);
         assertTrue(log.stream().anyMatch(line -> line.contains("包号表来源 = 缓存 ")
                 && line.contains("tables-774.tsv")), log.toString());
         assertFalse(gateway.attached());

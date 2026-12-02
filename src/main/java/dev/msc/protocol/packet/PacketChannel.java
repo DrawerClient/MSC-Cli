@@ -1,5 +1,8 @@
 package dev.msc.protocol.packet;
 
+import dev.msc.protocol.crypto.LoginCrypto;
+
+import javax.crypto.Cipher;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -13,11 +16,16 @@ import java.util.zip.Inflater;
 
 /**
  * 一条包帧通道：{@code varint 帧长 + (varint 包号 + 载荷)}；开了压缩，帧长里面再套一层
- * {@code varint 解压后长度 + zlib 数据}。
+ * {@code varint 解压后长度 + zlib 数据}；装了加密，帧长往后整段过 AES。
  *
  * 压缩阈值是服务端在 login 阶段用 set_compression 给的，不是客户端说了算 —— 所以默认关，
  * 读到那个包才 enableCompression()。Paper 默认阈值 256，不实现这一层，登录之后的包就只能
  * 当一坨随机字节读。
+ *
+ * 加密同一理：{@link #enableEncryption(byte[])} 只在客户端把 {@code minecraft:key} 发出去之后调用，
+ * 谁先谁后错一帧，服务端读到的是随机字节，直接断连。装好以后**帧长 varint 也在密文里**，
+ * 这是原版的摆法（{@code AesCipher} 包的是 socket 那两条流，不是包体），
+ * 所以读帧长的那几口也得逐字节解密。
  */
 public final class PacketChannel implements AutoCloseable {
     /** 单个帧的上限：超过就当坏包，免得一个错读把堆吃光。 */
@@ -34,6 +42,12 @@ public final class PacketChannel implements AutoCloseable {
     /** -1 = 没开压缩；否则就是服务端给的阈值。 */
     private int compressionThreshold = -1;
     private String lastFrameHex = "";
+    /** 装加密之后最近一帧解密出来的原文（不含帧长那串 varint），只为把日志说清。 */
+    private String lastPlainFrameHex = "";
+    private String secretHex = "";
+    /** 两条各自有状态的流加密器：CFB8 的反馈寄存器一边一份，共用一把会把两边都搅乱。 */
+    private Cipher sendCipher;
+    private Cipher recvCipher;
     /** 当前帧已经从流里吃掉的字节数：超时发生在这里面 = 半帧，下一口读到的是残包。 */
     private int frameBytesRead;
 
@@ -85,6 +99,31 @@ public final class PacketChannel implements AutoCloseable {
         this.compressionThreshold = threshold;
     }
 
+    /**
+     * 装上 AES/CFB8：{@code secret} 既是密钥也是 IV，与原版 {@code Crypt.createCipher} 同一份摆法。
+     * 调用时机只有一个 —— {@code minecraft:key} 已经发出去、还没读任何后续包。
+     */
+    public void enableEncryption(byte[] secret) throws IOException {
+        this.sendCipher = LoginCrypto.encryptor(secret);
+        this.recvCipher = LoginCrypto.decryptor(secret);
+        this.secretHex = LoginCrypto.hex(secret);
+    }
+
+    /** 通道现在是不是密文。界面那一行「加密 = AES/CFB8 已装」读的就是它。 */
+    public boolean encrypted() {
+        return sendCipher != null;
+    }
+
+    /** 装上的那把共享密钥（hex），只为让日志能和客户端发出去的那一份对上号。 */
+    public String secretHex() {
+        return secretHex;
+    }
+
+    /** 最近一帧解密后的原文（包号 varint 起头）。没装加密就是空串。 */
+    public String lastPlainFrameHex() {
+        return lastPlainFrameHex;
+    }
+
     /** 发一个包：body 是包号之后的载荷，包号与帧长在这里补齐。 */
     public void send(int packetId, PacketBuffer body) throws IOException {
         byte[] payload = framePayload(packetId, body);
@@ -103,7 +142,7 @@ public final class PacketChannel implements AutoCloseable {
             frame.writeVarInt(payload.length);
             frame.writeBytes(payload);
         }
-        out.write(frame.toArray());
+        out.write(encryptIfNeeded(frame.toArray()));
         out.flush();
     }
 
@@ -124,7 +163,9 @@ public final class PacketChannel implements AutoCloseable {
         PacketBuffer frameHead = new PacketBuffer(8);
         frameHead.writeVarInt(length);
         lastFrameHex = frameHead.remainingHex(8) + " + " + PacketBuffer.wrap(raw).remainingHex(96);
-        PacketBuffer payload = PacketBuffer.wrap(raw);
+        byte[] plain = decryptIfNeeded(raw);
+        lastPlainFrameHex = encrypted() ? PacketBuffer.wrap(plain).remainingHex(96) : "";
+        PacketBuffer payload = PacketBuffer.wrap(plain);
         if (compressionThreshold >= 0) {
             int uncompressed = payload.readVarInt();
             byte[] rest = payload.readBytes(payload.readableBytes());
@@ -176,6 +217,7 @@ public final class PacketChannel implements AutoCloseable {
                 throw new EOFException(label + " 在读帧长时连接结束");
             }
             frameBytesRead++;
+            current = decryptByte(current);
             value |= (current & 0x7F) << (seen * 7);
             if ((current & 0x80) == 0) {
                 return value;
@@ -196,6 +238,27 @@ public final class PacketChannel implements AutoCloseable {
             frameBytesRead += read;
         }
         return frame;
+    }
+
+    /** 没装加密就原样出去；装了就把整帧（含帧长 varint）过一遍 CFB8，长度不变。 */
+    private byte[] encryptIfNeeded(byte[] frame) {
+        return sendCipher == null ? frame : sendCipher.update(frame);
+    }
+
+    /** 密文进、明文出；CFB8 逐字节自同步，所以 update 出来的长度和吃进去的一样。 */
+    private byte[] decryptIfNeeded(byte[] frame) {
+        return recvCipher == null ? frame : recvCipher.update(frame);
+    }
+
+    /**
+     * 帧长那几字节也得解密。CFB8 一次喂一字节和一次喂一串出的是同一条密钥流，
+     * 所以这里逐字节走解密器不会把后面的流搞乱。
+     */
+    private int decryptByte(int raw) {
+        if (recvCipher == null) {
+            return raw;
+        }
+        return recvCipher.update(new byte[] {(byte) raw})[0] & 0xFF;
     }
 
     private static byte[] deflate(byte[] raw) {

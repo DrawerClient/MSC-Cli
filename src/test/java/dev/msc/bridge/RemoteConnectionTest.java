@@ -49,9 +49,12 @@ class RemoteConnectionTest {
         }
     }
 
-    /** 没开服的本地端口：走到 socket 那一层的用例只会拿到「拒绝连接」，不会碰到任何真实机器。 */
-    private static RemoteServerEntry deadEntry() {
-        return new RemoteServerEntry("测试用远程条目", "127.0.0.1", 25599);
+    /** 没开服的本地端口，向系统要一个临时号：钉死在固定号上会被本机真开着的服顶掉。 */
+    private final int deadPort = dev.msc.util.DeadPort.free();
+
+    /** 走到 socket 那一层的用例只会拿到「拒绝连接」，不会碰到任何真实机器。 */
+    private RemoteServerEntry deadEntry() {
+        return new RemoteServerEntry("测试用远程条目", "127.0.0.1", deadPort);
     }
 
     /**
@@ -151,22 +154,24 @@ class RemoteConnectionTest {
         String result = connection.join(deadEntry(), status("1.21.11", "Paper", 774), "Tester");
 
         assertFalse(result.contains("没有包号表"), result);
-        assertTrue(result.contains("未连上 127.0.0.1:25599"), result + " 日志=" + log);
+        assertTrue(result.contains("未连上 127.0.0.1:" + deadPort), result + " 日志=" + log);
         assertEquals("未连上", connection.describe());
         assertTrue(log.stream().anyMatch(line -> line.contains("包号表来源 = 缓存 ")
                 && line.contains("tables-774.tsv")), log.toString());
     }
 
-    /** 会话那一行要说「离线、不签名」，并且把正版会话留到 M2 —— 界面不拿它当已登录。 */
+    /** 动手之前先把「这一趟以谁的身份进」说清楚：离线身份就直说没有会话凭据，不含糊成连接失败。 */
     @Test
-    void logsThatTheSessionIsOfflineAndUnsignedBeforeItTriesAnything() {
+    void logsWhichIdentityTheRunUsesBeforeItTriesAnything() {
         List<String> log = new ArrayList<>();
         RemoteConnection connection = new RemoteConnection(log::add);
 
         connection.join(deadEntry(), status("1.21.11", "Paper", 774), "Tester");
 
-        assertTrue(log.stream().anyMatch(line -> line.contains("会话 = 离线")
-                && line.contains("M2")), log.toString());
+        assertTrue(log.stream().anyMatch(line -> line.contains("身份 = 离线身份")
+                && line.contains("无会话凭据")), log.toString());
+        assertEquals("离线身份 Tester（无会话凭据）", connection.identityLine(), log.toString());
+        assertTrue(connection.encryptionLine().startsWith("未加密"), connection.encryptionLine());
         assertTrue(log.stream().anyMatch(line -> line.contains("目标 ")
                 && line.contains("昵称 Tester")), log.toString());
     }

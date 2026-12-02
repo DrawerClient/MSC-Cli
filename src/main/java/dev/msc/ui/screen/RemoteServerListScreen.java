@@ -9,8 +9,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import dev.msc.auth.Identity;
 import dev.msc.bridge.RemoteSessions;
-import dev.msc.config.GlobalSettings;
 import dev.msc.i18n.Lang;
 import dev.msc.protocol.MinecraftVersions;
 import dev.msc.protocol.ProtocolVersion;
@@ -274,7 +274,7 @@ public final class RemoteServerListScreen extends Screen {
             notice(Lang.t("notice.remotelist.reuse"));
             return;
         }
-        notice(sessions.connect(entry, readings.get(entry.id()), GlobalSettings.shared().offlineName()));
+        notice(sessions.connect(entry, readings.get(entry.id()), Identity.fromSettings()));
     }
 
     private void editSelected() {
