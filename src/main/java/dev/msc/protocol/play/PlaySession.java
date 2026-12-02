@@ -98,6 +98,22 @@ public final class PlaySession implements AutoCloseable {
     private int movesSent;
     private int looksSent;
     private int blockChanges;
+    /**
+     * 本次会话的档案钥匙与签名链。没挂钥匙（离线身份、Drawer 身份、或取钥匙失败）就是 null，
+     * 聊天退回无签名那一条路 —— 服务端收不收由它的 {@code enforce-secure-profile} 说，不由这里说。
+     */
+    private dev.msc.protocol.chat.ProfileKey profileKey;
+    private dev.msc.protocol.chat.ChatSigner signer;
+    /** {@code chat_session_update} 发出去几次（正常一次；0 表示挂了钥匙但没公告）。 */
+    private int sessionAnnouncements;
+    /** 发出去的聊天里带签名 / 不带签名各几条。 */
+    private int chatSigned;
+    private int chatUnsigned;
+    /** 服务端回播的 {@code player_chat} 里带签名的条数，以及其中「发送者是我们自己」的最大链上序号。 */
+    private int signedEchoes;
+    private int ownLinkHigh;
+    /** 钥匙挂不上时的原话（网络错误、身份没凭据都记在这里，界面上看得见是哪种）。 */
+    private String keyNote = "未挂档案钥匙（聊天走无签名）";
     /** 服务端用 {@code entity_position_sync} 把本客户端钉回坐标的次数（基准每次跟着换）。 */
     private int selfSyncs;
     private dev.msc.block.BlockChange lastBlockChange;
@@ -219,9 +235,17 @@ public final class PlaySession implements AutoCloseable {
             case "minecraft:disguised_chat" -> record("", PlayWire.readDisguisedChat(body));
             case "minecraft:player_chat" -> {
                 PlayWire.SignedChat chat = PlayWire.readPlayerChat(body);
+                if (chat.signed()) {
+                    signedEchoes++;
+                }
+                if (signer != null && chat.sender().equals(signer.player())) {
+                    ownLinkHigh = Math.max(ownLinkHigh, chat.linkIndex());
+                }
                 record(chat.sender() + " ", chat.message());
-                log.accept("   签名聊天 globalIndex=" + chat.globalIndex() + "，正文之后还有 "
-                        + chat.unparsedBytes() + " 字节（时间戳/salt/已阅清单/未签名副本/过滤器/聊天类型）未解析");
+                log.accept("   聊天 globalIndex=" + chat.globalIndex() + " 链上序号=" + chat.linkIndex()
+                        + (chat.signed() ? " 带签名" : " 无签名（服务端 enforce-secure-profile=false）")
+                        + "，正文之后还有 " + chat.unparsedBytes()
+                        + " 字节（时间戳/salt/已阅清单/未签名副本/过滤器/聊天类型）未解析");
                 PacketBuffer ack = new PacketBuffer(8);
                 PlayWire.writeChatAck(ack, chat.globalIndex());
                 send("chat_ack", ack, "认 offset=" + chat.globalIndex());
@@ -462,12 +486,86 @@ public final class PlaySession implements AutoCloseable {
         return send("client_information", body, "语言=" + locale + " 视距=8");
     }
 
-    /** 发一条聊天（无签名）。服务端接不接由它的 {@code enforce-secure-profile} 说了算。 */
+    /**
+     * 挂上档案钥匙，并从这里起开一条签名链。
+     *
+     * 链的会话号是钥匙自带的那一枚随机 UUID（原版 {@code LocalChatSession.create} 也是
+     * {@code UUID.randomUUID()}，不是玩家 UUID）；玩家 UUID 由服务端从这条连接认出来的身份补上，
+     * 所以挂钥匙时必须告诉它是谁 —— 用 MSC 自己那枚，不能拿服务端 login 包里的实体号凑。
+     */
+    public void profileKey(dev.msc.protocol.chat.ProfileKey key, java.util.UUID player) {
+        this.profileKey = key;
+        this.signer = key == null ? null : new dev.msc.protocol.chat.ChatSigner(player, key);
+        this.keyNote = key == null ? "未挂档案钥匙（聊天走无签名）"
+                : "档案钥匙已挂，未公告（进 play 后调 announceChatSession）";
+    }
+
+    /** 挂钥匙时那句原话：取钥匙失败的原因由连接层写进来。 */
+    public void keyNote(String note) {
+        if (note != null && !note.isBlank()) {
+            this.keyNote = note;
+        }
+    }
+
+    public boolean hasChatKey() {
+        return signer != null;
+    }
+
+    /** 钥匙真发出去了没（挂了钥匙但一条都没公告成功，也是「进不了强制签名的服」）。 */
+    public boolean chatSessionAnnounced() {
+        return sessionAnnouncements > 0;
+    }
+
+    /**
+     * 公告档案钥匙：{@code minecraft:chat_session_update}。服务端拿 Mojang 的 services 公钥验那枚
+     * 钥匙签章，验不过直接踢（{@code multiplayer.disconnect.invalid_public_key_signature}），
+     * 所以签章必须是接口原样回的那 256 字节，MSC 不重签、不改动。
+     *
+     * 原版是「进 play 就发一次，钥匙到 refreshedAfter 再换一把重发」。这里也只在挂了钥匙时发一次。
+     */
+    public boolean announceChatSession() throws IOException {
+        if (signer == null || profileKey == null) {
+            log.accept("   没挂档案钥匙，chat_session_update 不发（" + keyNote + "）");
+            return false;
+        }
+        PacketBuffer body = new PacketBuffer(64 + profileKey.publicKeyDer().length);
+        PlayWire.writeChatSessionUpdate(body, profileKey.sessionId(), profileKey.expiryMillis(),
+                profileKey.publicKeyDer(), profileKey.keySignature());
+        boolean sent = send("chat_session_update", body, "会话 " + profileKey.sessionId()
+                + " 公钥 " + profileKey.publicKeyDer().length + " 字节 签章 "
+                + profileKey.keySignature().length + " 字节 到期 "
+                + java.time.Instant.ofEpochMilli(profileKey.expiryMillis()));
+        if (sent) {
+            sessionAnnouncements++;
+            keyNote = "档案钥匙已公告 - " + profileKey.describe();
+        }
+        return sent;
+    }
+
+    /**
+     * 发一条聊天。挂了钥匙就签（{@code signature} 那一档写 true + 256 字节），没挂就走无签名。
+     * 服务端接不接无签名由它的 {@code enforce-secure-profile} 说了算：接的话只当你是「没档案钥匙的玩家」，
+     * 不接的话回一句 {@code chat.disabled.missingProfileKey} 系统消息，**连接不断**。
+     */
     public boolean sendChat(String message) throws IOException {
-        PacketBuffer body = new PacketBuffer(64 + message.length() * 4);
-        PlayWire.writeUnsignedChat(body, message, System.currentTimeMillis(),
-                ThreadLocalRandom.current().nextLong());
-        boolean sent = send("chat", body, "无签名 \"" + message + '"');
+        long timestampMillis = System.currentTimeMillis();
+        long salt = ThreadLocalRandom.current().nextLong();
+        PacketBuffer body = new PacketBuffer(96 + message.length() * 4);
+        boolean sent;
+        if (signer == null) {
+            PlayWire.writeUnsignedChat(body, message, timestampMillis, salt);
+            sent = send("chat", body, "无签名 \"" + message + '"');
+            if (sent) {
+                chatUnsigned++;
+            }
+        } else {
+            byte[] signature = signer.signChat(message, java.time.Instant.ofEpochMilli(timestampMillis), salt);
+            PlayWire.writeSignedChat(body, message, timestampMillis, salt, signature);
+            sent = send("chat", body, "签名（链上序号 " + (signer.nextIndex() - 1) + "） \"" + message + '"');
+            if (sent) {
+                chatSigned++;
+            }
+        }
         if (sent) {
             chatSent++;
         }
@@ -777,6 +875,23 @@ public final class PlaySession implements AutoCloseable {
         return blockStates.summary(protocol) + " - " + entityTypes.summary(protocol);
     }
 
+    /**
+     * 正版聊天这一侧一行说完：钥匙、公告次数、签名/无签名各发了几条、服务端回播了几条带签名的。
+     * 私钥与公钥正文都不出现（公钥只报指纹），这一行是可以截图外传的。
+     */
+    public String chatKeyLine() {
+        String chain = signer == null ? "" : " 链上到第 " + signer.nextIndex() + " 条"
+                + " 服务端回播带签名 " + signedEchoes + " 条"
+                + (ownLinkHigh == 0 ? "" : "（自己的消息链号见到 " + ownLinkHigh + "）");
+        return keyNote + " - 公告 " + sessionAnnouncements + " 次 - 发签名聊天 " + chatSigned
+                + " 无签名 " + chatUnsigned + chain;
+    }
+
+    /** 签名链走到第几条（没挂钥匙是 -1）。 */
+    public int chatChainIndex() {
+        return signer == null ? -1 : signer.nextIndex();
+    }
+
     /** {@code block_update} 收到并解出坐标与状态号的次数。 */
     public int blockChanges() {
         return blockChanges;
@@ -807,7 +922,7 @@ public final class PlaySession implements AutoCloseable {
     public String describeState() {
         return "收到 " + packetsSeen() + " 个包 - 心跳 见" + keepAliveSeen + "/回" + keepAliveReplied
                 + " - 传送 见" + teleportsSeen + "/认" + teleportsAcked
-                + " - 发聊天 " + chatSent + " - 发命令 " + commandsSent
+                + " - 发聊天 " + chatSent + "（签名 " + chatSigned + "） - 发命令 " + commandsSent
                 + " - 走动 " + movesSent + " - 转头 " + looksSent
                 + " - 实体 在场" + entities.size() + "/见" + entities.spawns()
                 + " - 方块变更 " + blockChanges

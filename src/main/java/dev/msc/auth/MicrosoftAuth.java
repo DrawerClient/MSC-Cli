@@ -27,6 +27,12 @@ public final class MicrosoftAuth {
     private static final String DEVICE_CODE = "https://login.live.com/oauth20_connect.srf";
     private static final String REDIRECT = "https://login.live.com/oauth20_desktop.srf";
     private static final String DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
+    /**
+     * 档案钥匙的去处。路径不是照 wiki 猜的：{@code YggdrasilUserApiService} 的构造里
+     * {@code routeKeyPair = servicesHost + "/player/certificates"}（javap 的 BootstrapMethods 配方），
+     * 而 {@code YggdrasilEnvironment} 把 {@code servicesHost} 定为 {@code https://api.minecraftservices.com}。
+     */
+    private static final String CERTIFICATES = "https://api.minecraftservices.com/player/certificates";
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(20))
             .followRedirects(HttpClient.Redirect.ALWAYS)
@@ -134,6 +140,77 @@ public final class MicrosoftAuth {
         return exchange(accessToken, nextRefresh == null ? refreshToken : nextRefresh, status);
     }
 
+    /**
+     * 取档案钥匙（正版聊天签名用的那把）：{@code POST /player/certificates}，空体、带 Bearer。
+     *
+     * 请求形状照 authlib 的 {@code MinecraftClient.postInternal}（javap）：
+     * {@code Content-Type: application/json; charset=utf-8} + {@code Authorization: Bearer <token>} + 零字节正文。
+     * 回话字段名也从字节码里的 {@code @SerializedName} 抄的：{@code keyPair.privateKey} /
+     * {@code keyPair.publicKey} / {@code publicKeySignatureV2} / {@code expiresAt} / {@code refreshedAfter}
+     * —— 第三项带 {@code V2}，少了它读回来就是空，这是最容易看走眼的一处。
+     *
+     * 私钥只在这一步落地成内存对象，不进日志、不进存档；界面上摆的是指纹与到期。
+     */
+    public static dev.msc.protocol.chat.ProfileKey fetchProfileKey(String accessToken,
+                                                                   Consumer<String> status) throws Exception {
+        if (accessToken == null || accessToken.isBlank()) {
+            throw new IllegalStateException("没有 access token，取不了档案钥匙");
+        }
+        status.accept("正在取档案钥匙（正版聊天签名用）…");
+        String body = postJson(CERTIFICATES, "", accessToken);
+        java.util.Map<String, Object> root;
+        try {
+            root = dev.msc.protocol.Json.readObject(body);
+        } catch (RuntimeException unreadable) {
+            throw new IllegalStateException("档案钥匙回话读不懂：" + unreadable.getMessage()
+                    + " 原文=" + preview(body));
+        }
+        Object pair = root.get("keyPair");
+        if (!(pair instanceof java.util.Map<?, ?> keys)) {
+            throw new IllegalStateException("档案钥匙回话里没有 keyPair 这一项：" + preview(body));
+        }
+        String privateKey = text(keys.get("privateKey"));
+        String publicKey = text(keys.get("publicKey"));
+        String signature = text(root.get("publicKeySignatureV2"));
+        if (signature.isEmpty()) {
+            signature = text(root.get("publicKeySignature"));
+        }
+        if (privateKey.isEmpty() || publicKey.isEmpty() || signature.isEmpty()) {
+            throw new IllegalStateException("档案钥匙回话缺项（私钥" + (privateKey.isEmpty() ? "无" : "有")
+                    + " 公钥" + (publicKey.isEmpty() ? "无" : "有")
+                    + " 签章" + (signature.isEmpty() ? "无" : "有") + "）：" + preview(body));
+        }
+        long expiry = instant(text(root.get("expiresAt")));
+        long refresh = instant(text(root.get("refreshedAfter")));
+        dev.msc.protocol.chat.ProfileKey key = dev.msc.protocol.chat.ProfileKey.fromPem(
+                java.util.UUID.randomUUID(), privateKey, publicKey, signature, expiry,
+                refresh == 0L ? expiry : refresh);
+        status.accept("档案钥匙已取得：" + key.describe());
+        return key;
+    }
+
+    /** 回话里那一格可能是 null，也可能不是字符串；不是字符串就当没这一项，不拿 {@code toString()} 凑。 */
+    private static String text(Object value) {
+        return value instanceof String found ? found : "";
+    }
+
+    /** Mojang 给的是 ISO-8601（带 Z 或带偏移）；读不出来当 0，让调用方自己决定拿什么兜底。 */
+    private static long instant(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return 0L;
+        }
+        String value = raw.trim();
+        try {
+            return java.time.Instant.parse(value).toEpochMilli();
+        } catch (java.time.format.DateTimeParseException notInstant) {
+            try {
+                return java.time.OffsetDateTime.parse(value).toInstant().toEpochMilli();
+            } catch (java.time.format.DateTimeParseException stillBad) {
+                return 0L;
+            }
+        }
+    }
+
     /** 走 XBL → XSTS → Minecraft → 档案。 */
     private static Profile exchange(String accessToken, String refreshToken, Consumer<String> status)
             throws Exception {
@@ -223,6 +300,23 @@ public final class MicrosoftAuth {
                 .timeout(Duration.ofSeconds(40))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
+                .header("User-Agent", "MSC (minecraft-server-client)")
+                .POST(HttpRequest.BodyPublishers.ofString(json))
+                .build();
+        return send(request);
+    }
+
+    /**
+     * 带 Bearer 的 POST，请求头照 authlib {@code MinecraftClient.postInternal}：
+     * {@code application/json; charset=utf-8} + {@code Authorization: Bearer <token>}。
+     * XBL/XSTS 那两步不吃 Bearer，所以单独开这一条，不动已经跑通的老路。
+     */
+    private static String postJson(String url, String json, String bearer) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(40))
+                .header("Content-Type", "application/json; charset=utf-8")
+                .header("Accept", "application/json")
+                .header("Authorization", "Bearer " + bearer)
                 .header("User-Agent", "MSC (minecraft-server-client)")
                 .POST(HttpRequest.BodyPublishers.ofString(json))
                 .build();

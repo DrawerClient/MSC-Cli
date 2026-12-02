@@ -1,8 +1,11 @@
 package dev.msc.protocol;
 
 import com.sun.net.httpserver.HttpServer;
+import dev.msc.protocol.chat.ChatSigner;
+import dev.msc.protocol.chat.ProfileKey;
 import dev.msc.protocol.crypto.LoginCrypto;
 import dev.msc.protocol.packet.PacketBuffer;
+import dev.msc.protocol.play.PlaySession;
 import org.junit.jupiter.api.Test;
 
 import javax.crypto.Cipher;
@@ -18,8 +21,12 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -47,6 +54,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * 会话服务器换成回环上的假 Yggdrasil，断言的是「客户端拿去 join 的那串 serverId」与
  * 服务端用同一份输入算出来的一致 —— 差一个字符，真服上就只有 Failed to verify username! 那句。
+ *
+ * 最后一趟接着走 play（发侧 chat=0x8、chat_session_update=0x9）：验的是「服务端按协议解出帧、
+ * 拿公告里的公钥对重建载荷验签能过」，不是 MSC 自己的写法和读法互相对称。
  */
 class OnlineLoginHandshakeTest {
     private static final int CB_DISCONNECT = 0x0;
@@ -64,6 +74,9 @@ class OnlineLoginHandshakeTest {
     private static final int SB_CLIENT_INFORMATION = 0x0;
     private static final int SB_CONFIGURATION_COOKIE_RESPONSE = 0x1;
     private static final int SB_FINISH_CONFIGURATION = 0x3;
+    /** play 阶段发侧：chat_session_update=0x9、chat=0x8（协议 774 实测表 build-out/protocol-ids.txt）。 */
+    private static final int SB_CHAT_SESSION_UPDATE = 0x9;
+    private static final int SB_CHAT = 0x8;
     /** 故意填非空，好验客户端确实把 challenge 原样 RSA 了回去。 */
     private static final byte[] CHALLENGE = new byte[] {(byte) 0x9f, 0x01, 0x7e, (byte) 0xc3};
     /** 阈值压到很小，让握手后半程同时背上压缩与加密两层。 */
@@ -193,8 +206,102 @@ class OnlineLoginHandshakeTest {
         }
     }
 
-    // ------------------------------------------------------------------ 假服务端
+    /**
+     * 端到端跑一遍「档案钥匙 + 消息签名」：走真的加密握手进 play，挂一把 MSC 自造的 RSA-2048 钥匙，
+     * 发 {@code chat_session_update} 和两条签名聊天；测试这侧的服务端按协议的读法解帧，再拿公告里带出去的
+     * 公钥对**重建的载荷**验签 —— 这正是 enforce-secure-profile 服务端做的三步。
+     *
+     * 假服务端不验钥匙签章：那枚章本应由 Mojang 的 services 私钥盖，MSC 拿不到，测试里用档案钥匙自己
+     * 顶一下，只为凑出 256 字节。签章盖在哪一串上由 {@code ChatSignerTest} 单独盯。
+     *
+     * 这一趟最要紧的是时间戳：线上写**毫秒**，签进摘要的是**秒**。写反了服务端不报错，只会验签不过，
+     * 所以由测试自己按协议算一遍，而不是信 MSC 的写法和读法一对称就对。
+     */
+    @Test
+    void announcesProfileKeyAndSignsChatOnTheEncryptedChannel() throws Exception {
+        UUID profile = UUID.randomUUID();
+        AtomicReference<String> joinBody = new AtomicReference<>();
+        HttpServer yggdrasil = startFakeSessionServer(joinBody);
+        Facts facts = new Facts();
+        facts.capturePlay = true;
+        ServerSocket listener = openListener();
+        KeyPair loginKeyPair = keyPair();
+        Thread server = new Thread(() -> serve(listener, loginKeyPair, profile, facts, false));
+        server.setDaemon(true);
+        server.start();
 
+        long expiry = System.currentTimeMillis() + 60 * 60 * 1000L;
+        KeyPair profileKeyPair = profileKeyPair();
+        byte[] publicDer = profileKeyPair.getPublic().getEncoded();
+        ProfileKey key = new ProfileKey(UUID.randomUUID(), profileKeyPair.getPrivate(), publicDer,
+                servicesKeySignature(profileKeyPair, profile, expiry, publicDer), expiry,
+                System.currentTimeMillis() + 5 * 60 * 1000L);
+
+        ClientSession session = ClientSession.drawer("MSC 测试员", profile, "token-abcdef",
+                "http://127.0.0.1:" + yggdrasil.getAddress().getPort());
+        List<String> lines = new ArrayList<>();
+        ProtocolClient client = ProtocolClient.connect("127.0.0.1", listener.getLocalPort(), 774, session,
+                "MSC", tables(), lines::add);
+        try {
+            assertTrue(client.inPlay(), "没进 play，原话：" + client.stopReason() + " 日志 " + lines);
+            assertTrue(client.encrypted(), "聊天要走的这一趟必须是密文通道");
+
+            PlaySession play = client.toPlay(lines::add);
+            play.profileKey(key, profile);
+            assertTrue(play.hasChatKey());
+            assertTrue(play.announceChatSession(), "chat_session_update 没发出去，日志 " + lines);
+            assertTrue(play.sendChat("第一条"), "第一条聊天没发出去，日志 " + lines);
+            assertTrue(play.sendChat("第二条"), "第二条聊天没发出去，日志 " + lines);
+            assertTrue(play.chatSessionAnnounced());
+            assertEquals(2, play.chatChainIndex(), "链上序号该走到 2（发出去 0、1 两枚）");
+
+            server.join(5_000);
+            assertNull(facts.failure.get(), "假服务端那侧就错了：" + facts.failure.get() + " 日志 " + lines);
+            assertEquals(2, facts.chatBodies.size(), "没读到两帧 chat");
+            assertNotNull(joinBody.get());
+
+            PacketBuffer update = PacketBuffer.wrap(facts.sessionUpdate.get());
+            assertEquals(key.sessionId(), update.readUuid(),
+                    "公告的会话号不是钥匙自带的那一枚随机 UUID（原版 LocalChatSession 用 randomUUID，不是玩家号）");
+            assertEquals(expiry, update.readLong(), "到期时间线上是毫秒");
+            byte[] announced = update.readBytes(update.readVarInt());
+            assertArrayEquals(publicDer, announced, "公告出去的公钥 DER 和挂上的不是一份");
+            assertEquals(ProfileKey.SIGNATURE_BYTES, update.readBytes(update.readVarInt()).length,
+                    "钥匙签章按 256 字节原样带出去");
+            assertEquals(0, update.readableBytes(), "公告帧还剩字节，字段序多半多写了");
+
+            PublicKey publicSide = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(announced));
+            String[] sent = {"第一条", "第二条"};
+            for (int i = 0; i < sent.length; i++) {
+                PacketBuffer chat = PacketBuffer.wrap(facts.chatBodies.get(i));
+                String message = chat.readString();
+                long timestampMillis = chat.readLong();
+                long salt = chat.readLong();
+                assertTrue(chat.readBoolean(), "挂了钥匙，第 " + i + " 帧的 signature 档该是 true");
+                byte[] signature = chat.readBytes(ProfileKey.SIGNATURE_BYTES);
+                assertEquals(sent[i], message);
+                assertEquals(5, chat.readableBytes(), "正文之后该剩 varint 条数 + 3 字节位图 + 1 字节校验");
+                assertEquals(0, chat.readVarInt(), "已阅条数");
+                assertArrayEquals(new byte[3], chat.readBytes(3), "已阅位图全 0：MSC 这一版不跟踪已阅");
+                assertArrayEquals(new byte[] {0}, chat.readBytes(1), "校验位填 0，服务端按 IGNORE_CHECKSUM 放过");
+                assertEquals(0, chat.readableBytes());
+
+                byte[] payload = ChatSigner.chatPayload(profile, key.sessionId(), i, salt,
+                        Math.floorDiv(timestampMillis, 1000L), message, List.of());
+                Signature verifier = Signature.getInstance(ProfileKey.SIGNING_ALGORITHM);
+                verifier.initVerify(publicSide);
+                verifier.update(payload);
+                assertTrue(verifier.verify(signature), "第 " + i + " 条按协议重建后验签不过——"
+                        + "真服上收到的是 chat.disabled.invalid_signature 那句系统消息（连接不断）");
+            }
+        } finally {
+            client.close();
+            yggdrasil.stop(0);
+            listener.close();
+        }
+    }
+
+    // ------------------------------------------------------------------ 假服务端
     private static final class Facts {
         final AtomicReference<String> name = new AtomicReference<>();
         final AtomicReference<UUID> uuid = new AtomicReference<>();
@@ -208,6 +315,10 @@ class OnlineLoginHandshakeTest {
         volatile Integer viewDistance;
         volatile Boolean sawConfigurationCookieResponse;
         volatile Boolean sawConfigurationAck;
+        /** 打开后服务端在 configuration 收尾之后继续读 play 的钥匙公告与聊天帧。 */
+        volatile boolean capturePlay;
+        final AtomicReference<byte[]> sessionUpdate = new AtomicReference<>();
+        final List<byte[]> chatBodies = new ArrayList<>();
     }
 
     private ServerSocket openListener() throws IOException {
@@ -297,6 +408,13 @@ class OnlineLoginHandshakeTest {
             wire.send(finish.toArray());
 
             facts.sawConfigurationAck = wire.expect(SB_FINISH_CONFIGURATION).id() == SB_FINISH_CONFIGURATION;
+
+            if (facts.capturePlay) {
+                // 这一趟的 play 帧由测试自己触发（不跑 pump），服务端照协议把两帧读出来交给断言
+                facts.sessionUpdate.set(wire.expect(SB_CHAT_SESSION_UPDATE).body());
+                facts.chatBodies.add(wire.expect(SB_CHAT).body());
+                facts.chatBodies.add(wire.expect(SB_CHAT).body());
+            }
         } catch (Throwable failure) {
             facts.failure.set(failure.getClass().getSimpleName() + ": " + failure.getMessage());
         }
@@ -419,6 +537,8 @@ class OnlineLoginHandshakeTest {
         tables.put("configuration", "SERVERBOUND", SB_CLIENT_INFORMATION, "minecraft:client_information");
         tables.put("configuration", "SERVERBOUND", SB_CONFIGURATION_COOKIE_RESPONSE, "minecraft:cookie_response");
         tables.put("configuration", "SERVERBOUND", SB_FINISH_CONFIGURATION, "minecraft:finish_configuration");
+        tables.put("game", "SERVERBOUND", SB_CHAT, "minecraft:chat");
+        tables.put("game", "SERVERBOUND", SB_CHAT_SESSION_UPDATE, "minecraft:chat_session_update");
         return tables;
     }
 
@@ -439,6 +559,22 @@ class OnlineLoginHandshakeTest {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
         generator.initialize(1024);
         return generator.generateKeyPair();
+    }
+
+    /** 档案钥匙是 RSA-2048（{@code Crypt.SIGNING_ALGORITHM} = SHA256withRSA），握手那把 1024 位的不通用。 */
+    private static KeyPair profileKeyPair() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        return generator.generateKeyPair();
+    }
+
+    /** 顶一下 Mojang 的 services 私钥：章盖在 {@code uuid16 + 到期毫秒 + 公钥 DER} 上，出来正好 256 字节。 */
+    private static byte[] servicesKeySignature(KeyPair pair, UUID player, long expiryMillis, byte[] publicDer)
+            throws Exception {
+        Signature signer = Signature.getInstance(ProfileKey.SIGNING_ALGORITHM);
+        signer.initSign(pair.getPrivate());
+        signer.update(ProfileKey.mojangPayload(player, expiryMillis, publicDer));
+        return signer.sign();
     }
 
     private static byte[] rsa(KeyPair keyPair, int mode, byte[] data) throws Exception {

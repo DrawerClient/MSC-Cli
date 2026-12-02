@@ -80,6 +80,7 @@ public final class RemoteTelemetryScreen extends Screen {
     private String targetLine = "";
     private String identityLine = "";
     private String encryptionLine = "";
+    private String keyLine = "";
     private String positionLine = "";
     private String latencyLine = "";
     private String sessionLine = "";
@@ -211,6 +212,7 @@ public final class RemoteTelemetryScreen extends Screen {
         targetLine = connection.targetLine();
         identityLine = connection.identityLine();
         encryptionLine = connection.encryptionLine();
+        keyLine = connection.chatKeyLine();
         positionLine = connection.positionLine();
         latencyLine = connection.latencyLine();
         sessionLine = connection.sessionLine();
@@ -226,23 +228,26 @@ public final class RemoteTelemetryScreen extends Screen {
         renderDirtBackground(graphics);
 
         graphics.textCentered(Lang.t("remotetelemetry.title"), width / 2, 12, 8, UiColors.WHITE, true);
-        graphics.textCentered(Lang.t("remotetelemetry.state", stateLine), width / 2, 26, 8, UiColors.HINT, false);
-        graphics.textCentered(Lang.t("remotetelemetry.target", targetLine), width / 2, 36, 8, UiColors.LOG_TEXT,
+        graphics.textCentered(Lang.t("remotetelemetry.state", stateLine), width / 2, 24, 8, UiColors.HINT, false);
+        graphics.textCentered(Lang.t("remotetelemetry.target", targetLine), width / 2, 33, 8, UiColors.LOG_TEXT,
                 false);
-        graphics.textCentered(Lang.t("remotetelemetry.identity", identityLine), width / 2, 46, 8, UiColors.DIM,
+        graphics.textCentered(Lang.t("remotetelemetry.identity", identityLine), width / 2, 42, 8, UiColors.DIM,
                 false);
         // 加密那一行按语义上色：装上 AES 才是绿，其余（未加密、公钥读不出、会话服务器不认）都是进不了在线服的红
-        graphics.textCentered(Lang.t("remotetelemetry.encryption", encryptionLine), width / 2, 56, 8,
+        graphics.textCentered(Lang.t("remotetelemetry.encryption", encryptionLine), width / 2, 51, 8,
                 encryptionLine.startsWith("AES") ? UiColors.GREEN : UiColors.WARNING, false);
-        graphics.textCentered(Lang.t("remotetelemetry.position", positionLine), width / 2, 66, 8, UiColors.DIM,
+        // 档案钥匙按语义上色：公告过才算绿（能签名字进强制签名的服），取不到/没公告都是黄
+        graphics.textCentered(Lang.t("remotetelemetry.chatkey", keyLine), width / 2, 60, 8,
+                connection.chatKeyAnnounced() ? UiColors.GREEN : UiColors.WARNING, false);
+        graphics.textCentered(Lang.t("remotetelemetry.position", positionLine), width / 2, 69, 8, UiColors.DIM,
                 false);
-        graphics.textCentered(Lang.t("remotetelemetry.latency", latencyLine), width / 2, 76, 8, UiColors.DIM,
+        graphics.textCentered(Lang.t("remotetelemetry.latency", latencyLine), width / 2, 78, 8, UiColors.DIM,
                 false);
-        graphics.textCentered(Lang.t("remotetelemetry.session", sessionLine), width / 2, 86, 8, UiColors.DIMMER,
+        graphics.textCentered(Lang.t("remotetelemetry.session", sessionLine), width / 2, 87, 8, UiColors.DIMMER,
                 false);
         graphics.textCentered(Lang.t("remotetelemetry.entity", entityLine), width / 2, 96, 8, UiColors.DIMMER,
                 false);
-        graphics.textCentered(Lang.t("remotetelemetry.block", blockLine), width / 2, 106, 8, UiColors.DIMMER,
+        graphics.textCentered(Lang.t("remotetelemetry.block", blockLine), width / 2, 105, 8, UiColors.DIMMER,
                 false);
 
         int bottom = height - BODY_BOTTOM_OFFSET;

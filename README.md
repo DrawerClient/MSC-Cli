@@ -816,7 +816,8 @@ Mojang 官方制品，素材与代码都动过。版权声明管「不许分发�
   `sessionserver.mojang.com/session/minecraft/join`；把已有的 `auth/MicrosoftAuth` token 接进协议。
 - 失败原因逐条照实：无会话 / 服务端要求加密 / token 过期 / 公钥校验不过。
 - 这一阶段不做签名链，`player_chat` 尾巴那 38 字节继续照实报「未解」；服务端在强制签名的服上怎么对待
-  自己发的话，读数原样摆出来，不圆。**签名排在 M2 之后要做**（用户 2026-11-05：「暂时不考虑」，不是放弃）。
+  自己发的话，读数原样摆出来，不圆。**签名排在 M2 之后要做**（用户 2026-11-05：「暂时不考虑」，不是放弃）
+  —— **已做到**，见下面「档案钥匙与消息签名实测（2026-12-02）」一节。
 - 验收：先连一台 `online-mode=true` 的本机服拿 `login_success`；公网服由用户指定地址，MSC 不自行碰陌生主机。
   （**已达成**：`login_success` 的现名是 `login_finished`，下面 2026-12-02 那条验收记录就是它。）
 
@@ -885,7 +886,10 @@ java @build-out/online-accept/cp.arg "-javaagent:%USERPROFILE%/.msc/authlib-inje
   `Failed to update secure chat state for mscprobe: 'Chat disabled due to missing profile public key.
   Please try reconnecting.'`，MSC 这边收到的就是那条红字系统消息
   `聊天[2] [translate:chat.disabled.missingProfileKey]` —— 这句没翻译、原样摆出，正是「提前说清的三条风险」
-  第 3 条预言的那个「连上了但话没送达」中间态。**下一刀是 profile key + 消息签名**，不是区块渲染。
+  第 3 条预言的那个「连上了但话没送达」中间态。**下一刀是 profile key + 消息签名**，不是区块渲染
+  （代码那一刀已落地，见「档案钥匙与消息签名实测（2026-12-02）」；这条红字在这台验收服上的反应
+  **没有重跑**——它要的钥匙签章来自那台服认得的 services 私钥，一次性 Drawer 账号那侧我没造过钥匙签发链，
+  所以只当协议层自证过，不说它已经把这条红字消掉了）。
 - 两处规矩照实：`eula=true` 由这次验收在临时目录里自己写上（项目规矩是 EULA 只能人工接受，
   同一版 Paper 在 `E:/MSC/server/eula.txt` 早已人工接受过）；服务端 classpath 复用本机已经下好的
   `server/libraries`，验收过程没有下载任何东西。
@@ -1018,6 +1022,61 @@ java @build-out/online-accept/cp.arg "-javaagent:%USERPROFILE%/.msc/authlib-inje
   `entity_event`（52 包）、`set_equipment`（29 包）、区块 palette、`ItemStack`。
 - `219` 条单测全绿（`EntityTest` 18、`PlayWireTest` 33、`BlockStatesTest` 7、`EntityTypeNamesTest` 4）。
 
+## 档案钥匙与消息签名实测（2026-12-02，正版协议的下一刀）
+
+M2 验收量出来的那条边界（红字 `chat.disabled.missingProfileKey`）现在补上了：`dev.msc.protocol.chat`
+= 档案钥匙 + 签名链，`auth/MicrosoftAuth.fetchProfileKey` = 取钥匙的那次 HTTPS。形状仍是
+`server/versions/1.21.11/paper-1.21.11.jar` 与 `server/libraries/com/mojang/authlib/7.0.61/*.jar`
+现量（`javap -p -c`，字符串常量在 `BootstrapMethods` 里就得 `-v`），两路独立量法逐字节一致。
+
+- **算法是 RSA-2048 / SHA256withRSA，不是 Ed25519**。`net.minecraft.util.Crypt` 里
+  `SIGNING_ALGORITHM = "SHA256withRSA"`、`SIGNATURE_BYTES = 256`，整个 `net/minecraft/**` 搜不到
+  `Ed25519` 的字符串——1.21.11 早已把 1.19~1.19.3 那一段 Ed25519 换回 RSA。按记忆写 Ed25519 就是白写。
+- **取钥匙**：`POST https://api.minecraftservices.com/player/certificates`，**空 body**，头是
+  `Authorization: Bearer <access token>` + `Content-Type: application/json; charset=utf-8`
+  （根地址与头都来自 authlib 7.0.61：`YggdrasilEnvironment` 的生产 servicesHost 和
+  `MinecraftClient.postInternal` 的字节码）。回话取 `keyPair.privateKey`（PKCS#8）、
+  `keyPair.publicKey`（X.509，RSA-2048 实测 294 字节 DER）、`publicKeySignatureV2`
+  （缺它才回落 `publicKeySignature`）、`expiresAt`、`refreshedAfter`。两种写法都吃：接口可能回带
+  PEM 头尾，也可能回一整行裸 base64——**按行剔**（整行以 `-` 开头才丢），只剔 `-` 字符会把
+  `BEGIN`/`END` 留在 base64 里，解出来是坏 DER。
+- **Mojang 的章盖在哪**：`uuid16 + 到期毫秒8 + 公钥 DER`（大端，共 24 + DER 长度），章本身 256 字节。
+  MSC 原样带上 wire，不重签也重签不了——重签等于伪造。
+- **消息签名的载荷**（`ChatSigner.chatPayload`，10 段，大端）：
+  `版本4(=1) | 发送者uuid16 | 会话uuid16 | 链上序号4 | salt8 | 时间戳8 | 正文长度4 | utf8 | 已阅条数4 | N×256`。
+  `SignatureUpdater$Output` 本身就是 `java.security.Signature`，所以**没有**额外的前缀/加盐框。
+- **两个最容易写错的坑，都由 jar 定**：
+  1. **摘要里是秒，线上是毫秒**。`Instant.writeAsSeconds` 进载荷，`PacketBuffer.writeInstant`
+     （8 字节毫秒）进帧。写反了服务端不报「格式错」，只报验签不过——界面上永远看不出为什么。
+  2. **签名段是 `bool + 固定 256 字节`，没有长度前缀**（`MessageSignature` 的形状）；
+     已阅清单在帧里是 `varint offset + 3 字节位图（20 位）+ 1 字节校验`，与它在摘要里那
+     `varint 条数 + N×256` **不是一串字节**。
+- **已阅跟踪没做**，发的是 offset=0 / 位图全 0 / 校验 0（服务端 `IGNORE_CHECKSUM = 0` 放过）。
+  但它不是「以后补个写帧就行」：摘要里那 4 字节条数参与签名，改成真跟踪要连载荷一起改，
+  老消息的签名对新载荷就不再成立——所以这一版**如实签空清单**，把条数写死在 0。
+- **`chat_session_update` 帧**：`会话uuid16 | 到期毫秒8 | varint + X.509 DER | varint + 签章`。
+  服务端拿 Mojang 的公钥验那枚签章，验不过直接踢：`multiplayer.disconnect.invalid_public_key_signature`、
+  `expired_public_key`（钥匙过期后有 8 小时宽限）。
+- **被拒的表现是系统消息，不是掉线**：`chat.disabled.missingProfileKey` / `chain_broken` /
+  `invalid_signature` / `out_of_order_chat` 都走系统聊天通道。所以「连上了但话没送达」这个中间态
+  只能在读数里看得出来——这正是下面那行读数的用途。
+- **接线**：`RemoteConnection.attachChatKey` 分三条老实话（没凭据 / 凭据不是正版 / 取钥匙失败，
+  失败原因带响应体摘要，但**不含 token**）；公告与聊天都从**泵线程**发出——同一条 AES/CFB8 流状态
+  只能单写，`join()` 里发就等于插队。签名链的会话号是钥匙自带的那枚随机 UUID
+  （原版 `LocalChatSession.create` 也是 `UUID.randomUUID()`），玩家 UUID 另算。
+- **读数**：遥测页新增一行「档案钥匙 - …」，报算法/公钥指纹/到期/公告次数/签名与无签名各发了几条/
+  服务端回播到自己消息的最大链号——私钥与公钥正文都不出现，指纹是 DER 的 SHA-256 前 4 字节。
+  上色按 `chatKeyAnnounced()` 这枚布尔走，不按中文文案匹配。
+- **签名命令仍未做**：`chat_command_signed` 要 brigadier 解析树（`SignableCommand.of(ParseResults)` 的
+  逐参数签名，且不带 `brigadier:` 前缀），不是「把命令串签一下」。现在发的命令走无签名那一条，
+  强制签名的服上会被拒——照实摆着，不猜形状。
+- 验证：`ChatSignerTest` 12 条（含一条用 node 独立算出的 74 字节 golden hex、一条真 RSA-2048 签完
+  再按同一串字节验过、时间戳不回退、会话号 ≠ 玩家号、拒 RSA-1024）、`PlayWireTest` 加 3 条
+  （签名帧只多 256 字节、长度不对整帧不写、公告帧逐字节 hex）、`OnlineLoginHandshakeTest` 加 1 条
+  **端到端**：真加密压缩通道上公告 + 连发两条签名聊天，假服务端按协议解帧、拿公告里的公钥对
+  重建载荷验签通过（密钥签章那环用档案钥匙顶一下——Mojang 的私钥 MSC 不可能有，这一环不在本地验）。
+  `./gradlew test` = **235 条全绿**（原 219 + 本刀 16）。
+
 ## 记下来的未来项
 
 - **可更改热键绑定**：仿原版「控制」页，键位能改、能落盘；现在 `KeysSettingsScreen` 只是只读清单。
@@ -1025,9 +1084,9 @@ java @build-out/online-accept/cp.arg "-javaagent:%USERPROFILE%/.msc/authlib-inje
 
 ## 正版登录（规划，1 与 3 并行）
 
-- **1 正路**：Microsoft 设备码 → Xbox Live（XBL/XSTS）→ `api.minecraftservices.com` 拿 profile/access token → 协议加密握手（服务端 RSA 公钥加密共享密钥，AES/CFB8）→ `sessionserver.mojang.com/session/minecraft/join` → 在线服。需要新增 `dev.msc.auth` 与 `PacketChannel` 的加密切换；聊天签名（`enforce-secure-profile`）另算。
+- **1 正路**：Microsoft 设备码 → Xbox Live（XBL/XSTS）→ `api.minecraftservices.com` 拿 profile/access token → 协议加密握手（服务端 RSA 公钥加密共享密钥，AES/CFB8）→ `sessionserver.mojang.com/session/minecraft/join` → 在线服。需要新增 `dev.msc.auth` 与 `PacketChannel` 的加密切换；聊天签名（`enforce-secure-profile`）另算 —— **已算过**（profile key + 消息签名，见「档案钥匙与消息签名实测」一节）。
 - **3 本机豁免（调试后门）**：ASM agent 在 `ServerLoginPacketListenerImpl` 的 hello 分支上，对 `127.0.0.1/::1` 且 `-Dmsc.online.bypassLoopback=true` 时跳过加密与会话校验，直接按离线 profile 完成登录。默认关、只认 loopback、日志大声；它不替代 1，只是让「本机在线服」能调试。
-- 未做：聊天签名链、皮肤上传/披风、token 刷新之外的账号管理。
+- 未做：签名命令（要 brigadier 解析树）、已阅清单跟踪、皮肤上传/披风、token 刷新之外的账号管理。
 
 ## 里程碑
 

@@ -77,6 +77,8 @@ public final class RemoteConnection {
 
     private volatile ProtocolClient client;
     private volatile PlaySession session;
+    /** 档案钥匙那一行：取钥匙发生在 {@link #session} 公布之前，先自己留一份，界面任何时候都读得到。 */
+    private volatile String chatKeyNote;
     private volatile RemoteServerEntry entry;
     private volatile String roomPayload = "";
     private volatile String roomCode = "";
@@ -207,6 +209,7 @@ public final class RemoteConnection {
         }
 
         PlaySession play = connected.toPlay(line -> log("[远程-play] " + line));
+        attachChatKey(play, identity);
         client = connected;
         session = play;
         play.setRoomMessageListener(payload -> {
@@ -238,6 +241,48 @@ public final class RemoteConnection {
                 + " 本端端口=" + play.localPort() + " 维度=" + play.login().dimension());
         return state + "，心跳由 msc-remote-player 线程回（进 play 耗时 "
                 + (System.currentTimeMillis() - startedAt) + "ms）";
+    }
+
+    /**
+     * 给这条会话挂上正版档案钥匙（聊天签名用）。
+     *
+     * 三种身份只有正版那一条有钥匙可取：
+     * <ul>
+     *   <li>离线身份没有凭据，取不了，也不该取；</li>
+     *   <li>Drawer 身份的钥匙要由签发该身份的会话服务器出（authlib 那一套是 {@code servicesHost +
+     *       /player/certificates}），MSC 自带的 Drawer API 还没实现这一条路，照实说；</li>
+     *   <li>正版身份拿 access token 去 {@code api.minecraftservices.com} 换 —— 这台主机是正版流程自己的
+     *       主机，不是陌生服务器。</li>
+     * </ul>
+     * 取失败不影响连接：只是聊不了需要强制签名的服务器，日志与界面都会说清是哪一种。
+     */
+    private void attachChatKey(PlaySession play, dev.msc.protocol.ClientSession identity) {
+        if (!identity.online()) {
+            play.keyNote("身份无会话凭据（" + identity.kind() + "），取不了档案钥匙 - 聊天走无签名");
+            logKey(play);
+            return;
+        }
+        if (!dev.msc.protocol.ClientSession.MICROSOFT.equals(identity.kind())) {
+            play.keyNote(identity.kind() + " 身份的档案钥匙要由该身份的会话服务器签发，MSC 侧未实现 - 聊天走无签名");
+            logKey(play);
+            return;
+        }
+        try {
+            dev.msc.protocol.chat.ProfileKey key = dev.msc.auth.MicrosoftAuth.fetchProfileKey(
+                    identity.accessToken(), line -> log("[远程-钥匙] " + line));
+            play.profileKey(key, identity.uuid());
+            logKey(play);
+        } catch (Throwable failure) {
+            play.keyNote("档案钥匙未取得：" + failure.getClass().getSimpleName() + ": "
+                    + failure.getMessage() + " - 聊天走无签名");
+            logKey(play);
+        }
+    }
+
+    /** 钥匙那一行既进日志，也留一份给 {@link #chatKeyLine()}——这一刻 {@link #session} 还没公布。 */
+    private void logKey(PlaySession play) {
+        chatKeyNote = play.chatKeyLine();
+        log("[远程-钥匙] " + chatKeyNote);
     }
 
     /**
@@ -280,6 +325,7 @@ public final class RemoteConnection {
         }
         client = null;
         session = null;
+        chatKeyNote = null;
         worker = null;
         state = "已断开";
         return "远程客户端已断开（断开前：" + last + "）";
@@ -459,6 +505,24 @@ public final class RemoteConnection {
         return play.lastBlockChangeLine() + " - " + play.tableSummary();
     }
 
+    /**
+     * 正版聊天那一行：档案钥匙有没有取到、公告了几次、签名发了几条。
+     * 私钥与公钥正文都不出现（公钥只报指纹），这行是可以贴出去的。
+     */
+    public String chatKeyLine() {
+        PlaySession play = session;
+        if (play == null) {
+            return chatKeyNote == null ? "未连接，无档案钥匙" : chatKeyNote;
+        }
+        return play.chatKeyLine();
+    }
+
+    /** 钥匙公告成功了没 —— 界面那一行的颜色靠这个布尔，不靠读中文文案。 */
+    public boolean chatKeyAnnounced() {
+        PlaySession play = session;
+        return play != null && play.chatSessionAnnounced();
+    }
+
     // ------------------------------------------------------------------ 动作
 
     /** 以这个玩家的身份发一条命令（不带前导斜杠）。返回的是「排没排上」，不是「服务端认不认」。 */
@@ -518,6 +582,10 @@ public final class RemoteConnection {
     private void pump(PlaySession play) {
         try {
             play.sendClientInformation("zh-cn");
+            if (play.hasChatKey()) {
+                // 原版也是进 play 就把档案钥匙公告一次；放在这里是为了让所有写入都出自这一条线程
+                play.announceChatSession();
+            }
             while (running && play.isConnected()) {
                 Job job = pending.poll();
                 if (job != null) {

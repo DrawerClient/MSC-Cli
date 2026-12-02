@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -141,6 +142,80 @@ class PlayWireTest {
         assertEquals(3, read.readBytes(3).length, "位图宽度 = (20+7)/8 = 3");
         assertEquals(0, read.readByte());
         assertEquals(0, read.readableBytes(), "写完正好见底，没多也没少");
+    }
+
+    /**
+     * 同一包带签名写法：只多「签名段 = true + 256 字节裸签名」，别的一个字节都不动。
+     * {@code ServerboundChatPacket} 读的是 {@code readNullable(MessageSignature::read)}，
+     * 而 {@code MessageSignature.read} 是定长 256、不带长度前缀 —— 多写一枚 varint 就整包错位。
+     */
+    @Test
+    void signedChatOnlyFlipsTheSignatureFlagAndAdds256Bytes() {
+        byte[] signature = new byte[256];
+        for (int index = 0; index < signature.length; index++) {
+            signature[index] = (byte) index;
+        }
+        PacketBuffer unsigned = new PacketBuffer(400);
+        PlayWire.writeUnsignedChat(unsigned, "hi", 1_700_000_000_000L, 0x0102030405060708L);
+        PacketBuffer signed = new PacketBuffer(400);
+        PlayWire.writeSignedChat(signed, "hi", 1_700_000_000_000L, 0x0102030405060708L, signature);
+
+        byte[] plain = unsigned.toArray();
+        byte[] withSignature = signed.toArray();
+        // 那枚 bool 两边都有（false/true 各占一字节），多的只有 256 字节签名本身
+        assertEquals(plain.length + 256, withSignature.length, "无签名那包 25 字节，带签名就是 281 字节");
+        assertEquals(25, plain.length);
+
+        PacketBuffer read = rewind(signed);
+        assertEquals("hi", read.readString());
+        assertEquals(1_700_000_000_000L, read.readLong(), "线上时间戳是毫秒");
+        assertEquals(0x0102030405060708L, read.readLong());
+        assertTrue(read.readBoolean(), "签名段是 true");
+        byte[] back = read.readBytes(256);
+        assertEquals(256, back.length);
+        assertEquals(0, java.util.Arrays.compareUnsigned(signature, back));
+        assertEquals(0, read.readVarInt());
+        assertEquals(3, read.readBytes(3).length);
+        assertEquals(0, read.readByte());
+        assertEquals(0, read.readableBytes());
+    }
+
+    /** 签名长度不对就不写：宁可抛，也别把半截签名塞进线上让服务端验一枚错位的摘要。 */
+    @Test
+    void signedChatRejectsAWrongLengthSignature() {
+        PacketBuffer buffer = new PacketBuffer(400);
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                () -> PlayWire.writeSignedChat(buffer, "hi", 1_700_000_000_000L, 1L, new byte[64]));
+        assertTrue(failure.getMessage().contains("64"), failure.getMessage());
+        assertEquals(0, buffer.toArray().length, "抛之前不该已经写出去半包");
+    }
+
+    /**
+     * {@code minecraft:chat_session_update}：会话 UUID + 到期毫秒 + varint 长公钥 + varint 长签章。
+     * 顺序照 {@code RemoteChatSession$Data.write → ProfilePublicKey$Data.write}，
+     * 里面**没有**玩家 UUID、也没有私钥 —— 少写或多写一段，服务端都会把它当畸形包。
+     */
+    @Test
+    void chatSessionUpdateIsUuidExpiryKeyThenSignature() {
+        UUID session = UUID.fromString("00112233-4455-6677-8899-aabbccddeeff");
+        byte[] der = {(byte) 0x30, (byte) 0x82, 0x01, 0x22};
+        byte[] keySignature = {0x0a, 0x0b, 0x0c};
+        PacketBuffer buffer = new PacketBuffer(64);
+        PlayWire.writeChatSessionUpdate(buffer, session, 1_700_000_999_000L, der, keySignature);
+
+        assertEquals("00112233445566778899aabbccddeeff"
+                + String.format("%016x", 1_700_000_999_000L)
+                + "04" + "30820122"
+                + "03" + "0a0b0c", hex(buffer));
+
+        PacketBuffer read = rewind(buffer);
+        assertEquals(session, read.readUuid());
+        assertEquals(1_700_000_999_000L, read.readLong());
+        assertEquals(4, read.readVarInt());
+        assertEquals("30820122", hex(read.readBytes(4)));
+        assertEquals(3, read.readVarInt());
+        assertEquals("0a0b0c", hex(read.readBytes(3)));
+        assertEquals(0, read.readableBytes());
     }
 
     /** {@code minecraft:client_information} 的字段序照 {@code ClientInformation.write}。 */

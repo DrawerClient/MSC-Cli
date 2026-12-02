@@ -76,8 +76,16 @@ public final class PlayWire {
     public record Chat(String text, boolean overlay) {
     }
 
-    /** {@code minecraft:player_chat}：签名消息。正文在服务端发的 utf 字段里，尾巴上还有未解析的字节。 */
-    public record SignedChat(int globalIndex, UUID sender, String message, int unparsedBytes) {
+    /**
+     * {@code minecraft:player_chat}：签名消息。
+     *
+     * {@code globalIndex} 是服务端自己那个累加号（{@code chat_ack} 的 offset 数的是它），
+     * {@code linkIndex} 才是发送者签名链里的 {@code SignedMessageLink.index}；
+     * {@code signed} 为假表示服务端收到的是无签名消息（{@code enforce-secure-profile=false} 才可能发生）。
+     * 正文在服务端发的 utf 字段里，尾巴上还有未解析的字节。
+     */
+    public record SignedChat(int globalIndex, UUID sender, int linkIndex, boolean signed,
+                             String message, int unparsedBytes) {
     }
 
     /**
@@ -216,13 +224,14 @@ public final class PlayWire {
     public static SignedChat readPlayerChat(PacketBuffer body) {
         int globalIndex = body.readVarInt();
         UUID sender = body.readUuid();
-        body.readVarInt();
-        if (body.readBoolean()) {
+        int linkIndex = body.readVarInt();
+        boolean signed = body.readBoolean();
+        if (signed) {
             body.readBytes(SIGNATURE_BYTES);
         }
         String message = body.readString();
         int left = body.readableBytes();
-        return new SignedChat(globalIndex, sender, message, left);
+        return new SignedChat(globalIndex, sender, linkIndex, signed, message, left);
     }
 
     /** {@code minecraft:player_abilities} 的第一字节是标志位；飞与不飞从这里能看出来。 */
@@ -429,13 +438,62 @@ public final class PlayWire {
      * 服务端要不要接受无签名，由 {@code enforce-secure-profile} 决定，不由这段代码决定。
      */
     public static void writeUnsignedChat(PacketBuffer body, String message, long timestampMillis, long salt) {
+        writeChat(body, message, timestampMillis, salt, null);
+    }
+
+    /**
+     * 带签名的聊天：与无签名只差 {@code signature} 那一档写 {@code true} 再跟 {@code 256} 字节
+     * （{@code ServerboundChatPacket} 读的是 {@code readNullable(MessageSignature.STREAM_CODEC)}，
+     * {@code MessageSignature.read/write} 是定长 256 字节、没有长度前缀）。
+     *
+     * 签的是 {@link dev.msc.protocol.chat.ChatSigner} 那串字节：里面的时间戳用**秒**，
+     * 这一包线上写的是**毫秒**（{@code FriendlyByteBuf.writeInstant} = {@code writeLong(epochMilli)}）。
+     * 两者必须来自同一个 {@code Instant}，否则服务端验签必失败。
+     */
+    public static void writeSignedChat(PacketBuffer body, String message, long timestampMillis, long salt,
+                                       byte[] signature) {
+        if (signature.length != dev.msc.protocol.chat.ProfileKey.SIGNATURE_BYTES) {
+            throw new IllegalArgumentException("签名 " + signature.length + " 字节，线上只写 "
+                    + dev.msc.protocol.chat.ProfileKey.SIGNATURE_BYTES + " 字节");
+        }
+        writeChat(body, message, timestampMillis, salt, signature);
+    }
+
+    private static void writeChat(PacketBuffer body, String message, long timestampMillis, long salt,
+                                  byte[] signature) {
         body.writeString(message);
         body.writeLong(timestampMillis);
         body.writeLong(salt);
-        body.writeBoolean(false);
+        body.writeBoolean(signature != null);
+        if (signature != null) {
+            body.writeBytes(signature);
+        }
         body.writeVarInt(0);
         body.writeBytes(new byte[(LAST_SEEN_BITS + 7) / 8]);
         body.writeByte(0);
+    }
+
+    /**
+     * {@code minecraft:chat_session_update}：把本次会话的档案钥匙公告给服务端。
+     *
+     * 顺序照 {@code ServerboundChatSessionUpdatePacket → RemoteChatSession$Data.write →
+     * ProfilePublicKey$Data.write}（javap，1.21.11），一共四段：
+     * {@code uuid(会话号) + long(到期毫秒) + varint+X.509 DER 公钥 + varint+Mojang 的钥匙签章}。
+     * 没有别的字段 —— 玩家 UUID 不在这一包里（服务端知道你是谁），
+     * 私钥更不上线（它只用来签 {@code chat}）。
+     *
+     * 1.21.11 的 login 阶段**没有** {@code login_key_exchange}（{@code build-out/protocol-ids.txt}
+     * 里 login 上行只有 hello/key/custom_query_answer/login_acknowledged/cookie_response），
+     * 所以公告钥匙只剩这一条路。
+     */
+    public static void writeChatSessionUpdate(PacketBuffer body, java.util.UUID sessionId, long expiryMillis,
+                                             byte[] publicKeyDer, byte[] keySignature) {
+        body.writeUuid(sessionId);
+        body.writeLong(expiryMillis);
+        body.writeVarInt(publicKeyDer.length);
+        body.writeBytes(publicKeyDer);
+        body.writeVarInt(keySignature.length);
+        body.writeBytes(keySignature);
     }
 
     /**
