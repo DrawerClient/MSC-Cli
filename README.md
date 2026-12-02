@@ -1064,6 +1064,15 @@ M2 验收量出来的那条边界（红字 `chat.disabled.missingProfileKey`）�
   失败原因带响应体摘要，但**不含 token**）；公告与聊天都从**泵线程**发出——同一条 AES/CFB8 流状态
   只能单写，`join()` 里发就等于插队。签名链的会话号是钥匙自带的那枚随机 UUID
   （原版 `LocalChatSession.create` 也是 `UUID.randomUUID()`），玩家 UUID 另算。
+- **Drawer / authlib-injector 身份故意不取钥匙，这条是量出来的，不是「没实现」**：本机
+  `authlib-injector-1.2.7.jar` 的 `ProfileKeyFilter.canHandle("api.minecraftservices.com")` +
+  `handle(..., "/player/certificates", POST)` 直接回 `makeDummyResponse()` —— 现生成一把 RSA-2048、
+  `expiresAt = now+48h`、`refreshedAfter = now+36h`，而 `publicKeySignature` 与
+  `publicKeySignatureV2` **写死 `"AA=="`（1 字节）**；同时 `YggdrasilKeyTransformUnit` 把服务端的
+  services 公钥换成 injector 自己那把。也就是说那枚章对任何公钥都验不出 256 字节的 SHA256withRSA，
+  公告上去就是 `invalid_public_key_signature` 一句踢线 —— 比不公告（聊天退回无签名）更糟。
+  `ProfileKey.fromPem` 坚持「签章必须 256 字节」正是拦这个，`ChatSignerTest` 里那条
+  `rejectsAWrongLengthKeySignature` 注着同一份证据。
 - **换钥匙 = 另起一条链**，这一条也是从字节码读出来的，不是推的：`ServerGamePacketListenerImpl
   .handleChatSessionUpdate` 验过签章调 `resetPlayerChatState(session)`，那里把
   `signedMessageDecoder` 整个换成 `session.createMessageDecoder(playerUUID)`；客户端侧

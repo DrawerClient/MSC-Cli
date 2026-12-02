@@ -260,8 +260,13 @@ public final class RemoteConnection {
      * 三种身份只有正版那一条有钥匙可取：
      * <ul>
      *   <li>离线身份没有凭据，取不了，也不该取；</li>
-     *   <li>Drawer 身份的钥匙要由签发该身份的会话服务器出（authlib 那一套是 {@code servicesHost +
-     *       /player/certificates}），MSC 自带的 Drawer API 还没实现这一条路，照实说；</li>
+     *   <li>Drawer 身份<strong>不是「还没实现」</strong>：本机那套 authlib-injector 1.2.7 的
+     *       {@code ProfileKeyFilter} 对 {@code POST api.minecraftservices.com/player/certificates}
+     *       回的是自己现生成的 dummy 钥匙，{@code publicKeySignature} 写死 {@code "AA=="}（1 字节），
+     *       而 {@code YggdrasilKeyTransformUnit} 又给服务端换上了 injector 自己的 services 公钥——
+     *       那枚章对任何公钥都验不出 RSA-2048 签名，公告出去就是
+     *       {@code multiplayer.disconnect.invalid_public_key_signature} 一句踢线。
+     *       退回无签名比递一把必被拒的钥匙好；</li>
      *   <li>正版身份拿 access token 去 {@code api.minecraftservices.com} 换 —— 这台主机是正版流程自己的
      *       主机，不是陌生服务器。</li>
      * </ul>
@@ -275,7 +280,8 @@ public final class RemoteConnection {
             return;
         }
         if (!dev.msc.protocol.ClientSession.MICROSOFT.equals(identity.kind())) {
-            play.keyNote(identity.kind() + " 身份的档案钥匙要由该身份的会话服务器签发，MSC 侧未实现 - 聊天走无签名");
+            play.keyNote(identity.kind() + " 身份的钥匙由其会话服务器签发，authlib-injector 那侧回的是 "
+                    + "1 字节 dummy 签章、公告必被拒 - 聊天走无签名");
             logKey(play);
             return;
         }

@@ -144,7 +144,16 @@ class ChatSignerTest {
         assertTrue(failure.getMessage().contains("RSA-1024"), failure.getMessage());
     }
 
-    /** 签章不是 256 字节就直接拒绝，别把「肯定验不过的公告」发上线。 */
+    /**
+     * 签章不是 256 字节就直接拒绝，别把「肯定验不过的公告」发上线。
+     *
+     * 这条不是假想：本机那套 authlib-injector 1.2.7 的 {@code ProfileKeyFilter} 回的就是
+     * {@code publicKeySignature = "AA=="}（1 字节的 dummy，{@code javap} 现量），
+     * 而 {@code YggdrasilKeyTransformUnit} 又给服务端换上了一把 injector 自己的 services 公钥——
+     * 那枚 1 字节的章按任何公钥都验不出 RSA-2048 签名。递上去的下场是
+     * {@code multiplayer.disconnect.invalid_public_key_signature} 一句踢线，
+     * 比不递（只是聊天退回无签名）更糟。
+     */
     @Test
     void rejectsAWrongLengthKeySignature() throws Exception {
         KeyPair pair = rsa2048();
@@ -152,7 +161,7 @@ class ChatSignerTest {
         String privatePem = java.util.Base64.getEncoder().encodeToString(pair.getPrivate().getEncoded());
         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                 () -> ProfileKey.fromPem(SESSION, privatePem, publicPem, "AA", 1L, 1L));
-        assertTrue(failure.getMessage().contains("2"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("256"), failure.getMessage());
     }
 
     /** PEM 带不带 {@code -----} 头尾、base64 里有没有换行，都吃进去解成同一条 DER。 */
