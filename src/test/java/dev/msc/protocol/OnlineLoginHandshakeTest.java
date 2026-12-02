@@ -207,9 +207,13 @@ class OnlineLoginHandshakeTest {
     }
 
     /**
-     * 端到端跑一遍「档案钥匙 + 消息签名」：走真的加密握手进 play，挂一把 MSC 自造的 RSA-2048 钥匙，
-     * 发 {@code chat_session_update} 和两条签名聊天；测试这侧的服务端按协议的读法解帧，再拿公告里带出去的
-     * 公钥对**重建的载荷**验签 —— 这正是 enforce-secure-profile 服务端做的三步。
+     * 端到端跑一遍「档案钥匙 + 消息签名 + 换钥匙」：走真的加密握手进 play，挂一把 MSC 自造的 RSA-2048
+     * 钥匙，发 {@code chat_session_update} 和两条签名聊天，再换一把到期更晚的重公告、发第三条；
+     * 测试这侧的服务端按协议的读法解帧，再拿公告里带出去的公钥对**重建的载荷**验签
+     * —— 这正是 enforce-secure-profile 服务端做的三步。
+     *
+     * 换钥匙那一段盯的是语义而不是「能跑」：新链的序号必须回到 0（服务端
+     * {@code resetPlayerChatState} 会整个换掉 decoder），到期时间更早的那把必须被拒且**一帧都不发**。
      *
      * 假服务端不验钥匙签章：那枚章本应由 Mojang 的 services 私钥盖，MSC 拿不到，测试里用档案钥匙自己
      * 顶一下，只为凑出 256 字节。签章盖在哪一串上由 {@code ChatSignerTest} 单独盯。
@@ -224,18 +228,20 @@ class OnlineLoginHandshakeTest {
         HttpServer yggdrasil = startFakeSessionServer(joinBody);
         Facts facts = new Facts();
         facts.capturePlay = true;
+        facts.expectSessionUpdates = 2;
+        facts.expectChats = 3;
         ServerSocket listener = openListener();
         KeyPair loginKeyPair = keyPair();
         Thread server = new Thread(() -> serve(listener, loginKeyPair, profile, facts, false));
         server.setDaemon(true);
         server.start();
 
-        long expiry = System.currentTimeMillis() + 60 * 60 * 1000L;
-        KeyPair profileKeyPair = profileKeyPair();
-        byte[] publicDer = profileKeyPair.getPublic().getEncoded();
-        ProfileKey key = new ProfileKey(UUID.randomUUID(), profileKeyPair.getPrivate(), publicDer,
-                servicesKeySignature(profileKeyPair, profile, expiry, publicDer), expiry,
-                System.currentTimeMillis() + 5 * 60 * 1000L);
+        long hour = 60 * 60 * 1000L;
+        long firstExpiry = System.currentTimeMillis() + hour;
+        ProfileKey first = profileKey(profile, firstExpiry);
+        /** 到期时间比现用的还早：服务端会按 {@code expired_public_key} 踢线，MSC 不该换。 */
+        ProfileKey expiredSooner = profileKey(profile, firstExpiry - hour / 2);
+        ProfileKey second = profileKey(profile, firstExpiry + hour);
 
         ClientSession session = ClientSession.drawer("MSC 测试员", profile, "token-abcdef",
                 "http://127.0.0.1:" + yggdrasil.getAddress().getPort());
@@ -247,58 +253,93 @@ class OnlineLoginHandshakeTest {
             assertTrue(client.encrypted(), "聊天要走的这一趟必须是密文通道");
 
             PlaySession play = client.toPlay(lines::add);
-            play.profileKey(key, profile);
+            play.profileKey(first, profile);
             assertTrue(play.hasChatKey());
             assertTrue(play.announceChatSession(), "chat_session_update 没发出去，日志 " + lines);
             assertTrue(play.sendChat("第一条"), "第一条聊天没发出去，日志 " + lines);
             assertTrue(play.sendChat("第二条"), "第二条聊天没发出去，日志 " + lines);
             assertTrue(play.chatSessionAnnounced());
             assertEquals(2, play.chatChainIndex(), "链上序号该走到 2（发出去 0、1 两枚）");
+            assertTrue(play.chatKeyValid(), "公告过又没到期，这把该算可用");
+
+            // 到期时间往前的那把必须拒：服务端 handleChatSessionUpdate 里
+            // newData.expiresAt().isBefore(old.expiresAt()) 就是 expired_public_key 一句踢线；
+            // 拒掉的同时一帧都不能多发
+            assertTrue(!play.rotateChatKey(expiredSooner), "到期更早的钥匙不该换进来");
+            assertEquals(0, play.chatKeyRotations(), "被拒的轮换不该计数");
+            assertTrue(play.rotateChatKey(second), "换成到期更晚的钥匙应当成功并重新公告，日志 " + lines);
+            assertTrue(play.sendChat("换钥匙后第三条"), "换钥匙后第三条没发出去，日志 " + lines);
+            assertEquals(1, play.chatChainIndex(),
+                    "换钥匙是另起一条链：SignedMessageChain 的 nextLink 回到 root，第一条用序号 0");
+            assertEquals(1, play.chatKeyRotations());
 
             server.join(5_000);
             assertNull(facts.failure.get(), "假服务端那侧就错了：" + facts.failure.get() + " 日志 " + lines);
-            assertEquals(2, facts.chatBodies.size(), "没读到两帧 chat");
+            assertEquals(3, facts.chatBodies.size(), "没读到三帧 chat");
             assertNotNull(joinBody.get());
 
-            PacketBuffer update = PacketBuffer.wrap(facts.sessionUpdate.get());
-            assertEquals(key.sessionId(), update.readUuid(),
-                    "公告的会话号不是钥匙自带的那一枚随机 UUID（原版 LocalChatSession 用 randomUUID，不是玩家号）");
-            assertEquals(expiry, update.readLong(), "到期时间线上是毫秒");
-            byte[] announced = update.readBytes(update.readVarInt());
-            assertArrayEquals(publicDer, announced, "公告出去的公钥 DER 和挂上的不是一份");
-            assertEquals(ProfileKey.SIGNATURE_BYTES, update.readBytes(update.readVarInt()).length,
-                    "钥匙签章按 256 字节原样带出去");
-            assertEquals(0, update.readableBytes(), "公告帧还剩字节，字段序多半多写了");
-
-            PublicKey publicSide = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(announced));
-            String[] sent = {"第一条", "第二条"};
-            for (int i = 0; i < sent.length; i++) {
-                PacketBuffer chat = PacketBuffer.wrap(facts.chatBodies.get(i));
-                String message = chat.readString();
-                long timestampMillis = chat.readLong();
-                long salt = chat.readLong();
-                assertTrue(chat.readBoolean(), "挂了钥匙，第 " + i + " 帧的 signature 档该是 true");
-                byte[] signature = chat.readBytes(ProfileKey.SIGNATURE_BYTES);
-                assertEquals(sent[i], message);
-                assertEquals(5, chat.readableBytes(), "正文之后该剩 varint 条数 + 3 字节位图 + 1 字节校验");
-                assertEquals(0, chat.readVarInt(), "已阅条数");
-                assertArrayEquals(new byte[3], chat.readBytes(3), "已阅位图全 0：MSC 这一版不跟踪已阅");
-                assertArrayEquals(new byte[] {0}, chat.readBytes(1), "校验位填 0，服务端按 IGNORE_CHECKSUM 放过");
-                assertEquals(0, chat.readableBytes());
-
-                byte[] payload = ChatSigner.chatPayload(profile, key.sessionId(), i, salt,
-                        Math.floorDiv(timestampMillis, 1000L), message, List.of());
-                Signature verifier = Signature.getInstance(ProfileKey.SIGNING_ALGORITHM);
-                verifier.initVerify(publicSide);
-                verifier.update(payload);
-                assertTrue(verifier.verify(signature), "第 " + i + " 条按协议重建后验签不过——"
-                        + "真服上收到的是 chat.disabled.invalid_signature 那句系统消息（连接不断）");
-            }
+            assertSessionUpdate(facts.sessionUpdates.get(0), first, firstExpiry);
+            assertSessionUpdate(facts.sessionUpdates.get(1), second, firstExpiry + hour);
+            assertSignedChat(facts.chatBodies.get(0), first, profile, 0, "第一条");
+            assertSignedChat(facts.chatBodies.get(1), first, profile, 1, "第二条");
+            assertSignedChat(facts.chatBodies.get(2), second, profile, 0, "换钥匙后第三条");
         } finally {
             client.close();
             yggdrasil.stop(0);
             listener.close();
         }
+    }
+
+    /** 造一把像 {@code /player/certificates} 回话那样的钥匙：RSA-2048、会话号随机、签章 256 字节。 */
+    private static ProfileKey profileKey(UUID player, long expiryMillis) throws Exception {
+        KeyPair pair = profileKeyPair();
+        byte[] der = pair.getPublic().getEncoded();
+        return new ProfileKey(UUID.randomUUID(), pair.getPrivate(), der,
+                servicesKeySignature(pair, player, expiryMillis, der), expiryMillis, expiryMillis);
+    }
+
+    /** 按服务端的读法解一枚 {@code chat_session_update}：多一字节少一字节都算错。 */
+    private static void assertSessionUpdate(byte[] frame, ProfileKey key, long expectedExpiryMillis) {
+        PacketBuffer update = PacketBuffer.wrap(frame);
+        assertEquals(key.sessionId(), update.readUuid(),
+                "公告的会话号不是钥匙自带的那一枚随机 UUID（原版 LocalChatSession 用 randomUUID，不是玩家号）");
+        assertEquals(expectedExpiryMillis, update.readLong(), "到期时间线上是毫秒");
+        byte[] announced = update.readBytes(update.readVarInt());
+        assertArrayEquals(key.publicKeyDer(), announced, "公告出去的公钥 DER 和挂上的不是一份");
+        assertEquals(ProfileKey.SIGNATURE_BYTES, update.readBytes(update.readVarInt()).length,
+                "钥匙签章按 256 字节原样带出去");
+        assertEquals(0, update.readableBytes(), "公告帧还剩字节，字段序多半多写了");
+    }
+
+    /**
+     * 服务端那侧的验签：解帧 → 按协议重建载荷（摘要里是**秒**，帧上是毫秒）→ 拿这把钥匙的公钥验
+     * 帧上那 256 字节。{@code linkIndex} 由调用方给，用来盯「换钥匙等于另起一条链」。
+     */
+    private static void assertSignedChat(byte[] frame, ProfileKey key, UUID sender, int linkIndex,
+                                         String expectedMessage) throws Exception {
+        PacketBuffer chat = PacketBuffer.wrap(frame);
+        String message = chat.readString();
+        long timestampMillis = chat.readLong();
+        long salt = chat.readLong();
+        assertEquals(expectedMessage, message);
+        assertTrue(chat.readBoolean(), "「" + message + "」这一帧的 signature 档该是 true");
+        byte[] signature = chat.readBytes(ProfileKey.SIGNATURE_BYTES);
+        assertEquals(5, chat.readableBytes(), "正文之后该剩 varint 条数 + 3 字节位图 + 1 字节校验");
+        assertEquals(0, chat.readVarInt(), "已阅条数");
+        assertArrayEquals(new byte[3], chat.readBytes(3), "已阅位图全 0：MSC 这一版不跟踪已阅");
+        assertArrayEquals(new byte[] {0}, chat.readBytes(1), "校验位填 0，服务端按 IGNORE_CHECKSUM 放过");
+        assertEquals(0, chat.readableBytes());
+
+        PublicKey publicSide = KeyFactory.getInstance("RSA").generatePublic(
+                new X509EncodedKeySpec(key.publicKeyDer()));
+        byte[] payload = ChatSigner.chatPayload(sender, key.sessionId(), linkIndex, salt,
+                Math.floorDiv(timestampMillis, 1000L), message, List.of());
+        Signature verifier = Signature.getInstance(ProfileKey.SIGNING_ALGORITHM);
+        verifier.initVerify(publicSide);
+        verifier.update(payload);
+        assertTrue(verifier.verify(signature), "序号 " + linkIndex + " 的「" + message + "」重建后验签不过——"
+                + "会话 " + key.sessionId() + " 时间戳 " + timestampMillis + "；"
+                + "真服上收到的那句是 chat.disabled.invalid_signature（系统消息，连接不断）");
     }
 
     // ------------------------------------------------------------------ 假服务端
@@ -317,7 +358,9 @@ class OnlineLoginHandshakeTest {
         volatile Boolean sawConfigurationAck;
         /** 打开后服务端在 configuration 收尾之后继续读 play 的钥匙公告与聊天帧。 */
         volatile boolean capturePlay;
-        final AtomicReference<byte[]> sessionUpdate = new AtomicReference<>();
+        volatile int expectSessionUpdates = 1;
+        volatile int expectChats = 2;
+        final List<byte[]> sessionUpdates = new ArrayList<>();
         final List<byte[]> chatBodies = new ArrayList<>();
     }
 
@@ -410,10 +453,19 @@ class OnlineLoginHandshakeTest {
             facts.sawConfigurationAck = wire.expect(SB_FINISH_CONFIGURATION).id() == SB_FINISH_CONFIGURATION;
 
             if (facts.capturePlay) {
-                // 这一趟的 play 帧由测试自己触发（不跑 pump），服务端照协议把两帧读出来交给断言
-                facts.sessionUpdate.set(wire.expect(SB_CHAT_SESSION_UPDATE).body());
-                facts.chatBodies.add(wire.expect(SB_CHAT).body());
-                facts.chatBodies.add(wire.expect(SB_CHAT).body());
+                // 这一趟的 play 帧由测试自己触发（不跑 pump），服务端照协议把每一帧分门别类收走；
+                // 按包号分拣而不是按顺序 expect，是因为换钥匙时公告与聊天本来就是交错着发的
+                while (facts.sessionUpdates.size() < facts.expectSessionUpdates
+                        || facts.chatBodies.size() < facts.expectChats) {
+                    Wire.Payload frame = wire.read();
+                    if (frame.id() == SB_CHAT_SESSION_UPDATE) {
+                        facts.sessionUpdates.add(frame.body());
+                    } else if (frame.id() == SB_CHAT) {
+                        facts.chatBodies.add(frame.body());
+                    } else {
+                        throw new IOException("play 侧收到意外的包号 0x" + Integer.toHexString(frame.id()));
+                    }
+                }
             }
         } catch (Throwable failure) {
             facts.failure.set(failure.getClass().getSimpleName() + ": " + failure.getMessage());

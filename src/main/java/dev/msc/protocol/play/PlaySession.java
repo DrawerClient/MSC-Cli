@@ -106,6 +106,8 @@ public final class PlaySession implements AutoCloseable {
     private dev.msc.protocol.chat.ChatSigner signer;
     /** {@code chat_session_update} 发出去几次（正常一次；0 表示挂了钥匙但没公告）。 */
     private int sessionAnnouncements;
+    /** 中途换过几次钥匙（每次换都另起一条链、另公告一次）。 */
+    private int keyRotations;
     /** 发出去的聊天里带签名 / 不带签名各几条。 */
     private int chatSigned;
     private int chatUnsigned;
@@ -543,6 +545,57 @@ public final class PlaySession implements AutoCloseable {
     }
 
     /**
+     * 换一把档案钥匙并立刻重新公告 —— {@code ProfileKey.dueRefresh()} 到点时由连接层叫。
+     *
+     * 换钥匙在协议上是**另起一条链**，不是「接着旧链往下签」：服务端 {@code handleChatSessionUpdate}
+     * 验过签章就调 {@code resetPlayerChatState}，那里把 {@code signedMessageDecoder} 整个换成
+     * {@code session.createMessageDecoder(playerUUID)}；客户端侧原版是 {@code LocalChatSession.create}
+     * 拿 {@code UUID.randomUUID()} 当会话号，{@code SignedMessageChain} 的 {@code nextLink} 回到
+     * {@code SignedMessageLink.root}（序号 0）、{@code lastTimeStamp} 回到 {@code Instant.EPOCH}。
+     * 所以这里必须新建 signer，不能把旧 signer 换个钥匙接着用。
+     *
+     * 新钥匙的到期时间若早于手上这把，服务端直接踢（字节码是
+     * {@code newData.expiresAt().isBefore(old.expiresAt())} → {@code expired_public_key}）：
+     * 这种轮换 MSC 不做，照实报一句。
+     */
+    public boolean rotateChatKey(dev.msc.protocol.chat.ProfileKey next) throws IOException {
+        if (next == null) {
+            return false;
+        }
+        if (signer == null) {
+            log.accept("   手上没有签名链：轮换钥匙得先 profileKey(钥匙, 玩家号) 挂一把，此包不发");
+            return false;
+        }
+        java.util.UUID player = signer.player();
+        if (profileKey != null && next.expiryMillis() < profileKey.expiryMillis()) {
+            String refused = "新钥匙到期时间（" + java.time.Instant.ofEpochMilli(next.expiryMillis())
+                    + "）早于现用的这把（" + java.time.Instant.ofEpochMilli(profileKey.expiryMillis())
+                    + "），服务端按 expired_public_key 踢线 - 不换";
+            log.accept("   " + refused);
+            keyNote = refused;
+            return false;
+        }
+        keyRotations++;
+        profileKey(next, player);
+        return announceChatSession();
+    }
+
+    /** 手上这把钥匙（没挂是 null），连接层用它判断「到点该重新取一把」。 */
+    public dev.msc.protocol.chat.ProfileKey currentProfileKey() {
+        return profileKey;
+    }
+
+    /** 钥匙公告过且没过期 —— 界面上那行绿不绿看这个，不看文案。 */
+    public boolean chatKeyValid() {
+        return profileKey != null && sessionAnnouncements > 0 && !profileKey.expired();
+    }
+
+    /** 换过几次钥匙。 */
+    public int chatKeyRotations() {
+        return keyRotations;
+    }
+
+    /**
      * 发一条聊天。挂了钥匙就签（{@code signature} 那一档写 true + 256 字节），没挂就走无签名。
      * 服务端接不接无签名由它的 {@code enforce-secure-profile} 说了算：接的话只当你是「没档案钥匙的玩家」，
      * 不接的话回一句 {@code chat.disabled.missingProfileKey} 系统消息，**连接不断**。
@@ -883,7 +936,10 @@ public final class PlaySession implements AutoCloseable {
         String chain = signer == null ? "" : " 链上到第 " + signer.nextIndex() + " 条"
                 + " 服务端回播带签名 " + signedEchoes + " 条"
                 + (ownLinkHigh == 0 ? "" : "（自己的消息链号见到 " + ownLinkHigh + "）");
-        return keyNote + " - 公告 " + sessionAnnouncements + " 次 - 发签名聊天 " + chatSigned
+        return keyNote + " - 公告 " + sessionAnnouncements + " 次"
+                + (keyRotations == 0 ? "" : "（换钥匙 " + keyRotations + " 次）")
+                + (profileKey == null || !profileKey.expired() ? "" : " 已过期")
+                + " - 发签名聊天 " + chatSigned
                 + " 无签名 " + chatUnsigned + chain;
     }
 

@@ -58,6 +58,10 @@ public final class RemoteConnection {
     private static final int STATUS_TIMEOUT_MS = 4_000;
     /** 进 play 后等第一枚 {@code login} 包的时间上限：等不到状态行就只能说「未读到」。 */
     private static final int LOGIN_WAIT_MS = 2_000;
+    /** 档案钥匙看门线程多久看一眼到没到点：钥匙按小时计，30 秒一次足够，也不占着 HTTPS 线程不放。 */
+    private static final int KEY_WATCH_MS = 30_000;
+    /** 重取钥匙失败后的退避：旧钥匙还在服务端的宽限期内，不必每 30 秒去撞一次接口。 */
+    private static final int KEY_RETRY_MS = 300_000;
     /** 1.20.2 才引入 configuration 阶段；更早的版本连服状态机是另一条路，MSC 没覆盖。 */
     static final int FIRST_CONFIGURATION_PROTOCOL = 764;
     /** 报给服务端的品牌，和焦点客户端同一个词：远程机器上的日志才认得出是 MSC。 */
@@ -79,6 +83,13 @@ public final class RemoteConnection {
     private volatile PlaySession session;
     /** 档案钥匙那一行：取钥匙发生在 {@link #session} 公布之前，先自己留一份，界面任何时候都读得到。 */
     private volatile String chatKeyNote;
+    /**
+     * {@code ProfileKey.dueRefresh()} 到点后由看门线程取回来的新钥匙。
+     * 换进会话这一步**只在泵线程做**：同一条 AES/CFB8 流状态只能有一个写字节的人。
+     */
+    private volatile dev.msc.protocol.chat.ProfileKey pendingChatKey;
+    /** 本次连接用的身份 —— 看门线程重新取钥匙要它的 access token。 */
+    private volatile dev.msc.protocol.ClientSession chatIdentity;
     private volatile RemoteServerEntry entry;
     private volatile String roomPayload = "";
     private volatile String roomCode = "";
@@ -257,6 +268,7 @@ public final class RemoteConnection {
      * 取失败不影响连接：只是聊不了需要强制签名的服务器，日志与界面都会说清是哪一种。
      */
     private void attachChatKey(PlaySession play, dev.msc.protocol.ClientSession identity) {
+        chatIdentity = identity;
         if (!identity.online()) {
             play.keyNote("身份无会话凭据（" + identity.kind() + "），取不了档案钥匙 - 聊天走无签名");
             logKey(play);
@@ -283,6 +295,52 @@ public final class RemoteConnection {
     private void logKey(PlaySession play) {
         chatKeyNote = play.chatKeyLine();
         log("[远程-钥匙] " + chatKeyNote);
+    }
+
+    /**
+     * 档案钥匙的看门线程：只负责**去取**新钥匙。取一次是一回阻塞的 HTTPS，放在泵线程上会把收包一起
+     * 卡住（心跳、传送确认都排在那一条上），所以取回来只塞进 {@link #pendingChatKey}，
+     * 换进会话与重新公告由泵线程做。
+     *
+     * 为什么值得做：原版是 {@code ProfileKeyPair.dueRefresh()} 到点重取一把、再发一枚
+     * {@code chat_session_update}；不接这一步的话，钥匙过掉服务端的 8 小时宽限期就是
+     * {@code multiplayer.disconnect.expired_public_key} 一句踢线 —— 挂得越久越像 MSC 的错。
+     */
+    private void watchChatKey(PlaySession play) {
+        dev.msc.protocol.ClientSession identity = chatIdentity;
+        if (identity == null || !dev.msc.protocol.ClientSession.MICROSOFT.equals(identity.kind())
+                || !identity.online()) {
+            return;
+        }
+        Thread worker = new Thread(() -> {
+            long pause = KEY_WATCH_MS;
+            while (running && play.isConnected()) {
+                dev.msc.protocol.chat.ProfileKey now = play.currentProfileKey();
+                if (now != null && now.dueRefresh() && pendingChatKey == null) {
+                    log("[远程-钥匙] 到点重取（refreshedAfter 已过）- 走 HTTPS，不占泵线程");
+                    try {
+                        dev.msc.protocol.chat.ProfileKey fresh = dev.msc.auth.MicrosoftAuth.fetchProfileKey(
+                                identity.accessToken(), line -> log("[远程-钥匙] " + line));
+                        pendingChatKey = fresh;
+                        log("[远程-钥匙] 新钥匙备好，等泵线程换：" + fresh.describe());
+                        pause = KEY_WATCH_MS;
+                    } catch (Throwable failure) {
+                        // 旧钥匙还在宽限期内，接着用；五分钟后再试一次，不拿失败刷屏
+                        log("[远程-钥匙] 重取失败，继续用现用这把：" + failure.getClass().getSimpleName() + ": "
+                                + failure.getMessage());
+                        pause = KEY_RETRY_MS;
+                    }
+                }
+                try {
+                    Thread.sleep(pause);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }, "msc-chat-key");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     /**
@@ -326,6 +384,8 @@ public final class RemoteConnection {
         client = null;
         session = null;
         chatKeyNote = null;
+        pendingChatKey = null;
+        chatIdentity = null;
         worker = null;
         state = "已断开";
         return "远程客户端已断开（断开前：" + last + "）";
@@ -517,10 +577,10 @@ public final class RemoteConnection {
         return play.chatKeyLine();
     }
 
-    /** 钥匙公告成功了没 —— 界面那一行的颜色靠这个布尔，不靠读中文文案。 */
+    /** 钥匙公告过且还没到期 —— 界面那一行的颜色靠这个布尔，不靠读中文文案。 */
     public boolean chatKeyAnnounced() {
         PlaySession play = session;
-        return play != null && play.chatSessionAnnounced();
+        return play != null && play.chatKeyValid();
     }
 
     // ------------------------------------------------------------------ 动作
@@ -586,6 +646,7 @@ public final class RemoteConnection {
                 // 原版也是进 play 就把档案钥匙公告一次；放在这里是为了让所有写入都出自这一条线程
                 play.announceChatSession();
             }
+            watchChatKey(play);
             while (running && play.isConnected()) {
                 Job job = pending.poll();
                 if (job != null) {
@@ -593,6 +654,14 @@ public final class RemoteConnection {
                         apply(play, job);
                     } catch (Throwable failure) {
                         log("[远程] 发出错：" + failure.getClass().getSimpleName() + ": " + failure.getMessage());
+                    }
+                }
+                dev.msc.protocol.chat.ProfileKey fresh = pendingChatKey;
+                if (fresh != null) {
+                    pendingChatKey = null;
+                    // 换钥匙 = 另起一条链 + 重新公告，写入仍出自这一条线程
+                    if (play.rotateChatKey(fresh)) {
+                        logKey(play);
                     }
                 }
                 play.pumpOne(PUMP_WAIT_MS);

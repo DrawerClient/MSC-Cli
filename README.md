@@ -1064,6 +1064,23 @@ M2 验收量出来的那条边界（红字 `chat.disabled.missingProfileKey`）�
   失败原因带响应体摘要，但**不含 token**）；公告与聊天都从**泵线程**发出——同一条 AES/CFB8 流状态
   只能单写，`join()` 里发就等于插队。签名链的会话号是钥匙自带的那枚随机 UUID
   （原版 `LocalChatSession.create` 也是 `UUID.randomUUID()`），玩家 UUID 另算。
+- **换钥匙 = 另起一条链**，这一条也是从字节码读出来的，不是推的：`ServerGamePacketListenerImpl
+  .handleChatSessionUpdate` 验过签章调 `resetPlayerChatState(session)`，那里把
+  `signedMessageDecoder` 整个换成 `session.createMessageDecoder(playerUUID)`；客户端侧
+  `LocalChatSession.create(keyPair)` 给的是**新的** `UUID.randomUUID()` 会话号，
+  `SignedMessageChain` 的构造把 `nextLink` 设成 `SignedMessageLink.root(...)`（序号 0）、
+  `lastTimeStamp` 设回 `Instant.EPOCH`。所以 `PlaySession.rotateChatKey` 必须**新建 signer**，
+  接着旧 signer 换钥匙 = 服务端从第一条起就 `chain_broken`。
+- **新钥匙的到期时间不许倒退**：字节码是 `newData.expiresAt().isBefore(old.expiresAt())` →
+  踢线（`ProfilePublicKey.EXPIRED_PROFILE_PUBLIC_KEY`）。`rotateChatKey` 对这种轮换直接返回 false，
+  并且**一帧都不发**（发了就是自己找踢）。
+- **服务端没有 services 公钥时不踢、只记一句**：`Ignoring chat session from {} due to missing
+  Services public key` —— 没挂 authlib 的离线服走的就是这条，所以「公告了但没生效」在那种服上是常态，
+  MSC 的读数只说「发出去了」，不说「服务端认了」。
+- **轮换的取钥匙放在看门线程**（`RemoteConnection.watchChatKey`，30 秒看一眼
+  `ProfileKey.dueRefresh()`）：取一次是一回阻塞的 HTTPS，压在泵线程上会把心跳与传送确认一起卡住；
+  取回来只塞 `pendingChatKey`，换进会话与重新公告仍由泵线程做。失败退避 5 分钟——旧钥匙还在
+  8 小时宽限期内，不必拿失败刷屏。不接这一步的话，挂得久的连接最后就是一句 `expired_public_key`。
 - **读数**：遥测页新增一行「档案钥匙 - …」，报算法/公钥指纹/到期/公告次数/签名与无签名各发了几条/
   服务端回播到自己消息的最大链号——私钥与公钥正文都不出现，指纹是 DER 的 SHA-256 前 4 字节。
   上色按 `chatKeyAnnounced()` 这枚布尔走，不按中文文案匹配。
@@ -1075,6 +1092,8 @@ M2 验收量出来的那条边界（红字 `chat.disabled.missingProfileKey`）�
   （签名帧只多 256 字节、长度不对整帧不写、公告帧逐字节 hex）、`OnlineLoginHandshakeTest` 加 1 条
   **端到端**：真加密压缩通道上公告 + 连发两条签名聊天，假服务端按协议解帧、拿公告里的公钥对
   重建载荷验签通过（密钥签章那环用档案钥匙顶一下——Mojang 的私钥 MSC 不可能有，这一环不在本地验）。
+  端到端那一趟含轮换：**2 枚公告 + 3 帧聊天**，第三条的会话号跟着新钥匙走、链上序号回到 0；
+  到期更早的那一次轮换断言「返回 false 且一帧都没多发」。
   `./gradlew test` = **235 条全绿**（原 219 + 本刀 16）。
 
 ## 记下来的未来项
