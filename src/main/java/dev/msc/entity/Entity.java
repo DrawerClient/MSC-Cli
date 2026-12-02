@@ -183,6 +183,28 @@ public final class Entity {
         touched("rotate_head");
     }
 
+    /**
+     * {@code entity_position_sync}：位置、速度、身体角度整份**覆盖**，这是服务端给的基准，不是增量。
+     * 头向不在这包里（{@code PositionMoveRotation} 只有 yRot/xRot），所以 headYaw 留着不动，
+     * 等下一个 {@code rotate_head} 带来 —— 拿身体角度冒充头向是猜。
+     */
+    public void teleport(dev.msc.protocol.play.PlayWire.PositionSync sync) {
+        if (sync.position() != null && sync.position().length == 3) {
+            x = sync.position()[0];
+            y = sync.position()[1];
+            z = sync.position()[2];
+        }
+        if (sync.movement() != null && sync.movement().length == 3) {
+            velocityX = sync.movement()[0];
+            velocityY = sync.movement()[1];
+            velocityZ = sync.movement()[2];
+        }
+        yRot = sync.yRot();
+        xRot = sync.xRot();
+        onGround = sync.onGround();
+        touched("entity_position_sync");
+    }
+
     public void setOnGround(boolean onGround) {
         this.onGround = onGround;
     }

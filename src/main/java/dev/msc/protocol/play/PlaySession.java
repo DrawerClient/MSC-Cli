@@ -98,6 +98,8 @@ public final class PlaySession implements AutoCloseable {
     private int movesSent;
     private int looksSent;
     private int blockChanges;
+    /** 服务端用 {@code entity_position_sync} 把本客户端钉回坐标的次数（基准每次跟着换）。 */
+    private int selfSyncs;
     private dev.msc.block.BlockChange lastBlockChange;
     private long bytesSent;
     private boolean eof;
@@ -175,6 +177,7 @@ public final class PlaySession implements AutoCloseable {
         switch (name) {
             case "minecraft:login" -> {
                 login = PlayWire.readLogin(body);
+                entities.selfId(login.playerId());
                 log.accept("   login：playerId=" + login.playerId() + " 维度=" + login.dimension()
                         + " 模式=" + PlayWire.gameTypeName(login.gameType())
                         + " 视距=" + login.chunkRadius() + " 种子=0x" + Long.toHexString(login.seed())
@@ -252,6 +255,27 @@ public final class PlaySession implements AutoCloseable {
                             + (entity == null ? " —— 这个号不在场（没收到过它的 add_entity），只计数不建条目"
                             : " → " + entity.positionLine())
                             + " 剩余未解字节=" + body.readableBytes());
+                }
+            }
+            case "minecraft:entity_position_sync" -> {
+                PlayWire.PositionSync sync = PlayWire.readEntityPositionSync(body);
+                Entity entity = entities.applyPositionSync(sync);
+                boolean self = entities.isSelf(sync.id());
+                if (first(name)) {
+                    log.accept("   entity_position_sync：实体 " + sync.id() + (self ? "（自己）" : "")
+                            + " 绝对位=("
+                            + sync.position()[0] + ", " + sync.position()[1] + ", " + sync.position()[2]
+                            + ") 速度=(" + sync.movement()[0] + ", " + sync.movement()[1] + ", "
+                            + sync.movement()[2] + ") 视角=" + sync.yRot() + "/" + sync.xRot()
+                            + " 着地=" + sync.onGround()
+                            + (entity == null
+                            ? (self ? " —— 自己那号不在实体表里（服务端不给自己 add_entity），基准走 reanchor"
+                            : " —— 这个号不在场，只报读数不建条目")
+                            : " → 基准换到 " + entity.positionLine())
+                            + " 剩余未解字节=" + body.readableBytes());
+                }
+                if (self) {
+                    reanchor(sync);
                 }
             }
             case "minecraft:rotate_head" -> {
@@ -402,6 +426,31 @@ public final class PlaySession implements AutoCloseable {
         claimedXRot = serverXRot;
         log.accept(String.format("   锚点 = (%.3f, %.3f, %.3f) 视角=%.1f/%.1f",
                 serverX, serverY, serverZ, serverYRot, serverXRot));
+    }
+
+    /**
+     * 服务端用 {@code entity_position_sync} 把**本客户端**钉到某个绝对坐标：走动包的基准跟着换。
+     * 不换的话之后每一枚 {@code move_player_*} 都拿旧锚点当参照，读数会一路偏到别处。
+     * 日志只在第一次说，次数进 {@link #describeState()} —— 这一包属于流式包，逐包喊会把别的证据埋掉。
+     *
+     * 两轮现场探针（{@code build-out/probe-entity.log} 448 包、{@code build-out/probe-sync.log} 371 包）
+     * 里这个分支**一次都没进**：自己的位姿服务端是用 {@code player_position} 给的，
+     * {@code entity_position_sync} 只发给场上别的实体。所以这条按兜底留着 —— 传送类插件
+     * 拿它挪玩家时基准要跟得上，但别把它当成已现场验证过的路径。
+     */
+    private void reanchor(PlayWire.PositionSync sync) {
+        selfSyncs++;
+        serverX = sync.position()[0];
+        serverY = sync.position()[1];
+        serverZ = sync.position()[2];
+        serverYRot = sync.yRot();
+        serverXRot = sync.xRot();
+        anchored = true;
+        claim(serverX, serverY, serverZ, serverYRot, serverXRot);
+        if (selfSyncs == 1) {
+            log.accept(String.format("   自己的位置被服务端钉回 (%.3f, %.3f, %.3f) 视角=%.1f/%.1f"
+                    + " - 走动基准跟着换（同类之后只计数）", serverX, serverY, serverZ, serverYRot, serverXRot));
+        }
     }
 
     // ------------------------------------------------------------------ 发
@@ -762,6 +811,7 @@ public final class PlaySession implements AutoCloseable {
                 + " - 走动 " + movesSent + " - 转头 " + looksSent
                 + " - 实体 在场" + entities.size() + "/见" + entities.spawns()
                 + " - 方块变更 " + blockChanges
+                + (selfSyncs == 0 ? "" : " - 自身钉回 " + selfSyncs)
                 + " - 收聊天 " + chatLines.size() + " 条 - 发出字节 " + bytesSent
                 + (disconnectReason == null ? "" : " - 被踢：" + disconnectReason);
     }

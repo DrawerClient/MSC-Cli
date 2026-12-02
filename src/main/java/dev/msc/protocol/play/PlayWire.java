@@ -107,6 +107,19 @@ public final class PlayWire {
     }
 
     /**
+     * {@code minecraft:entity_position_sync}：**绝对**位姿，服务端用它把某个实体的位置钉回来
+     * （{@code ClientboundEntityPositionSyncPacket} = varint id + {@code PositionMoveRotation} + bool，
+     * 而 {@code PositionMoveRotation} = {@code Vec3} 位置 + {@code Vec3} 速度 + float yRot + float xRot，
+     * {@code Vec3} 是三个 double —— 一包正好 1+24+24+4+4+1 = 58 字节，2026-12-02 真帧实测对得上）。
+     *
+     * 这一包是 {@code move_entity_*} 的**基准重置**：只跟增量而不吃它，实体传送之后 MSC 攒出来的
+     * 绝对坐标会一直留在传送前那个位置附近，越跟越偏。
+     */
+    public record PositionSync(int id, double[] position, double[] movement,
+                               float yRot, float xRot, boolean onGround) {
+    }
+
+    /**
      * {@code minecraft:set_entity_data}：解出来的项，加上「为什么停」。
      *
      * {@code stoppedAtSerializer} 三档：{@link #STOPPED_CLEAN} 是正常读到 0xFF 收尾；
@@ -267,6 +280,16 @@ public final class PlayWire {
         byte xRot = body.readByte();
         boolean onGround = body.readBoolean();
         return new Move(id, true, deltaX, deltaY, deltaZ, true, yRot, xRot, onGround);
+    }
+
+    /** {@code minecraft:entity_position_sync}：绝对位姿整份覆盖，读法见 {@link PositionSync}。 */
+    public static PositionSync readEntityPositionSync(PacketBuffer body) {
+        int id = body.readVarInt();
+        double[] position = new double[]{body.readDouble(), body.readDouble(), body.readDouble()};
+        double[] movement = new double[]{body.readDouble(), body.readDouble(), body.readDouble()};
+        float yRot = body.readFloat();
+        float xRot = body.readFloat();
+        return new PositionSync(id, position, movement, yRot, xRot, body.readBoolean());
     }
 
     /** {@code minecraft:rotate_head}。 */

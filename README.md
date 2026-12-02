@@ -909,7 +909,8 @@ java @build-out/online-accept/cp.arg "-javaagent:%USERPROFILE%/.msc/authlib-inje
 
 渲染强依赖方块/物品贴图与模型资产；按既定规矩素材由用户准备与修复，MSC 不代做、不转码、不分发。
 **但「把线上字节解成能读的字段」这一层不需要任何素材**，所以它先走：实体与方块状态的解码见下面
-「实体与方块解码实测（2026-12-02）」一节。区块调色板（`section_blocks_update` 里的 palette）与
+「实体与方块解码实测（2026-12-02）」与「钉回基准与读数的算术核对（2026-12-02 第二刀）」两节。
+区块调色板（`section_blocks_update` 里的 palette）与
 `ItemStack` 的解码仍未开工，渲染本身照旧不排期。
 
 ### 提前说清的三条风险
@@ -951,16 +952,71 @@ java @build-out/online-accept/cp.arg "-javaagent:%USERPROFILE%/.msc/authlib-inje
   `实体类型 #150（表里没有）` 是这一轮日志的原话 —— 类型号与状态号是真的，名字没有就是不写。
   灌表那一步（从运行中的服务端抄 `EntityType.REGISTRY` / `Block.BLOCK_STATE_REGISTRY`）还没做。
 - **这一轮没验到的**：`block_update` 整轮 0 个包（安静世界没有方块变动），所以它的形状只有 jar 证据
-  （`ClientboundBlockUpdatePacket` = `BlockPos` 8 字节 long + varint 状态号）与单测里手拼的帧，
-  真服的一帧要等有人改方块再补；`entity_position_sync`、`update_attributes`、`entity_event`、
+  （`ClientboundBlockUpdatePacket` 的 `STREAM_CODEC` 是 `StreamCodec.composite(BlockPos.STREAM_CODEC, …,
+  ByteBufCodecs.idMapper(BLOCK_STATE_REGISTRY), …)` —— 合成就这两段，没有别的字段，
+  所以「8 字节 long + varint 状态号」是钉死的，不是漏读了尾巴）与单测里手拼的帧，
+  真服的一帧要等有人改方块再补；`update_attributes`、`entity_event`、
   `set_equipment`、区块 palette、`ItemStack` 解码都还没动。
 - 界面：遥测面原来那行「实体读数」不再是包计数，改读 `PlaySession.entitySummary()`
-  （在场/见/别/位移/转头/数据，以及数据包**逐包累计**的收尾情况），下面新增一行「方块与表」。
+  （在场/见/别/位移包/位移带视角/头向包/钉回/数据，以及数据包**逐包累计**的收尾情况），
+  下面新增一行「方块与表」。
   数据包的停档必须逐包数：只看第一包会把「四百包全卡在同一个序列化器上」藏起来，
   所以 `ClientEntities` 记 `clean/stalled/truncated` 与「停在哪个号各几次」，读数原话摆出来。
 - `212` 条单测全绿（新增 `EntityTest` 12、`BlockStatesTest` 7、`EntityTypeNamesTest` 4、
   `PlayWireTest` 13 条实体/方块帧用例，外加 `PacketBufferTest` 已有的 15 条 block pos/LpVec3 往返）。
   实体与方块的用例钉的是**手算出来的具体数**（1.50244140625 = 6154/4096），不是把实现里的公式再抄一遍。
+
+## 钉回基准与读数的算术核对（2026-12-02 第二刀，原始日志 `build-out/probe-sync.log`、`build-out/probe-sync2.log`）
+
+上一条「没验到」里的 `entity_position_sync` 这一刀补上了，顺手把实体表的跨线程读和读数口径查了一遍。
+
+- **`entity_position_sync`（包号 0x23=35）是绝对位姿，不是又一包增量**。
+  jar 里 `ClientboundEntityPositionSyncPacket` = `record(int id, PositionMoveRotation values, boolean onGround)`，
+  `PositionMoveRotation` = (Vec3 position, Vec3 deltaMovement, float yRot, float xRot)，
+  `Vec3.STREAM_CODEC` 走 `readDouble`×3 —— 所以 1+24+24+4+4+1 = **58 字节**，
+  与现场帧 `载荷 58 字节` 一字不差。之前 MSC 只计数不解析，等于**传送之后累加基准还是旧的**：
+  每一枚 `move_entity_*` 都拿传送前的坐标当参照，越跟越偏。现在 `Entity.teleport` 覆盖位姿与速度，
+  之后的 1/4096 增量从新基准往上加（`EntityTest.positionSyncOverwritesInsteadOfStacking` 钉的是
+  100.25 → (round(100.25×4096)+10)/4096 = 100.25244140625）。
+- **`entity_position_sync` 不带头向**（`PositionMoveRotation` 只有 yRot/xRot），所以 `teleport` 不动 `headYaw`，
+  等下一个 `rotate_head` —— 拿身体角冒充头向是猜。
+- **两轮现场里它都是发给别的实体的**：`probe-sync.log` 首轮那帧是实体 34（login 的 playerId=67）、
+  `probe-sync2.log` 首轮那帧是实体 17（playerId=80），结束读数里**没有**「自身钉回」——
+  自己的位姿服务端用 `player_position` 给。`reanchor` 那条自己那号的分支因此**没被现场触发过**，
+  按传送兜底留着，代码注释里写明了这一点，不算已验证路径。
+- **实体表是跨线程读的，之前没锁**。包在连接自己的泵线程写，界面每半秒在 EDT 上调
+  `ClientEntities.summary()/all()/busiest()`。把 `synchronized` 摘掉跑三轮 `EntityTest`，
+  三轮全崩在 `List.copyOf(LinkedHashMap.values())` 抄到一半：
+  `ArrayIndexOutOfBoundsException: Index 29 out of bounds for length 29`（换个时机就是 CME），
+  界面那一行就成了「读数刷不出来」。现在碰 `byId`/`recent` 的方法一律带锁，测试把这条钉住。
+- **`rotate_head` 原来根本不计数**。读数里那个「转头」数的是带视角的 `move_entity_*`，
+  而 `rotate_head` 一轮就 3502 包却没进任何计数 —— 拆成「位移带视角」与「头向包」两档。
+- **`block_update` 的形状由 jar 钉死**（见上一条的 `StreamCodec.composite` 只有两段），
+  但两轮探针仍是 0 个包：安静世界没人改方块。要拿真帧得往 `E:\MSC\server` 的世界里放方块，
+  那会动用户的存档 —— 等用户点头再做。
+- **自己那号不该算「对不上号」**：服务端不给自己的 `add_entity`，所以本表里没有自己这一条。
+  `login` 一到就把 `playerId` 告诉 `ClientEntities`，发给自己的钉回不再报成缺陷
+  （`ClientEntities.selfId`）。
+- **探针现在把界面那两行原样打出来**（`ProtocolProbe`：`实体 在场 …` 与 `未收到 block_update - …`），
+  不点开窗口也能核读数不是只写在界面上的话。
+- **读数与服务端自己的包数能对上账**（`probe-sync2.log` 一轮，13423 个包）：
+
+  | 读数 | 值 | 计数表里的来源 |
+  | --- | --- | --- |
+  | 在场 / 见 | 134 / 134 | `add_entity=134`（无 `remove_entities`，故 `别 0`） |
+  | 位移包 | 5081 | `move_entity_pos=2562` + `move_entity_pos_rot=2519` |
+  | 位移带视角 | 2630 | `move_entity_pos_rot=2519` + `move_entity_rot=111` |
+  | 头向包 | 3502 | `rotate_head=3502` |
+  | 钉回 | 421 | `entity_position_sync=421`，且**没有一条「对不上号的钉回」** |
+  | 数据 | 453 | `set_entity_data=453` = 到 0xFF 收尾 451 + 停在序列化器 18 的 2 |
+
+  453 包里只卡 2 包、且**都卡在同一个号 18** —— 按 `<clinit>` 数出来的注册顺序，18 = `VILLAGER_DATA`
+  （`VillagerData.STREAM_CODEC` = `holderRegistry(VILLAGER_TYPE)` + `holderRegistry(VILLAGER_PROFESSION)`
+  + `VAR_INT` 三枚 varint）。`holderRegistry` 具体写什么还没量实（`ByteBufCodecs` 里那枚 invokedynamic
+  的 lambda 体在 jar 里追不下去），所以**没往表里加**：宽度没量过就填数，等于把后面每一项都读歪。
+- **这一轮仍然没验到的**：`block_update` 真帧（同上）、`update_attributes`（225 包）、
+  `entity_event`（52 包）、`set_equipment`（29 包）、区块 palette、`ItemStack`。
+- `219` 条单测全绿（`EntityTest` 18、`PlayWireTest` 33、`BlockStatesTest` 7、`EntityTypeNamesTest` 4）。
 
 ## 记下来的未来项
 

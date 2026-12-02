@@ -323,6 +323,9 @@ public final class ProtocolProbe {
             OUT.println("[协议探针][play] 失败 = " + failure.getClass().getName() + ": " + failure.getMessage());
         }
         OUT.println("[协议探针][play] 结束 = " + session.describeState());
+        // 界面那两行原样打出来：不点开窗口也能核「钉回几包、停在哪个序列化器」不是只写在界面上的话
+        OUT.println("[协议探针][play] " + session.entitySummary());
+        OUT.println("[协议探针][play] " + session.lastBlockChangeLine() + " - " + session.tableSummary());
         OUT.println("[协议探针][play] 收到的包按名字计数 = " + session.seenByName());
         OUT.println("[协议探针][play] 聊天行（原样，" + session.chatLines().size() + " 条）：");
         for (String line : session.chatLines()) {

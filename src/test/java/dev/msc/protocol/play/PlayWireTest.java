@@ -533,6 +533,33 @@ class PlayWireTest {
         assertEquals(300, wide.stateId());
     }
 
+    /**
+     * {@code minecraft:entity_position_sync} 的 58 字节用的是 **2026-12-02 本机 Paper 抓来的真帧**
+     * （{@code build-out/probe-entity.log} 里那条 {@code 原始帧 = 3c + 0023...}）：
+     * varint 实体号 + {@code Vec3} 位置（3×double）+ {@code Vec3} 速度（3×double）+ float yRot
+     * + float xRot + bool 着地。下面这些数不是从 MSC 自己的读法回抄的，是拿 Node 的 DataView
+     * 独立解出来再钉进来的，所以这条用例真能证明宽度读对了。
+     */
+    @Test
+    void entityPositionSyncMatchesALiveFrame() {
+        PacketBuffer body = frame("01" + "4022f650a7bb108a" + "404ad69600d7eda9" + "401dda25db51e85b"
+                + "0000000000000000" + "bf747b007a3f6cc9" + "0000000000000000" + "43246952" + "00000000"
+                + "00");
+        PlayWire.PositionSync sync = PlayWire.readEntityPositionSync(body);
+
+        assertEquals(1, sync.id());
+        assertEquals(9.481084100327525, sync.position()[0]);
+        assertEquals(53.67645273726823, sync.position()[1]);
+        assertEquals(7.463035036920782, sync.position()[2]);
+        assertEquals(0.0, sync.movement()[0]);
+        assertEquals(-0.005000116219856917, sync.movement()[1]);
+        assertEquals(0.0, sync.movement()[2]);
+        assertEquals(164.41140747070312F, sync.yRot());
+        assertEquals(0.0F, sync.xRot());
+        assertFalse(sync.onGround());
+        assertEquals(0, body.readableBytes());
+    }
+
     private static List<Float> asFloats(float[] values) {
         List<Float> out = new ArrayList<>(values.length);
         for (float value : values) {
