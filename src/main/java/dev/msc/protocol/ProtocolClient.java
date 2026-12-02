@@ -56,14 +56,18 @@ public final class ProtocolClient implements AutoCloseable {
 
     private UUID serverUuid;
     private boolean inPlay;
+    /** handshake 报上去的那个协议号 —— play 之后方块状态表、实体类型表都按它取文件。 */
+    private int protocol;
     private String stopReason = "未开始连接";
     /** 加密握手那一趟的读数（哪一步做了什么），界面那一行「加密 =」读它。 */
     private String encryptionNote = "未加密";
 
-    private ProtocolClient(PacketChannel channel, ClientSession session, PacketTables tables, Consumer<String> log) {
+    private ProtocolClient(PacketChannel channel, ClientSession session, PacketTables tables, int protocol,
+                           Consumer<String> log) {
         this.channel = channel;
         this.session = session;
         this.tables = tables;
+        this.protocol = protocol;
         this.log = log;
     }
 
@@ -93,7 +97,7 @@ public final class ProtocolClient implements AutoCloseable {
     public static ProtocolClient connect(String host, int port, int protocolId, ClientSession session, String brand,
                                          PacketTables tables, Consumer<String> log) throws IOException {
         ProtocolClient client = new ProtocolClient(PacketChannel.open(host, port, IO_TIMEOUT_MS),
-                session, tables, log);
+                session, tables, protocolId, log);
         client.join(host, port, protocolId, brand);
         return client;
     }
@@ -128,12 +132,17 @@ public final class ProtocolClient implements AutoCloseable {
         return inPlay ? "已进 play" : stopReason;
     }
 
+    /** 本次连接实际报上去的协议号（查缓存表按它取文件）。 */
+    public int protocol() {
+        return protocol;
+    }
+
     /** 进 play 之后的会话；日志器由调用方给，play 的证据不该顶着连服的前缀。 */
     public PlaySession toPlay(Consumer<String> playLog) {
         if (!inPlay) {
             throw new IllegalStateException("未进入 play：" + stopReason);
         }
-        return new PlaySession(channel, tables, playLog);
+        return new PlaySession(channel, tables, protocol, playLog);
     }
 
     private void join(String host, int port, int protocolId, String brand) {

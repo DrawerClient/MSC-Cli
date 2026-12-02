@@ -1,14 +1,17 @@
 package dev.msc.protocol.play;
 
+import dev.msc.block.BlockChange;
 import dev.msc.protocol.packet.PacketBuffer;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -346,8 +349,209 @@ class PlayWireTest {
         assertEquals(0, read.readableBytes());
     }
 
+    /**
+     * {@code minecraft:add_entity}。帧是按 {@code ClientboundAddEntityPacket} 的字节码一段段拼的：
+     * varint id、16 字节 UUID、varint 类型号、3 个 double、jar 实测的 LpVec3
+     * （{@code (1.5,-4.25,8000) → 1400fffcffdad00f}，见 {@code wire3.log} 第 7 行）、三枚角度字节、varint data。
+     */
+    @Test
+    void addEntityIsIdUuidTypePositionLpVec3AnglesThenData() {
+        PlayWire.AddEntity spawned = PlayWire.readAddEntity(frame("11"
+                + "8a9c0e6a3f5a4f6b9c1d2e3f40516273" + "2a"
+                + "3ff8000000000000" + "4050800000000000" + "c021000000000000"
+                + "1400fffcffdad00f" + "c0" + "40" + "20" + "00"));
+        assertEquals(17, spawned.id());
+        assertEquals(UUID.fromString("8a9c0e6a-3f5a-4f6b-9c1d-2e3f40516273"), spawned.uuid());
+        assertEquals(42, spawned.typeId(), "类型号是注册表下标，名字要另查表");
+        assertEquals(1.5, spawned.x());
+        assertEquals(66.0, spawned.y());
+        assertEquals(-8.5, spawned.z());
+        assertEquals(3, spawned.movement().length);
+        assertEquals(1.464933162, spawned.movement()[0], 1.0E-6);
+        assertEquals(-4.394799487, spawned.movement()[1], 1.0E-6);
+        assertEquals(8000.0, spawned.movement()[2], 1.0E-6);
+        assertEquals(-64, spawned.xRot());
+        assertEquals(64, spawned.yRot());
+        assertEquals(32, spawned.yHeadRot());
+        assertEquals(0, spawned.data());
+    }
+
+    /**
+     * {@code move_entity_pos} = varint + 3 枚 short + bool。
+     * 三枚 short 是**有符号**的：{@code fff6} 是 -10，不是 65526。
+     */
+    @Test
+    void movePosIsThreeSignedShortsAndAGroundFlag() {
+        PlayWire.Move move = PlayWire.readMovePos(frame("11" + "000a" + "fff6" + "0800" + "01"));
+        assertEquals(17, move.id());
+        assertTrue(move.hasPosition());
+        assertFalse(move.hasRotation(), "这一包压根没有角度字段");
+        assertEquals(10, move.deltaX());
+        assertEquals(-10, move.deltaY());
+        assertEquals(2048, move.deltaZ());
+        assertTrue(move.onGround());
+    }
+
+    /** {@code move_entity_rot} = varint + 2 枚 byte + bool；位置那三段一个字节都没有。 */
+    @Test
+    void moveRotCarriesAnglesOnly() {
+        PlayWire.Move move = PlayWire.readMoveRot(frame("11" + "40" + "c0" + "00"));
+        assertFalse(move.hasPosition());
+        assertTrue(move.hasRotation());
+        assertEquals(0, move.deltaX());
+        assertEquals(64, move.yRot());
+        assertEquals(-64, move.xRot());
+        assertFalse(move.onGround());
+    }
+
+    /** {@code move_entity_pos_rot} = 上面两包合体：3 枚 short 在前、2 枚 byte 在后、bool 收尾。 */
+    @Test
+    void movePosRotPutsTheShortsBeforeTheAngleBytes() {
+        PlayWire.Move move = PlayWire.readMovePosRot(frame("11" + "000a" + "fff6" + "0800" + "40" + "c0" + "01"));
+        assertTrue(move.hasPosition());
+        assertTrue(move.hasRotation());
+        assertEquals(-10, move.deltaY());
+        assertEquals(64, move.yRot());
+        assertEquals(-64, move.xRot());
+        assertTrue(move.onGround());
+    }
+
+    /** {@code minecraft:rotate_head} = varint + 一枚 byte。 */
+    @Test
+    void rotateHeadIsIdThenOneByte() {
+        PlayWire.HeadYaw head = PlayWire.readRotateHead(frame("11" + "c0"));
+        assertEquals(17, head.id());
+        assertEquals(-64, head.yHeadRot());
+    }
+
+    /** {@code minecraft:set_entity_motion} = varint + LpVec3（{@code (100,200,300) → a4aafffdaaa64b}，jar 实测）。 */
+    @Test
+    void setEntityMotionIsIdThenALowPrecisionVector() {
+        PlayWire.Motion motion = PlayWire.readSetEntityMotion(frame("11" + "a4aafffdaaa64b"));
+        assertEquals(17, motion.id());
+        assertEquals(100.0, motion.movement()[0], 1.0E-6);
+        assertEquals(200.0, motion.movement()[1], 1.0E-6);
+        assertEquals(300.0, motion.movement()[2], 1.0E-6);
+    }
+
+    /** {@code minecraft:remove_entities} = {@code readIntIdList}：varint 个数 + 逐个 varint。 */
+    @Test
+    void removeEntitiesIsACountThenThatManyVarInts() {
+        assertEquals(List.of(1, 17, 300), PlayWire.readRemoveEntities(frame("03" + "01" + "11" + "ac02")));
+        assertEquals(List.of(), PlayWire.readRemoveEntities(frame("00")));
+    }
+
+    /** 包说有三个号却只带来一个：照读到的返回，不抛异常把整条连接带崩。 */
+    @Test
+    void removeEntitiesStopsWhenTheFrameRunsDry() {
+        assertEquals(List.of(5), PlayWire.readRemoveEntities(frame("02" + "05")));
+    }
+
+    /**
+     * {@code minecraft:set_entity_data} 的全已知一路：byte 索引 + varint 序列化器号 + 值，0xFF 收尾。
+     * 号按 1.21.11 的 {@code EntityDataSerializers.<clinit>} 注册顺序（BYTE=0、FLOAT=3、STRING=4、BOOLEAN=8）。
+     */
+    @Test
+    void entityDataReadsEveryItemUntilTheTerminator() {
+        PlayWire.EntityData data = PlayWire.readSetEntityData(frame("11"
+                + "00" + "00" + "06"
+                + "01" + "03" + "41a00000"
+                + "02" + "01" + "9601"
+                + "03" + "04" + "02" + "6869"
+                + "04" + "08" + "01"
+                + "ff"));
+        assertEquals(17, data.id());
+        assertEquals(PlayWire.STOPPED_CLEAN, data.stoppedAtSerializer());
+        assertEquals(0, data.unparsedBytes());
+        assertEquals(5, data.entries().size());
+        assertEquals(List.of(0, 1, 2, 3, 4), data.entries().stream().map(PlayWire.EntityDataEntry::index).toList());
+        assertEquals("byte", data.entries().get(0).serializerName());
+        assertEquals(6, data.entries().get(0).value());
+        assertEquals(20.0F, data.entries().get(1).value());
+        assertEquals(150, data.entries().get(2).value());
+        assertEquals("hi", data.entries().get(3).value());
+        assertEquals(Boolean.TRUE, data.entries().get(4).value());
+    }
+
+    /**
+     * 撞上没量过宽度的序列化器（COMPONENT=5）就**停下**：剩下的原样按字节数报出来。
+     * 这条是防线 —— 拿猜的宽度往下读，后面每一项都会读歪，而歪掉的读数看上去是正常的。
+     */
+    @Test
+    void entityDataStopsAtAnUnknownSerializerAndReportsTheRest() {
+        PlayWire.EntityData data = PlayWire.readSetEntityData(frame("11"
+                + "00" + "00" + "02"
+                + "06" + "05" + "0a" + "00" + "ff"));
+        assertEquals(1, data.entries().size());
+        assertEquals(2, data.entries().get(0).value());
+        assertEquals(5, data.stoppedAtSerializer());
+        assertEquals(3, data.unparsedBytes(), "停下的那一刻还剩 0a 00 ff 三字节");
+    }
+
+    /**
+     * 剩下几项的形状各有实测出处：BLOCK_POS 是 jar 实测的 long（{@code (1,2,3)=0000004000003002}）、
+     * ROTATIONS 是**三个 float**（{@code c28000004280000042000000} = -64/64/32 度，不是旧版三枚字节）、
+     * 两个 optional 各自 0=空。
+     */
+    @Test
+    void entityDataKnowsTheMeasuredWidths() {
+        PlayWire.EntityData data = PlayWire.readSetEntityData(frame("11"
+                + "0a" + "0a" + "0000004000003002"
+                + "0b" + "0b" + "01" + "0000000000000fff"
+                + "0c" + "0b" + "00"
+                + "0d" + "13" + "8c01"
+                + "0e" + "13" + "00"
+                + "0f" + "09" + "c28000004280000042000000"
+                + "ff"));
+        assertEquals(PlayWire.STOPPED_CLEAN, data.stoppedAtSerializer());
+        assertEquals(6, data.entries().size());
+        assertEquals(new PacketBuffer.BlockPosition(1, 2, 3), data.entries().get(0).value());
+        assertEquals(new PacketBuffer.BlockPosition(0, -1, 0), data.entries().get(1).value());
+        assertNull(data.entries().get(2).value(), "bool=0 是「没有坐标」");
+        assertEquals(139, data.entries().get(3).value(), "OPTIONAL_UNSIGNED_INT 写的是值 +1");
+        assertNull(data.entries().get(4).value());
+        assertEquals(List.of(-64.0F, 64.0F, 32.0F), asFloats((float[]) data.entries().get(5).value()));
+    }
+
+    /** 帧到头都没见 0xFF：不算「解完了」，也不抛。 */
+    @Test
+    void entityDataMarksATruncatedFrame() {
+        PlayWire.EntityData data = PlayWire.readSetEntityData(frame("11" + "00" + "00" + "01"));
+        assertEquals(1, data.entries().size());
+        assertEquals(PlayWire.STOPPED_TRUNCATED, data.stoppedAtSerializer());
+    }
+
+    /** {@code minecraft:block_update} = 8 字节 BlockPos long + varint 状态号（两段的数都来自 jar 实测）。 */
+    @Test
+    void blockUpdateIsAPackedPositionThenAStateVarInt() {
+        BlockChange first = PlayWire.readBlockUpdate(frame("0000193ffff38040" + "0a"));
+        assertEquals(new PacketBuffer.BlockPosition(100, 64, -200), first.pos());
+        assertEquals(10, first.stateId());
+
+        BlockChange wide = PlayWire.readBlockUpdate(frame("8d8f205c9c37ffc0" + "ac02"));
+        assertEquals(new PacketBuffer.BlockPosition(-29999999, -64, 29999999), wide.pos());
+        assertEquals(300, wide.stateId());
+    }
+
+    private static List<Float> asFloats(float[] values) {
+        List<Float> out = new ArrayList<>(values.length);
+        for (float value : values) {
+            out.add(value);
+        }
+        return out;
+    }
+
     private static PacketBuffer rewind(PacketBuffer buffer) {
         return PacketBuffer.wrap(buffer.toArray());
+    }
+
+    /** 从 hex 造一帧：这些帧的段（LpVec3、BlockPos）是 jar 自己写出来的，见 {@code build-out/online-accept/wire4.log}。 */
+    private static PacketBuffer frame(String hex) {
+        byte[] bytes = new byte[hex.length() / 2];
+        for (int at = 0; at < bytes.length; at++) {
+            bytes[at] = (byte) Integer.parseInt(hex.substring(at * 2, at * 2 + 2), 16);
+        }
+        return PacketBuffer.wrap(bytes);
     }
 
     private static String hex(PacketBuffer buffer) {

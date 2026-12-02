@@ -1,5 +1,9 @@
 package dev.msc.protocol.play;
 
+import dev.msc.block.BlockStates;
+import dev.msc.entity.ClientEntities;
+import dev.msc.entity.Entity;
+import dev.msc.entity.EntityTypeNames;
 import dev.msc.protocol.PacketTables;
 import dev.msc.protocol.packet.PacketBuffer;
 import dev.msc.protocol.packet.PacketChannel;
@@ -37,8 +41,9 @@ public final class PlaySession implements AutoCloseable {
     private static final int ACTION_START_FALL_FLYING = 6;
     /**
      * 世界流式包：一进世界就每秒几百个，内容是一整段区块或实体位移。
-     * 这些包本轮不处理，日志里也**只报第一次**——否则一次探针两万行，把心跳和聊天那几条关键证据埋掉。
-     * 数量不丢：结束时的 {@link #seenByName()} 仍然逐个计数。
+     * 这些包**每一包都记账**（{@link ClientEntities} 攒绝对坐标），但日志只报第一次——
+     * 否则一次探针两万行，把心跳和聊天那几条关键证据埋掉。
+     * 数量不丢：结束时的 {@link #seenByName()} 仍然逐个计数，实体侧的累计数在 {@link #entities()} 里。
      * 名单来自 2026-11-04 那一轮实测的计数排行（{@code build/protocol-probe.log}），不是照 wiki 猜的。
      */
     private static final Set<String> STREAMING = Set.of("minecraft:level_chunk_with_light",
@@ -51,11 +56,19 @@ public final class PlaySession implements AutoCloseable {
 
     private final PacketChannel channel;
     private final PacketTables tables;
+    private final int protocol;
     private final Consumer<String> log;
     private volatile Consumer<String> roomMessages = message -> {
     };
     private final Map<String, Integer> seen = new TreeMap<>();
     private final List<String> chatLines = new ArrayList<>();
+    /**
+     * 本次连接见过的实体。服务端的实体号只在连接内有效，所以这张表跟着会话走，不跨连接复用。
+     */
+    private final ClientEntities entities = new ClientEntities();
+    /** 方块状态号 → 名字、实体类型号 → 名字：都从盘上按协议号读，读不到就只报数字（不猜名字）。 */
+    private final BlockStates blockStates;
+    private final EntityTypeNames entityTypes;
 
     private PlayWire.Login login;
     private PlayWire.Teleport position;
@@ -84,6 +97,8 @@ public final class PlaySession implements AutoCloseable {
     private int commandsSent;
     private int movesSent;
     private int looksSent;
+    private int blockChanges;
+    private dev.msc.block.BlockChange lastBlockChange;
     private long bytesSent;
     private boolean eof;
     /**
@@ -95,10 +110,13 @@ public final class PlaySession implements AutoCloseable {
     private int latencyResponses;
     private long latencyMicros;
 
-    public PlaySession(PacketChannel channel, PacketTables tables, Consumer<String> log) {
+    public PlaySession(PacketChannel channel, PacketTables tables, int protocol, Consumer<String> log) {
         this.channel = channel;
         this.tables = tables;
+        this.protocol = protocol;
         this.log = log;
+        this.blockStates = BlockStates.load(protocol, log);
+        this.entityTypes = EntityTypeNames.load(protocol, log);
     }
 
     // ------------------------------------------------------------------ 驱动
@@ -207,6 +225,86 @@ public final class PlaySession implements AutoCloseable {
             }
             case "minecraft:player_abilities" -> log.accept("   可飞行 = " + PlayWire.readAbilityCanFly(body)
                     + " 剩余字节=" + body.readableBytes());
+            case "minecraft:add_entity" -> {
+                PlayWire.AddEntity spawned = PlayWire.readAddEntity(body);
+                Entity entity = entities.spawn(spawned);
+                if (first(name)) {
+                    log.accept("   add_entity：" + entity.positionLine() + " 类型="
+                            + entityTypes.describe(spawned.typeId()) + " uuid=" + spawned.uuid()
+                            + " data 字段=" + spawned.data() + " 剩余未解字节=" + body.readableBytes());
+                }
+            }
+            case "minecraft:move_entity_pos", "minecraft:move_entity_rot", "minecraft:move_entity_pos_rot" -> {
+                PlayWire.Move move = switch (name) {
+                    case "minecraft:move_entity_pos" -> PlayWire.readMovePos(body);
+                    case "minecraft:move_entity_rot" -> PlayWire.readMoveRot(body);
+                    default -> PlayWire.readMovePosRot(body);
+                };
+                Entity entity = entities.applyMove(move);
+                if (first(name)) {
+                    log.accept("   " + name.substring("minecraft:".length()) + "：实体 " + move.id()
+                            + (move.hasPosition() ? " 增量=(" + move.deltaX() + ", " + move.deltaY() + ", "
+                            + move.deltaZ() + ")（1/4096 格）" : " 本包不带位置")
+                            + (move.hasRotation() ? String.format(Locale.ROOT, " 字节角=%d/%d → %.1f/%.1f°",
+                            move.yRot(), move.xRot(), Entity.unpackDegrees(move.yRot()),
+                            Entity.unpackDegrees(move.xRot())) : " 本包不带视角")
+                            + " 着地=" + move.onGround()
+                            + (entity == null ? " —— 这个号不在场（没收到过它的 add_entity），只计数不建条目"
+                            : " → " + entity.positionLine())
+                            + " 剩余未解字节=" + body.readableBytes());
+                }
+            }
+            case "minecraft:rotate_head" -> {
+                PlayWire.HeadYaw head = PlayWire.readRotateHead(body);
+                entities.applyHeadYaw(head.id(), head.yHeadRot());
+                if (first(name)) {
+                    log.accept("   rotate_head：实体 " + head.id() + " 字节=" + head.yHeadRot()
+                            + String.format(Locale.ROOT, " → 头向=%.1f°", Entity.unpackDegrees(head.yHeadRot()))
+                            + " 剩余未解字节=" + body.readableBytes());
+                }
+            }
+            case "minecraft:set_entity_motion" -> {
+                PlayWire.Motion motion = PlayWire.readSetEntityMotion(body);
+                entities.applyMotion(motion.id(), motion.movement());
+                if (first(name)) {
+                    log.accept("   set_entity_motion：实体 " + motion.id() + " 速度=" + motion.movement()[0]
+                            + ", " + motion.movement()[1] + ", " + motion.movement()[2]
+                            + "（LpVec3 还原值）剩余未解字节=" + body.readableBytes());
+                }
+            }
+            case "minecraft:remove_entities" -> {
+                List<Integer> ids = PlayWire.readRemoveEntities(body);
+                List<Integer> gone = entities.remove(ids);
+                if (first(name)) {
+                    log.accept("   remove_entities：报来 " + ids + "（" + ids.size() + " 个）在场被摘 " + gone
+                            + "，表里本来就没有的累计 " + entities.unknownRemovals()
+                            + " 剩余未解字节=" + body.readableBytes());
+                }
+            }
+            case "minecraft:set_entity_data" -> {
+                PlayWire.EntityData data = PlayWire.readSetEntityData(body);
+                entities.applyData(data);
+                if (first(name)) {
+                    log.accept("   " + describeEntityData(data) + " 剩余未解字节=" + body.readableBytes());
+                }
+            }
+            case "minecraft:block_update" -> {
+                dev.msc.block.BlockChange change = PlayWire.readBlockUpdate(body);
+                blockChanges++;
+                lastBlockChange = change;
+                if (first(name)) {
+                    log.accept("   block_update：" + change.describe(blockStates) + " 状态号=" + change.stateId()
+                            + " 名字来自" + (blockStates.lookup(change.stateId()).known()
+                            ? "表（" + blockStates.size() + " 条）" : "不了，只能报数字")
+                            + " 剩余未解字节=" + body.readableBytes());
+                }
+            }
+            case "minecraft:respawn" -> {
+                // 服务端从这一包起重发整套实体，旧号一律作废（留着会把上一维度的人摆到当前坐标旁边）
+                int stale = entities.size();
+                entities.clear();
+                log.accept("   respawn：实体表清空 " + stale + " 条，剩余字节 " + body.readableBytes() + " 本轮不读字段");
+            }
             case "minecraft:chunk_batch_finished" -> {
                 PacketBuffer ack = new PacketBuffer(8);
                 PlayWire.writeChunkBatchReceived(ack, 1.0F);
@@ -239,11 +337,37 @@ public final class PlaySession implements AutoCloseable {
             }
             default -> {
                 // 命令表、计分板这些本轮用不上；第一遍把名字报出来，别把号猜成别的
-                if (seen.get(name) == 1 && !STREAMING.contains(name)) {
+                if (first(name) && !STREAMING.contains(name)) {
                     log.accept("   " + name + " 本轮不处理（不回应，只计数）");
                 }
             }
         }
+    }
+
+    /** 这一类包的第一个（{@link #pumpOne} 已经把它计过数了）：只有它值得占一行日志。 */
+    private boolean first(String name) {
+        Integer count = seen.get(name);
+        return count != null && count == 1;
+    }
+
+    /**
+     * {@code set_entity_data} 的一行读数：解出的项逐个写「索引=序列化器(值)」，
+     * 再说清为什么停 —— 停在没量过宽度的序列化器上时，把剩余字节数原样报出来，
+     * 这一句就是「MSC 只解到这里」的证据，不拿半截字节凑成结论。
+     */
+    private String describeEntityData(PlayWire.EntityData data) {
+        StringBuilder text = new StringBuilder("   set_entity_data：实体 ").append(data.id())
+                .append(" 解出 ").append(data.entries().size()).append(" 项");
+        for (PlayWire.EntityDataEntry entry : data.entries()) {
+            text.append('[').append(entry.index()).append('=').append(entry.serializerName())
+                    .append(' ').append(entry.value()).append(']');
+        }
+        return text.append(switch (data.stoppedAtSerializer()) {
+            case PlayWire.STOPPED_CLEAN -> "，读到索引 0xFF 正常收尾";
+            case PlayWire.STOPPED_TRUNCATED -> "，帧在 0xFF 之前就读完了（要么服务端发的确是截断包，要么 MSC 把某项读长了）";
+            default -> "，停在没量过宽度的 " + EntityDataSerializers.describe(data.stoppedAtSerializer())
+                    + "，后面 " + data.unparsedBytes() + " 字节一律不猜";
+        }).toString();
     }
 
     private void record(String prefix, String text) {
@@ -589,6 +713,33 @@ public final class PlaySession implements AutoCloseable {
         return looksSent;
     }
 
+    /** 本次连接见过的实体（条目 + 计数）：界面直接读它，不在会话里另攒一份摘要。 */
+    public ClientEntities entities() {
+        return entities;
+    }
+
+    /** 实体侧一行读数：在场几个、各包多少、有没有对不上号的。 */
+    public String entitySummary() {
+        return entities.summary();
+    }
+
+    /** 方块状态表与实体类型表各有多少条 —— 「表是空的」本身就是要摆出来的读数。 */
+    public String tableSummary() {
+        return blockStates.summary(protocol) + " - " + entityTypes.summary(protocol);
+    }
+
+    /** {@code block_update} 收到并解出坐标与状态号的次数。 */
+    public int blockChanges() {
+        return blockChanges;
+    }
+
+    /** 最后一次方块变更原话一行；没收到过就说没收到，不报 (0,0,0)。 */
+    public String lastBlockChangeLine() {
+        return lastBlockChange == null
+                ? "未收到 block_update"
+                : "方块变更 " + blockChanges + " 次，最近一次 " + lastBlockChange.describe(blockStates);
+    }
+
     /**
      * 延迟读数只有「按了按钮之后」才存在：没发过就说没测，发过没答就说到答为止，
      * 绝不拿 status 那一趟的往返时间冒充 play 里的延迟。
@@ -609,6 +760,8 @@ public final class PlaySession implements AutoCloseable {
                 + " - 传送 见" + teleportsSeen + "/认" + teleportsAcked
                 + " - 发聊天 " + chatSent + " - 发命令 " + commandsSent
                 + " - 走动 " + movesSent + " - 转头 " + looksSent
+                + " - 实体 在场" + entities.size() + "/见" + entities.spawns()
+                + " - 方块变更 " + blockChanges
                 + " - 收聊天 " + chatLines.size() + " 条 - 发出字节 " + bytesSent
                 + (disconnectReason == null ? "" : " - 被踢：" + disconnectReason);
     }

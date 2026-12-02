@@ -185,7 +185,8 @@ class RemoteConnectionTest {
         assertTrue(connection.positionLine().contains("未连接，无坐标读数"), connection.positionLine());
         assertTrue(connection.latencyLine().contains("未连接，无延迟读数"), connection.latencyLine());
         assertTrue(connection.sessionLine().contains("未连接，无会话计数"), connection.sessionLine());
-        assertTrue(connection.entityLine().contains("未连接，无实体计数"), connection.entityLine());
+        assertTrue(connection.entityLine().contains("未连接，无实体读数"), connection.entityLine());
+        assertTrue(connection.blockLine().contains("未连接，无方块读数"), connection.blockLine());
         assertEquals(List.of("未连接，无包计数"), connection.packetCountLines(6));
         assertTrue(connection.recentLog().isEmpty());
     }

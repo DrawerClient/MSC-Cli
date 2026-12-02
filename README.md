@@ -905,16 +905,62 @@ java @build-out/online-accept/cp.arg "-javaagent:%USERPROFILE%/.msc/authlib-inje
 - 只声明 1.21.x 里实测过的档；其余一律「未登记，不猜号」并把已登记的列出来（话术现成）。
 - `VERIFIED_PLAY_LAYOUTS` 每扩一档都要配一次真连接验收，不写「理论上支持」。
 
-### M4 远程区块解析与世界渲染 —— 明确不排期
+### M4 远程区块解析与世界渲染 —— 渲染不排期，解码已开一刀
 
-强依赖方块/物品贴图与模型资产；按既定规矩素材由用户准备与修复，MSC 不代做、不转码、不分发。
-等 M1–M3 稳定再谈，现在只当未开工的长期轨道记着。
+渲染强依赖方块/物品贴图与模型资产；按既定规矩素材由用户准备与修复，MSC 不代做、不转码、不分发。
+**但「把线上字节解成能读的字段」这一层不需要任何素材**，所以它先走：实体与方块状态的解码见下面
+「实体与方块解码实测（2026-12-02）」一节。区块调色板（`section_blocks_update` 里的 palette）与
+`ItemStack` 的解码仍未开工，渲染本身照旧不排期。
 
 ### 提前说清的三条风险
 
 1. 遥测面容易被当成半成品客户端 —— 界面文案要直说这是遥测，不画假画面。
 2. 首连远程服可能触发导表：慢、要开服、可能要先下制品，这一切都得在用户同意之后才发生。
 3. 只做加密不做签名期间，在强制签名的服务器上会留下「连上了但话没送达」的中间态 —— 靠读数暴露，不靠掩盖。
+
+## 实体与方块解码实测（2026-12-02，`./gradlew runProtocolProbe`，原始日志 `build-out/probe-entity.log`）
+
+万用客户端的下一层：`dev.msc.entity` + `dev.msc.block` + `PlayWire` 的实体/方块读法，接进 `PlaySession`。
+形状全部从 `server/versions/1.21.11/paper-1.21.11.jar` 的 `javap -p -c` 现量，不照 wiki 记忆写。
+
+- **两条最容易写错的规则，都由 jar 定**：
+  `VecDeltaCodec`（`TRUNCATION_STEPS = 4096.0`）里某一轴的短整数是 **0** 表示「这一轴没动」，
+  原值一个比特都不改 —— 写成「加 0」会把坐标量化到 1/4096，几十包之后玩家被吸到格网上；
+  非零那几轴是「基准先乘 4096 取整，再加增量，再除回来」，基准本身也被量化一次。
+  角度是三枚字节，`Mth.unpackDegrees` = 字节 × 360 ÷ 256，是**方位不是差值**，所以覆盖不累加。
+- **`set_entity_data` 只量过宽度的序列化器才敢读**。`EntityDataSerializers` 里每一档都注明量法：
+  `Rotations` 是三枚 float（`c28000004280000042000000` = −64/64/32°，不是三枚字节）、
+  `OPTIONAL_BLOCK_STATE` 是一枚 varint（0 = 空，不是 bool+varint）、
+  `OPTIONAL_LIVING_ENTITY_REFERENCE` 是 bool + 16 字节 UUID。没量过的一律不在表里，
+  撞上就**停下并报「停在哪个号、还剩几字节」**，绝不往下猜 —— 猜中一次之后每包都读歪，比不读难查得多。
+- **本机 Paper 1.21.11 验过一遍**（内嵌起服，端口 25577，不碰 25565）。一轮 play 窗口收到 12678 个包，
+  `add_entity` 119、`move_entity_pos` 2485、`move_entity_pos_rot` 2141、`move_entity_rot` 78、
+  `rotate_head` 2926、`set_entity_motion` 2999、`remove_entities` 6、`set_entity_data` 445，
+  每一类的第一包日志里的**剩余未解字节都是 0**；结束读数 `实体 在场 113 / 见 119`，
+  全程没有一条「对不上号的位移」，也没有一条「这个号不在场」——说明位移的累加基准没跟丢。
+- **两枚序列化器号被真帧钉死**。`set_entity_data` 原始帧 `0d + 00612e090341a0000010007fff`：
+  `2e`=实体 46、`09 03 41a00000`=索引 9 用序列化器 **3** 读出 20.0（`DATA_HEALTH_ID` 是 float）、
+  `10 00 7f`=索引 16 用序列化器 **0** 读出 127（byte）、`ff` 收尾。
+  这与从 `EntityDataSerializers.<clinit>` 的注册顺序数出来的 0=BYTE、3=FLOAT 对上，
+  不再是「静态初始化读不出来只能按顺序推」的孤证。
+- **`add_entity` 那一帧逐字节能数**：`32`(50 字节) + `00`(包号) + `0136`(实体 54) +
+  16 字节 uuid + `9601`(类型 150) + 三枚 double + `00`(LpVec3 零向量) + `00 61 61`(三枚字节角) +
+  `00`(data)。加起来正好 50，所以「剩余未解字节=0」不是巧合而是把这包的字段表钉住了。
+  注意 1.21.11 的 `add_entity` **不带着地位**，所以 `Entity` 不猜着地与否，等第一个 `move_entity_*` 带来。
+- **表空的时候只报数字**。`方块状态表未命中：…blockstates-774.tsv 不存在（还没灌过表）`、
+  `实体类型 #150（表里没有）` 是这一轮日志的原话 —— 类型号与状态号是真的，名字没有就是不写。
+  灌表那一步（从运行中的服务端抄 `EntityType.REGISTRY` / `Block.BLOCK_STATE_REGISTRY`）还没做。
+- **这一轮没验到的**：`block_update` 整轮 0 个包（安静世界没有方块变动），所以它的形状只有 jar 证据
+  （`ClientboundBlockUpdatePacket` = `BlockPos` 8 字节 long + varint 状态号）与单测里手拼的帧，
+  真服的一帧要等有人改方块再补；`entity_position_sync`、`update_attributes`、`entity_event`、
+  `set_equipment`、区块 palette、`ItemStack` 解码都还没动。
+- 界面：遥测面原来那行「实体读数」不再是包计数，改读 `PlaySession.entitySummary()`
+  （在场/见/别/位移/转头/数据，以及数据包**逐包累计**的收尾情况），下面新增一行「方块与表」。
+  数据包的停档必须逐包数：只看第一包会把「四百包全卡在同一个序列化器上」藏起来，
+  所以 `ClientEntities` 记 `clean/stalled/truncated` 与「停在哪个号各几次」，读数原话摆出来。
+- `212` 条单测全绿（新增 `EntityTest` 12、`BlockStatesTest` 7、`EntityTypeNamesTest` 4、
+  `PlayWireTest` 13 条实体/方块帧用例，外加 `PacketBufferTest` 已有的 15 条 block pos/LpVec3 往返）。
+  实体与方块的用例钉的是**手算出来的具体数**（1.50244140625 = 6154/4096），不是把实现里的公式再抄一遍。
 
 ## 记下来的未来项
 

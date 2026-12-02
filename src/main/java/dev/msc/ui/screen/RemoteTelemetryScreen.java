@@ -37,7 +37,7 @@ import java.util.function.Supplier;
  */
 public final class RemoteTelemetryScreen extends Screen {
     private static final int LOG_ROW = 10;
-    private static final int BODY_TOP = 108;
+    private static final int BODY_TOP = 118;
     private static final int BODY_BOTTOM_OFFSET = 94;
     private static final int STRIP_GAP = 2;
     private static final int SLIDER_MIN_WIDTH = 96;
@@ -84,6 +84,7 @@ public final class RemoteTelemetryScreen extends Screen {
     private String latencyLine = "";
     private String sessionLine = "";
     private String entityLine = "";
+    private String blockLine = "";
     private long lastReadMs;
 
     public RemoteTelemetryScreen(RemoteSessions sessions) {
@@ -214,6 +215,7 @@ public final class RemoteTelemetryScreen extends Screen {
         latencyLine = connection.latencyLine();
         sessionLine = connection.sessionLine();
         entityLine = connection.entityLine();
+        blockLine = connection.blockLine();
         boolean up = connection.connected() || sessions.busy();
         probeButton.setEnabled(up);
         disconnectButton.setEnabled(connection.connected());
@@ -239,6 +241,8 @@ public final class RemoteTelemetryScreen extends Screen {
         graphics.textCentered(Lang.t("remotetelemetry.session", sessionLine), width / 2, 86, 8, UiColors.DIMMER,
                 false);
         graphics.textCentered(Lang.t("remotetelemetry.entity", entityLine), width / 2, 96, 8, UiColors.DIMMER,
+                false);
+        graphics.textCentered(Lang.t("remotetelemetry.block", blockLine), width / 2, 106, 8, UiColors.DIMMER,
                 false);
 
         int bottom = height - BODY_BOTTOM_OFFSET;

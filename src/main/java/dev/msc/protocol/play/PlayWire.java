@@ -1,5 +1,6 @@
 package dev.msc.protocol.play;
 
+import dev.msc.block.BlockChange;
 import dev.msc.protocol.chat.ComponentText;
 import dev.msc.protocol.packet.PacketBuffer;
 
@@ -34,7 +35,23 @@ import java.util.UUID;
  *   minecraft:client_information  common.ServerboundClientInformationPacket → level.ClientInformation.write
  *   minecraft:ping / pong         common.ClientboundPingPacket / ServerboundPongPacket = int
  *   minecraft:chunk_batch_received game.ServerboundChunkBatchReceivedPacket = float
+ *   minecraft:add_entity           game.ClientboundAddEntityPacket
+ *                                 = varint(id) + uuid + varint(类型号) + 3×double + LpVec3
+ *                                 + byte + byte + byte + varint(data)   —— 末尾不带着地位
+ *   minecraft:move_entity_pos      $Pos      = varint(id) + 3×short + bool(着地)
+ *   minecraft:move_entity_rot      $Rot      = varint(id) + 2×byte + bool
+ *   minecraft:move_entity_pos_rot  $PosRot   = varint(id) + 3×short + 2×byte + bool
+ *   minecraft:rotate_head          game.ClientboundRotateHeadPacket = varint(id) + byte
+ *   minecraft:set_entity_motion    game.ClientboundSetEntityMotionPacket = varint(id) + LpVec3
+ *   minecraft:remove_entities      game.ClientboundRemoveEntitiesPacket = varint(个数) + 逐个 varint
+ *   minecraft:set_entity_data      game.ClientboundSetEntityDataPacket
+ *                                 = varint(id) + 若干组 (byte 索引 + varint 序列化器号 + 值)，0xFF 收尾
+ *   minecraft:block_update         game.ClientboundBlockUpdatePacket = BlockPos(long) + varint(状态号)
  * </pre>
+ * 位移那三枚 short 的换算在 jar 的 {@code VecDeltaCodec}（{@code TRUNCATION_STEPS = 4096.0}）：
+ * 增量的意义是「{@code round(基准 × 4096) + 增量} 再除回 4096」，而某轴增量是 0 表示那一轴**没动**、
+ * 保持基准原值 —— 两条都在 {@link dev.msc.entity.Entity#applyDelta} 里实现，这里只负责把字节读出来。
+ *
  * 包号一个都不在这里写：{@link dev.msc.protocol.PacketTables} 从服务端注册表查。
  * 这里只管号之后的载荷。
  */
@@ -61,6 +78,52 @@ public final class PlayWire {
 
     /** {@code minecraft:player_chat}：签名消息。正文在服务端发的 utf 字段里，尾巴上还有未解析的字节。 */
     public record SignedChat(int globalIndex, UUID sender, String message, int unparsedBytes) {
+    }
+
+    /**
+     * {@code minecraft:add_entity} 的头：位置是绝对 double，速度是低精度向量，
+     * 角度是三枚字节（{@code Mth.packDegrees}），末尾的 {@code data} 按类型另作解释
+     * （玩家=那串 UUID 的哈希、投射物=射它的实体号、掉落物=…），这里只留数字不猜。
+     */
+    public record AddEntity(int id, UUID uuid, int typeId, double x, double y, double z,
+                            double[] movement, byte xRot, byte yRot, byte yHeadRot, int data) {
+    }
+
+    /**
+     * {@code move_entity_pos} / {@code move_entity_rot} / {@code move_entity_pos_rot} 三包合成一个形状。
+     * 没发的那几项留 0，靠 {@link #hasPosition()} / {@link #hasRotation()} 分清「没发」和「发了 0」——
+     * 位移的 0 在 {@code VecDeltaCodec} 里另有含义（那一轴保持原值），不能和缺字段混为一谈。
+     */
+    public record Move(int id, boolean hasPosition, short deltaX, short deltaY, short deltaZ,
+                       boolean hasRotation, byte yRot, byte xRot, boolean onGround) {
+    }
+
+    /** {@code minecraft:rotate_head}：只转头，身体角度不动。 */
+    public record HeadYaw(int id, byte yHeadRot) {
+    }
+
+    /** {@code minecraft:set_entity_motion}：三轴速度，低精度向量（不是 4096 分之一的短整数）。 */
+    public record Motion(int id, double[] movement) {
+    }
+
+    /**
+     * {@code minecraft:set_entity_data}：解出来的项，加上「为什么停」。
+     *
+     * {@code stoppedAtSerializer} 三档：{@link #STOPPED_CLEAN} 是正常读到 0xFF 收尾；
+     * {@link #STOPPED_TRUNCATED} 是帧到头还没见收尾（服务端发了截断的包，或 MSC 读多了）；
+     * 其余值是撞上了 MSC 没量过宽度的那个序列化器号 —— 后面的项一律不猜，
+     * {@link #unparsedBytes} 报的是停下的那一刻还剩几字节。
+     */
+    public record EntityData(int id, List<EntityDataEntry> entries, int stoppedAtSerializer, int unparsedBytes) {
+    }
+
+    /** {@link EntityData} 的 {@code stoppedAtSerializer}：正常读到 0xFF 收尾。 */
+    public static final int STOPPED_CLEAN = -1;
+    /** {@link EntityData} 的 {@code stoppedAtSerializer}：帧读到头，没见 0xFF。 */
+    public static final int STOPPED_TRUNCATED = -2;
+
+    /** 一项实体数据。可选字段「没有值」也是 null，要分辨得看 {@code serializerId} 是不是 optional 那几档。 */
+    public record EntityDataEntry(int index, int serializerId, String serializerName, Object value) {
     }
 
     private PlayWire() {
@@ -152,6 +215,111 @@ public final class PlayWire {
     /** {@code minecraft:player_abilities} 的第一字节是标志位；飞与不飞从这里能看出来。 */
     public static boolean readAbilityCanFly(PacketBuffer body) {
         return (body.readUnsignedByte() & 0x02) != 0;
+    }
+
+    /**
+     * {@code minecraft:add_entity}：{@code varint(id) + UUID + varint(类型号) + 3×double + LpVec3
+     * + byte + byte + byte + varint(data)}。
+     * 顺序照 {@code ClientboundAddEntityPacket} 的 read/write 两段字节码（末尾就是 data 那枚 varint，
+     * 这版**没有**「带地位」那一项）。
+     */
+    public static AddEntity readAddEntity(PacketBuffer body) {
+        int id = body.readVarInt();
+        UUID uuid = body.readUuid();
+        int typeId = body.readVarInt();
+        double x = body.readDouble();
+        double y = body.readDouble();
+        double z = body.readDouble();
+        double[] movement = body.readLpVec3();
+        byte xRot = body.readByte();
+        byte yRot = body.readByte();
+        byte yHeadRot = body.readByte();
+        int data = body.readVarInt();
+        return new AddEntity(id, uuid, typeId, x, y, z, movement, xRot, yRot, yHeadRot, data);
+    }
+
+    /** {@code minecraft:move_entity_pos}：三枚 short 增量 + 着地位，没有角度。 */
+    public static Move readMovePos(PacketBuffer body) {
+        int id = body.readVarInt();
+        short deltaX = body.readShort();
+        short deltaY = body.readShort();
+        short deltaZ = body.readShort();
+        boolean onGround = body.readBoolean();
+        return new Move(id, true, deltaX, deltaY, deltaZ, false, (byte) 0, (byte) 0, onGround);
+    }
+
+    /** {@code minecraft:move_entity_rot}：只有两枚角度字节 + 着地位。 */
+    public static Move readMoveRot(PacketBuffer body) {
+        int id = body.readVarInt();
+        byte yRot = body.readByte();
+        byte xRot = body.readByte();
+        boolean onGround = body.readBoolean();
+        return new Move(id, false, (short) 0, (short) 0, (short) 0, true, yRot, xRot, onGround);
+    }
+
+    /** {@code minecraft:move_entity_pos_rot}：上一包的合体。 */
+    public static Move readMovePosRot(PacketBuffer body) {
+        int id = body.readVarInt();
+        short deltaX = body.readShort();
+        short deltaY = body.readShort();
+        short deltaZ = body.readShort();
+        byte yRot = body.readByte();
+        byte xRot = body.readByte();
+        boolean onGround = body.readBoolean();
+        return new Move(id, true, deltaX, deltaY, deltaZ, true, yRot, xRot, onGround);
+    }
+
+    /** {@code minecraft:rotate_head}。 */
+    public static HeadYaw readRotateHead(PacketBuffer body) {
+        return new HeadYaw(body.readVarInt(), body.readByte());
+    }
+
+    /** {@code minecraft:set_entity_motion}：实体号 + 低精度速度向量。 */
+    public static Motion readSetEntityMotion(PacketBuffer body) {
+        int id = body.readVarInt();
+        return new Motion(id, body.readLpVec3());
+    }
+
+    /**
+     * {@code minecraft:remove_entities}：{@code FriendlyByteBuf.readIntIdList} 就是
+     * 「varint 个数 + 逐个 varint」。个数读不完（帧先到头）就照读到的那些返回，不抛。
+     */
+    public static List<Integer> readRemoveEntities(PacketBuffer body) {
+        int count = body.readVarInt();
+        List<Integer> ids = new ArrayList<>(Math.max(0, Math.min(count, 256)));
+        for (int index = 0; index < count && body.readableBytes() > 0; index++) {
+            ids.add(body.readVarInt());
+        }
+        return ids;
+    }
+
+    /**
+     * {@code minecraft:set_entity_data}：一组「byte 索引 + varint 序列化器号 + 值」，索引 0xFF 收尾。
+     * 循环形状照 {@code ClientboundSetEntityDataPacket.unpack}（{@code readUnsignedByte}，比 255 就停）。
+     * 序列化器号认不出来的那一项**不读值**：宽度不知道，往下读会把整个列表读歪，所以停下并报剩余字节。
+     */
+    public static EntityData readSetEntityData(PacketBuffer body) {
+        int id = body.readVarInt();
+        List<EntityDataEntry> entries = new ArrayList<>();
+        while (body.readableBytes() > 0) {
+            int index = body.readUnsignedByte();
+            if (index == EntityDataSerializers.TERMINATOR) {
+                return new EntityData(id, entries, STOPPED_CLEAN, body.readableBytes());
+            }
+            int serializerId = body.readVarInt();
+            EntityDataSerializers serializer = EntityDataSerializers.of(serializerId);
+            if (serializer == null) {
+                return new EntityData(id, entries, serializerId, body.readableBytes());
+            }
+            entries.add(new EntityDataEntry(index, serializerId, serializer.name().toLowerCase(),
+                    serializer.read(body)));
+        }
+        return new EntityData(id, entries, STOPPED_TRUNCATED, 0);
+    }
+
+    /** {@code minecraft:block_update}：8 字节的 {@code BlockPos} long + varint 状态号。 */
+    public static BlockChange readBlockUpdate(PacketBuffer body) {
+        return new BlockChange(body.readBlockPositionAsRecord(), body.readVarInt());
     }
 
     // ------------------------------------------------------------------ 写（MSC → 服务端）

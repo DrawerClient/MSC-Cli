@@ -15,6 +15,12 @@ public final class PacketBuffer {
     private static final int MAX_VARINT_BYTES = 5;
     private static final int MAX_VARLONG_BYTES = 10;
 
+    /** {@code LpVec3} 的四个常数，全部取自 1.21.11 那版 jar 的静态字段。 */
+    private static final double LP_MAX_QUANTIZED = 32766.0;
+    private static final int LP_CONTINUATION = 4;
+    private static final double LP_ABS_MAX = 1.7179869183E10;
+    private static final double LP_ABS_MIN = 3.051944088384301E-5;
+
     private byte[] data;
     private int writer;
     private int reader;
@@ -215,6 +221,115 @@ public final class PacketBuffer {
 
     public UUID readUuid() {
         return new UUID(readLong(), readLong());
+    }
+
+    /**
+     * {@code BlockPos} 的 long packing：y 占低 12 位（有符号），x、z 各占 26 位。
+     * 出处是拿真实现量出来的 —— {@code BlockPos.asLong(100,64,-200) = 0x0000193ffff38040}、
+     * {@code (1,2,3) = 0x0000004000003002}、{@code (-1,-1,-1) = 0xffffffffffffffff}。
+     */
+    public void writeBlockPosition(long packed) {
+        writeLong(packed);
+    }
+
+    /** 与 {@link #writeBlockPosition(long)} 成对；拆法照上面那三个实测值。 */
+    public long readBlockPosition() {
+        return readLong();
+    }
+
+    /**
+     * 原版的一个方块坐标。只带三个整数与「是不是从线上真读出来的」这一个开关 ——
+     * 读不出来的字段一律是 {@code null}，不拿 0 顶替「没有」。
+     */
+    public record BlockPosition(int x, int y, int z) {
+        /** 打包成线上那个 long（与 {@code BlockPos.asLong(int,int,int)} 同一算法）。 */
+        public long packed() {
+            return ((long) x & 0x3FFFFFFL) << 38 | ((long) z & 0x3FFFFFFL) << 12 | ((long) y & 0xFFFL);
+        }
+
+        public static BlockPosition ofPacked(long packed) {
+            // 三轴都是**有符号**段，全部靠算术右移补符号（照抄 BlockPos.fromLong 的三步移位）：
+            // 直接按位与会把 -200 读成 67108664、把 -1 读成 67108863
+            int x = (int) (packed >> 38);
+            int z = (int) ((packed << 26) >> 38);
+            int y = (int) (packed << 52 >> 52);
+            return new BlockPosition(x, y, z);
+        }
+    }
+
+    public void writeBlockPosition(int x, int y, int z) {
+        writeBlockPosition(new BlockPosition(x, y, z).packed());
+    }
+
+    public BlockPosition readBlockPositionAsRecord() {
+        return BlockPosition.ofPacked(readBlockPosition());
+    }
+
+    /**
+     * 1.21.11 的低精度向量（{@code LpVec3}）：三轴先除以共同的比例上限，各压成 15 位无符号偏置量，
+     * 拼进一个 48 位段里（x 在 3..17、y 在 18..32、z 在 33..47），低 3 位放比例与续读标志，
+     * 再小端写 1+1+4 字节；比例大到一位装不下时补一个 varint。
+     *
+     * 每一个常数与 shift 都是从 {@code paper-1.21.11.jar} 的 {@code LpVec3.write/read/pack/unpack}
+     * 字节码里量出来的，不是照 wiki 记忆写的：{@code DATA_BITS=15}、{@code MAX_QUANTIZED=32766}、
+     * {@code CONTINUATION_FLAG=4}、{@code X_OFFSET=3}/{@code Y=18}/{@code Z=33}、
+     * {@code ABS_MAX_VALUE=1.7179869183E10}、{@code ABS_MIN_VALUE=3.051944088384301E-5}，
+     * 并且 {@code (0,0,0)} 实测只写一字节 {@code 00}。
+     */
+    public void writeLpVec3(double x, double y, double z) {
+        double sx = sanitizeLp(x);
+        double sy = sanitizeLp(y);
+        double sz = sanitizeLp(z);
+        double absMax = Math.max(Math.abs(sx), Math.max(Math.abs(sy), Math.abs(sz)));
+        if (absMax < LP_ABS_MIN) {
+            writeByte(0);
+            return;
+        }
+        long ceil = (long) Math.ceil(absMax);
+        boolean pad = (ceil & 3L) != ceil;
+        long bits = (pad ? (ceil & 3L) | LP_CONTINUATION : ceil)
+                | packLp(sx / (double) ceil) << 3
+                | packLp(sy / (double) ceil) << 18
+                | packLp(sz / (double) ceil) << 33;
+        writeByte((int) (bits & 0xFF));
+        writeByte((int) ((bits >> 8) & 0xFF));
+        writeInt((int) (bits >>> 16));
+        if (pad) {
+            writeVarInt((int) (ceil >>> 2));
+        }
+    }
+
+    /** 与 {@link #writeLpVec3(double, double, double)} 成对，解出来的三轴原路乘回比例。 */
+    public double[] readLpVec3() {
+        int head = readUnsignedByte();
+        if (head == 0) {
+            return new double[]{0, 0, 0};
+        }
+        int second = readUnsignedByte();
+        long bits = (head & 0xFFL) | (second & 0xFFL) << 8 | (readInt() & 0xFFFFFFFFL) << 16;
+        long ceil = (head & LP_CONTINUATION) != 0
+                ? (head & 3L) | ((long) readVarInt() << 2)
+                : head & 3L;
+        return new double[]{unpackLp((bits >>> 3) & 0x7FFFL) * ceil,
+                unpackLp((bits >>> 18) & 0x7FFFL) * ceil,
+                unpackLp((bits >>> 33) & 0x7FFFL) * ceil};
+    }
+
+    private static double sanitizeLp(double value) {
+        if (Double.isNaN(value)) {
+            return 0;
+        }
+        return Math.clamp(value, -LP_ABS_MAX, LP_ABS_MAX);
+    }
+
+    /** {@code LpVec3.pack}：把 [-1,1] 偏置成 [0,32766] 的 15 位整数。 */
+    private static long packLp(double normalized) {
+        return Math.round((normalized * 0.5 + 0.5) * LP_MAX_QUANTIZED);
+    }
+
+    /** {@code LpVec3.unpack}：32767 是填充位，按 {@code min(raw,32766)} 收。 */
+    private static double unpackLp(long raw) {
+        return Math.min(raw & 0x7FFFL, LP_MAX_QUANTIZED) / LP_MAX_QUANTIZED * 2.0 - 1.0;
     }
 
     public byte[] readBytes(int length) {
