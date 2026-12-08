@@ -401,7 +401,10 @@ public final class Window implements AutoCloseable {
         if (point == null || frames + 1 != frame || screen == null) {
             return screen;
         }
-        pinnedCursor = new int[] {point[0], point[1]};
+        if (hidden) {
+            // 钉住只为离屏出图服务：可见窗口里钉住的话，之后真人点的每一下都被送到这个钉住的坐标
+            pinnedCursor = new int[] {point[0], point[1]};
+        }
         cursorX = point[0];
         cursorY = point[1];
         clickThrough(screen, cursorX, cursorY, 0);
