@@ -23,6 +23,8 @@ public final class GuiTextField implements RowWidget {
     private boolean tooltipDanger;
     /** 只收数字的栏位（端口、视距这些），见 {@link #onlyDigits()}。 */
     private boolean digits;
+    /** 数字栏是否允许一个打在最前的负号，见 {@link #onlyIntegers()}。 */
+    private boolean signed;
     /** 一个全角标点都不收的栏位（主机名、端口），见 {@link #rejectsFullWidth()}。 */
     private boolean fullWidth;
     /** 丢掉的全角字符数：界面拿它对增量喊一句，不数一下就喊。 */
@@ -76,6 +78,16 @@ public final class GuiTextField implements RowWidget {
     /** 只收数字：端口、视距这类栏位不该让人填出一句话来。 */
     public GuiTextField onlyDigits() {
         this.digits = true;
+        return this;
+    }
+
+    /**
+     * 收数字，也收打在最前面的负号：方块坐标填 {@code -7} 是常事，
+     * {@link #onlyDigits()} 会把负号吞成 {@code 7}，人看到的却是自己写的负数。
+     */
+    public GuiTextField onlyIntegers() {
+        this.digits = true;
+        this.signed = true;
         return this;
     }
 
@@ -206,11 +218,16 @@ public final class GuiTextField implements RowWidget {
         }
     }
 
+    /** 负号只认一个，且只认打在最前面那一个。 */
+    private boolean signedMinus(char value) {
+        return signed && value == '-' && cursor == 0 && !hasSelection() && text.indexOf('-') < 0;
+    }
+
     public void charTyped(char value) {
         if (!focused || value < 0x20 || value == 0x7F || text.length() >= MAX_LENGTH) {
             return;
         }
-        if (digits && (value < '0' || value > '9')) {
+        if (digits && !signedMinus(value) && (value < '0' || value > '9')) {
             return;
         }
         if (fullWidth && isFullWidth(value)) {
@@ -395,7 +412,9 @@ public final class GuiTextField implements RowWidget {
         }
         String cleaned = value.replace('\n', ' ').replace('\r', ' ');
         if (digits) {
-            cleaned = cleaned.replaceAll("[^0-9]", "");
+            String only = cleaned.replaceAll("[^0-9-]", "");
+            boolean keepMinus = signed && only.startsWith("-") && cursor == 0 && text.indexOf('-') < 0;
+            cleaned = (keepMinus ? "-" : "") + only.replace("-", "");
         }
         if (fullWidth) {
             StringBuilder kept = new StringBuilder(cleaned.length());

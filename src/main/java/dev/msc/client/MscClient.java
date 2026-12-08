@@ -32,6 +32,7 @@ import dev.msc.ui.screen.PlaceholderScreen;
 import dev.msc.ui.screen.PauseScreen;
 import dev.msc.ui.screen.PlayScreen;
 import dev.msc.ui.screen.PluginScreen;
+import dev.msc.ui.screen.RemoteInteractScreen;
 import dev.msc.ui.screen.RemoteServerEditScreen;
 import dev.msc.ui.screen.RemoteServerListScreen;
 import dev.msc.ui.screen.RemoteTelemetryScreen;
@@ -153,6 +154,7 @@ public final class MscClient {
             case "remoteadd" -> window.push(new RemoteServerEditScreen(
                     dev.msc.remote.RemoteServerEntry.Store.open(), null));
             case "telemetry" -> window.push(new RemoteTelemetryScreen(RemoteSessions.shared()));
+            case "interact" -> window.push(new RemoteInteractScreen(RemoteSessions.shared().connection()));
             case "play" -> window.push(new PlayScreen(server));
             case "plugins" -> window.push(new PluginScreen(server));
             case "settings" -> window.push(new SettingsScreen());

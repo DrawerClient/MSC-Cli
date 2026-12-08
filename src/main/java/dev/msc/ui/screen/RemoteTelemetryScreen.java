@@ -59,6 +59,7 @@ public final class RemoteTelemetryScreen extends Screen {
     private GuiButton roomButton;
     private GuiButton playButton;
     private GuiButton terrainButton;
+    private GuiButton interactButton;
     private final List<GuiButton> walkButtons = new ArrayList<>();
     private final List<GuiButton> lookButtons = new ArrayList<>();
     private GuiSlider stepSlider;
@@ -103,8 +104,9 @@ public final class RemoteTelemetryScreen extends Screen {
         input = new GuiTextField(width / 2 - 150, height - 86, 300, "");
         input.onSubmit(this::sendText);
         int gap = 2;
-        int buttonWidth = GuiButton.HALF_WIDTH;
-        int rowWidth = buttonWidth * 4 + gap * 3;
+        // 五列一排：逻辑宽度最窄 427 的机器上也要摆得下，钮宽跟着窗口走而不是钉死 HALF_WIDTH
+        int buttonWidth = Math.max(70, (width - 16 - gap * 4) / 5);
+        int rowWidth = buttonWidth * 5 + gap * 4;
         int actionLeft = (width - rowWidth) / 2;
         int topRow = height - 50;
         int bottomRow = height - 26;
@@ -132,6 +134,9 @@ public final class RemoteTelemetryScreen extends Screen {
         terrainButton = new GuiButton(actionLeft + (buttonWidth + gap) * 3, bottomRow,
                 buttonWidth, Lang.t("remotetelemetry.terrain"), this::openTerrain)
                 .setTooltip(Lang.t("remotetelemetry.tip.terrain"));
+        interactButton = new GuiButton(actionLeft + (buttonWidth + gap) * 4, bottomRow,
+                buttonWidth, Lang.t("remotetelemetry.interact"), this::openInteract)
+                .setTooltip(Lang.t("remotetelemetry.tip.interact"));
         buildStrip();
         readNow();
         notice(Lang.t("notice.remotetelemetry.idle"));
@@ -157,6 +162,11 @@ public final class RemoteTelemetryScreen extends Screen {
 
     private void openRoomManagement() {
         window.push(new RoomManagementScreen(connection, roomHost));
+    }
+
+    /** 交互面：挥、挖、放、攻击、换手、容器点槽 —— 参数全在那一页上摆着。 */
+    private void openInteract() {
+        window.push(new RemoteInteractScreen(connection));
     }
 
     private void toggleView() {
@@ -369,7 +379,7 @@ public final class RemoteTelemetryScreen extends Screen {
 
     private List<GuiButton> buttons() {
         return List.of(probeButton, refreshButton, viewButton, disconnectButton, backButton,
-                roomButton, playButton, terrainButton);
+                roomButton, playButton, terrainButton, interactButton);
     }
 
     private List<RowWidget> stripWidgets() {
