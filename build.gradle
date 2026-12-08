@@ -211,7 +211,9 @@ tasks.register('runProtocolProbe', JavaExec) {
             // 全量包号表几百行，进文件；工作目录是 server/，所以写绝对路径
             'msc.probe.iddump': new File(mscBuild, 'protocol-ids.txt').absolutePath,
             // 组件宽度普查表同理落在注册表目录，不写进 server/
-            'msc.probe.components': new File(mscBuild, 'registry/data_component_wire.json').absolutePath
+            'msc.probe.components': new File(mscBuild, 'registry/data_component_wire.json').absolutePath,
+            // 「手里这东西按住几 tick 结算」普查表（#30）
+            'msc.probe.itemuse': new File(mscBuild, 'registry/item_use.json').absolutePath
     ])
 }
 

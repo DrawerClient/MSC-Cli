@@ -172,6 +172,22 @@ public final class PlayWire {
         public boolean complete() {
             return stoppedAtComponent == STOPPED_CLEAN;
         }
+
+        /**
+         * 这一件<b>按住</b>多少 tick 才结算（{@code consumable.consumeSeconds × 20} 截断）。
+         *
+         * 没带 {@code minecraft:consumable} 组件就回 0，意思是「服务端不会因为它按住而结算」——
+         * 那不是「不知道」，是量过的事实：{@code Item.getUseDuration} 在没有消耗品、又不能格挡时返回 0
+         * （{@code build-out/use-itemduration.txt}）。0 档的道具走的是「点一下就结算」那条路。
+         */
+        public int holdTicks() {
+            for (Component component : added) {
+                if (component.value() instanceof ItemComponents.Consumable consumable) {
+                    return consumable.holdTicks();
+                }
+            }
+            return 0;
+        }
     }
 
     /** 补丁里的一项：类型号 + 原名 + 按量到的形状读出的值（形状只给宽度不给值的就留 null）。 */
@@ -457,6 +473,8 @@ public final class PlayWire {
      *
      * 补丁里每项 = varint 类型号 + 该类型的值，而值**不带头长度**，所以宽度只能问 {@link ItemComponents}。
      * 问到就继续，问不到就带着「停在哪一项、补丁还剩几字节」返回 —— 物品号与数量在补丁之前，永远读得到。
+     * 唯一的例外是 {@code consumable}：前缀一定读得尽（按住时长要用它），效果列表读不尽，
+     * 所以读完前缀后还要看 {@link ItemComponents.Consumable#complete()}，带效果的就照旧记「停在 #24」。
      */
     public static WireItem readItemStack(PacketBuffer body) {
         if (body.readableBytes() == 0) {
@@ -492,6 +510,11 @@ public final class PlayWire {
                 return new WireItem(count, itemId, id, added, removed, STOPPED_TRUNCATED, 0);
             }
             added.add(new Component(typeId, component.registryName(), value));
+            // consumable 是唯一「形状说自己收得尽、其实未必」的一型：前缀一定读得到，
+            // 效果列表读不到。前缀照样进 added（按住时长要用），但补丁算没读尽。
+            if (value instanceof ItemComponents.Consumable consumable && !consumable.complete()) {
+                return new WireItem(count, itemId, id, added, removed, typeId, body.readableBytes());
+            }
         }
         for (int index = 0; index < toRemove; index++) {
             if (body.readableBytes() == 0) {
@@ -730,7 +753,8 @@ public final class PlayWire {
     public static final int HAND_MAIN = 0;
     public static final int HAND_OFF = 1;
 
-    /** {@code minecraft:block_dig} 的三种「挖」与两种丢弃，序号量自 {@code ServerboundPlayerActionPacket$Action}。 */
+    /** {@code minecraft:block_dig} 的三种「挖」与两种丢弃，序号量自 {@code ServerboundPlayerActionPacket$Action}
+     *  的声明序（{@code build-out/use-actionenum.txt}）：start0 abort1 stop2 drop_all3 drop4 release5 swap6 stab7。 */
     public static final int ACTION_START_DIG = 0;
     public static final int ACTION_ABORT_DIG = 1;
     public static final int ACTION_STOP_DIG = 2;
@@ -738,6 +762,27 @@ public final class PlayWire {
     public static final int ACTION_DROP_STACK = 3;
     public static final int ACTION_RELEASE_USE = 5;
     public static final int ACTION_SWAP_OFFHAND = 6;
+    /**
+     * {@code STAB}(=7)：三叉戟掷出后原版客户端补的那一档。服务端确实有分支（反查
+     * {@code build-out/use-switchmap.txt} + {@code build-out/use-stab.txt}），但它读的是主手物品的
+     * {@code PIERCING_WEAPON} 组件，组件不在就 <b>直接 return</b> —— 普通物品发 07 只是白发。
+     */
+    public static final int ACTION_STAB = 7;
+
+    /** 动作号的名，日志与界面用；表外的号原样报出来，不猜。 */
+    public static String actionTypeName(int actionOrdinal) {
+        return switch (actionOrdinal) {
+            case ACTION_START_DIG -> "start_dig";
+            case ACTION_ABORT_DIG -> "abort_dig";
+            case ACTION_STOP_DIG -> "stop_dig";
+            case ACTION_DROP_STACK -> "drop_stack";
+            case ACTION_DROP_ITEM -> "drop_one";
+            case ACTION_RELEASE_USE -> "release_use";
+            case ACTION_SWAP_OFFHAND -> "swap_offhand";
+            case ACTION_STAB -> "stab";
+            default -> "未知(" + actionOrdinal + ")";
+        };
+    }
 
     /** {@code minecraft:interact} 的三档：右点 / 攻击 / 定点右点（{@code ActionType} 声明序）。 */
     public static final int INTERACT_ATTACK = 1;

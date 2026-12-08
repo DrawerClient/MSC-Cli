@@ -721,6 +721,107 @@ class PlayWireTest {
         assertEquals(3, ItemComponents.of(3).id(), "#3 = minecraft:damage，量过宽度才进表");
     }
 
+    /**
+     * {@code minecraft:food}(#23) 与 {@code minecraft:consumable}(#24) 是「按住几 tick 结算」唯一的凭据，
+     * 字节全来自活服务端普查（{@code build-out/shape-probe18.log} 的 {@code 组件=} 那一段）：
+     * 苹果 {@code 3fcccccd019c050100}、干海带 {@code 3f4ccccd019c050100}、牛奶 {@code 3fcccccd029b05000102}。
+     * 音效号写的是 {@code id + 1}（optional holder），苹果的 668 就是注册表 667 {@code entity.generic.eat} 加一。
+     *
+     * <b>带效果的消耗品读得尽前缀、读不尽整项</b>：效果列表是多态编码、还没量宽度，
+     * 所以那一格仍然记「停在 #24」并把剩余字节报出来 —— 但时长已经拿到了，不受影响。
+     *
+     * 时长是 {@code consumeSeconds × 20} <b>截断</b>（服务端 {@code Consumable#consumeTicks} 的字节码），
+     * 所以 1.6s 与 0.8s 分别落在 32 与 16，而不是任何「默认 32」。
+     */
+    @Test
+    void consumableAndFoodComponentsGiveTheHoldLength() {
+        // 苹果：加 2 项（#24 consumable、#23 food），去 0 项
+        PlayWire.WireItem apple = PlayWire.readItemStack(
+                frame("01fd060200183fcccccd019c05010017044019999a00"));
+        assertEquals("minecraft:apple", apple.id());
+        assertTrue(apple.complete(), "效果数为 0 的 consumable 整项读尽");
+        assertEquals(2, apple.added().size());
+        ItemComponents.Consumable eaten = (ItemComponents.Consumable) apple.added().get(0).value();
+        assertEquals(1.6f, eaten.seconds(), 0.0001f);
+        assertEquals(32, eaten.holdTicks());
+        assertEquals("eat", eaten.animationName());
+        assertEquals(668, eaten.soundHolder(), "线上是 optional holder 的 id+1");
+        assertEquals(667, eaten.soundId());
+        assertTrue(eaten.particles());
+        assertEquals(0, eaten.effectCount());
+        ItemComponents.Food nutrition = (ItemComponents.Food) apple.added().get(1).value();
+        assertEquals(4, nutrition.nutrition());
+        assertEquals(2.4f, nutrition.saturation(), 0.0001f);
+        assertFalse(nutrition.canAlwaysEat());
+        assertEquals(32, apple.holdTicks(), "按住时长取自线上前缀，不是猜的 32");
+
+        // 干海带 0.8s → 16 tick：这一条就是「不能写死 32」的证据
+        PlayWire.WireItem kelp = PlayWire.readItemStack(frame("01d3080100183f4ccccd019c050100"));
+        assertEquals(16, kelp.holdTicks());
+
+        // 蜂蜜瓶 2.0s → 40 tick，且带 1 个效果：前缀读尽，尾部留给服务端
+        PlayWire.WireItem honey = PlayWire.readItemStack(frame("01e50a0100184000000002a8060001010212"));
+        ItemComponents.Consumable drank = (ItemComponents.Consumable) honey.added().get(0).value();
+        assertEquals(40, drank.holdTicks());
+        assertEquals(1, drank.effectCount());
+        assertFalse(drank.complete());
+        assertEquals(24, honey.stoppedAtComponent());
+        assertEquals(3, honey.unparsedBytes(), "效果列表还剩 010212");
+
+        // 牛奶：清空状态效果那一档，同样停在 #24，剩 1 字节
+        PlayWire.WireItem milk = PlayWire.readItemStack(frame("01fa070100183fcccccd029b05000102"));
+        assertEquals("drink", ((ItemComponents.Consumable) milk.added().get(0).value()).animationName());
+        assertEquals(24, milk.stoppedAtComponent());
+        assertEquals(1, milk.unparsedBytes());
+
+        // 没带 consumable 的栈：holdTicks 是 0（「按住不结算」），不是查不到就兜一个数
+        assertEquals(0, PlayWire.readItemStack(frame("01a3070000")).holdTicks());
+    }
+
+    /**
+     * consumable/food 读得尽字节，但 MSC 还原不出它们的序列化形式（{@code Hash.UNHASHABLE}），
+     * 所以带这两项的槽<b>不进改动表</b>，服务端会补发 {@code set_slot} 回正。
+     * 停在未读尽的项也要在 {@code blocked} 里说清是「效果列表」而不是笼统的「未量」。
+     */
+    @Test
+    void foodAndConsumableKeepTheirSlotOutOfTheChangeList() {
+        PlayWire.WireItem apple = PlayWire.readItemStack(
+                frame("01fd060200183fcccccd019c05010017044019999a00"));
+        PlayWire.HashedStack hashed = PlayWire.hashed(apple);
+        assertFalse(hashed.sendable());
+        assertTrue(apple.complete(), "苹果这项本身是读尽的，卡在哈希不在读");
+        assertEquals(2, hashed.blocked().size(), "food 与 consumable 各报一条原因");
+        assertTrue(hashed.blocked().get(0).contains("效果列表"), hashed.blocked().toString());
+
+        PlayWire.WireItem milk = PlayWire.readItemStack(frame("01fa070100183fcccccd029b05000102"));
+        PlayWire.HashedStack stuck = PlayWire.hashed(milk);
+        assertFalse(stuck.sendable());
+        assertTrue(stuck.blocked().stream().anyMatch(line -> line.contains("补丁未读尽")),
+                stuck.blocked().toString());
+    }
+
+    /** 动画表是 {@code ItemUseAnimation} 的声明序（12 档），表外的号原样报成 {@code #N}，不挪用别的档。 */
+    @Test
+    void useAnimationTableStaysInsideTheMeasuredOrdinals() {
+        assertEquals(12, ItemComponents.ANIMATION_NAMES.length);
+        assertEquals("eat", ItemComponents.animationName(1));
+        assertEquals("spear", ItemComponents.animationName(11));
+        assertEquals("#12", ItemComponents.animationName(12), "服务端加了新档时要看得见，不是悄悄当成 spear");
+        assertEquals("#-1", ItemComponents.animationName(-1));
+    }
+
+    /** {@code ServerboundPlayerActionPacket$Action} 的声明序（{@code build-out/use-actionenum.txt}）。 */
+    @Test
+    void playerActionTypesTheEightMeasuredOrdinals() {
+        assertEquals("start_dig", PlayWire.actionTypeName(0));
+        assertEquals("drop_stack", PlayWire.actionTypeName(PlayWire.ACTION_DROP_STACK));
+        assertEquals("drop_one", PlayWire.actionTypeName(PlayWire.ACTION_DROP_ITEM));
+        assertEquals("release_use", PlayWire.actionTypeName(PlayWire.ACTION_RELEASE_USE));
+        assertEquals("swap_offhand", PlayWire.actionTypeName(PlayWire.ACTION_SWAP_OFFHAND));
+        assertEquals("stab", PlayWire.actionTypeName(PlayWire.ACTION_STAB));
+        assertEquals("未知(8)", PlayWire.actionTypeName(8));
+    }
+
     /** {@code minecraft:container_set_slot}：byte 容器号 + varint 状态号 + <b>short</b> 槽位 + 栈。 */
     @Test
     void containerSetSlotUsesAShortForTheSlotNumber() {

@@ -71,7 +71,8 @@ public final class RemoteConnection {
     private enum Intent {
         CHAT, COMMAND, FORWARD, STRAFE, RISE, YAW, PITCH, FLY, LATENCY,
         SWING, CARRIED, SWAP_OFFHAND, USE_ITEM, RELEASE_USE, DIG, PLACE, INTERACT,
-        CLOSE_MENU, CLICK_SLOT, MENU_BUTTON
+        CLOSE_MENU, CLICK_SLOT, MENU_BUTTON,
+        DROP_ONE, DROP_STACK, HELD_USE, HELD_RELEASE
     }
 
     /**
@@ -684,6 +685,51 @@ public final class RemoteConnection {
         return queue("松开使用", Intent.RELEASE_USE, "release_use_item", 0);
     }
 
+    // ---------------------------------------------- 手持消耗与丢弃（#30，时长全靠普查表）
+
+    /**
+     * 按住手里的东西（消耗品吃法）：发 {@code use_item}，并按「线上 consumable 前缀 → 普查表」的次序
+     * 记下松手时机。泵线程到点自动补 {@code release_use_item}；没到点就调 {@link #releaseHeldUse()}
+     * 是<b>取消</b>，服务端不结算这一件。
+     */
+    public String heldUse(boolean offHand) {
+        return queue("按住消耗", Intent.HELD_USE, (offHand ? "副手" : "主手") + " 按住", 0,
+                offHand ? 1 : 0, 0, 0, 0L);
+    }
+
+    /** 松手（没到点就是取消）。没在按住时报「没按着」，不发空包。 */
+    public String releaseHeldUse() {
+        return queue("松手", Intent.HELD_RELEASE, "release_use_item", 0);
+    }
+
+    /** 丢一个（{@code DROP_ITEM}=4）。服务端同 tick 20 枚踢线，本端先按 100ms 一枚拦着。 */
+    public String dropOne() {
+        return queue("丢弃一个", Intent.DROP_ONE, "DROP_ITEM", 0);
+    }
+
+    /** 丢整叠（{@code DROP_ALL_ITEMS}=3）：服务端这一档<b>没有</b>那本 dropCount 账，不受 20/tick 限制。 */
+    public String dropStack() {
+        return queue("丢弃整叠", Intent.DROP_STACK, "DROP_ALL_ITEMS", 0);
+    }
+
+    /** 手里那件是什么（服务端给的 {@code set_equipment} 主手），没收到过就说没收到。 */
+    public String heldLine() {
+        PlaySession play = session;
+        return play == null ? "未连接，无手持读数" : play.heldLine();
+    }
+
+    /** 按住中的读数（第几 tick / 目标 / 结算与取消计数）。 */
+    public String heldUseLine() {
+        PlaySession play = session;
+        return play == null ? "未连接，无按住读数" : play.heldUseLine();
+    }
+
+    /** 丢弃读数（发出几枚、本端拦下几枚）。 */
+    public String dropLine() {
+        PlaySession play = session;
+        return play == null ? "未连接，无丢弃读数" : play.dropLine();
+    }
+
     /**
      * 挖一个方块的某个面。档位是 {@code player_action} 的 0=开始、1=中断、2=停止；
      * 面的序号照 {@code Direction} 量到的那张表：down=0 up=1 north=2 south=3 west=4 east=5。
@@ -719,12 +765,13 @@ public final class RemoteConnection {
     }
 
     /**
-     * 点容器里的一格。<b>改动表是空的</b>：带改动要算 {@code HashedPatchMap} 的哈希，
-     * 那个生成器还没量（任务 #28），乱填哈希服务端会把整包丢掉，所以这里只报「我点了哪一格」。
+     * 点容器里的一格。改动表由 {@code PlaySession#sendContainerClick} 按 {@code AbstractContainerMenu.doClick}
+     * 预测出来（#28 量的哈希），算不出哈希的槽（快捷移动、合成格、补丁没读尽）留空表让服务端回正 ——
+     * 猜错的代价是多一包 {@code set_slot}，不是踢线。
      */
     public String clickSlot(int containerId, int slot, int button, int clickTypeOrdinal) {
         return queue("点槽", Intent.CLICK_SLOT, "容器 " + containerId + " 槽 " + slot + " 键 " + button
-                + " 类型 " + clickTypeName(clickTypeOrdinal) + "（改动表空，槽位不会真动）", 0,
+                + " 类型 " + clickTypeName(clickTypeOrdinal), 0,
                 containerId, button, slot, clickTypeOrdinal);
     }
 
@@ -832,6 +879,13 @@ public final class RemoteConnection {
                         log("[远程] 发出错：" + failure.getClass().getSimpleName() + ": " + failure.getMessage());
                     }
                 }
+                // 按住消耗的计时挂在这条线程上：一圈最多 PUMP_WAIT_MS，到点就自动补松手，
+                // 界面不需要自己数 tick（墙钟在 PlaySession 里算）。
+                try {
+                    play.advanceHeldUse();
+                } catch (Throwable failure) {
+                    log("[远程] 松手包出错：" + failure.getClass().getSimpleName() + ": " + failure.getMessage());
+                }
                 dev.msc.protocol.chat.ProfileKey fresh = pendingChatKey;
                 if (fresh != null) {
                     pendingChatKey = null;
@@ -893,6 +947,10 @@ public final class RemoteConnection {
             case CLOSE_MENU -> play.sendContainerClose(job.aux());
             case CLICK_SLOT -> play.sendContainerClick(job.aux(), job.extra(), job.face(), (int) job.pos());
             case MENU_BUTTON -> play.sendContainerButton(job.aux(), job.face());
+            case DROP_ONE -> log(play.sendDropItem(false));
+            case DROP_STACK -> log(play.sendDropItem(true));
+            case HELD_USE -> log(play.startHeldUse(job.aux()));
+            case HELD_RELEASE -> log(play.stopHeldUse(false));
         }
     }
 

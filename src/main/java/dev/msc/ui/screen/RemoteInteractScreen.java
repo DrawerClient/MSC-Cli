@@ -33,6 +33,15 @@ import java.util.function.Supplier;
  *       按钮槽、以及补丁没读尽的格子一律留空表。猜错的代价是多一包 {@code set_slot} 回正，
  *       不是踢线（服务端 {@code RemoteSlot$Synchronized.matches} 不成立才补发），
  *       所以容器读数把「预测几次、被回正几次」原样摆出来；</li>
+ *   <li><b>按住消耗</b>：这一面<b>没有</b>「按住几 tick」的输入栏 —— 时长按的是服务端真发的那份
+ *       {@code minecraft:consumable} 前缀（线上字节算出的 {@code consumeSeconds × 20} 截断），
+ *       前缀读不到才退回普查表 {@link dev.msc.item.ItemUseTable}；表里没有这件就是「按住不结算」，
+ *       界面直接这么说，不拿 32 兜底。蓄力类（弓、盾、三叉戟、弩）按多久都不会自己结算，
+ *       <b>松手那包才是结算点</b>；而对消耗类提前松手是<b>取消</b>（服务端 {@code releaseUsingItem}
+ *       走 cancel 分支），所以读数分「自动结算 N 次 / 提前取消 M 次」两笔报；</li>
+ *   <li><b>丢弃</b>：{@code DROP_ITEM} 在服务端有一本「同一 tick 攒到 20 枚就踢线」的账
+ *       （{@code build-out/sgpli.txt} 的 385 段），本端先按 100ms 一枚拦着，被拦下的次数进读数，
+ *       不静默丢掉；{@code DROP_ALL_ITEMS} 没这本账，所以不限。</li>
  *   <li><b>没连上</b>：所有按钮照旧点亮，按下去得到的是一句「远程客户端未连接」，不是静默无反应。</li>
  * </ul>
  *
@@ -55,8 +64,10 @@ public final class RemoteInteractScreen extends Screen {
     private static final int FIELD_PITCH = GuiButton.HEIGHT + 5;
     /** 正文框与遥测面对齐：两行参数正好收在 118 之前。 */
     private static final int BODY_TOP = 118;
-    /** 底下三排动作钮（6 列 × 3 排 = 18 格，摆 16 枚钮加返回）。 */
+    /** 底下三排动作钮（7 列 × 3 排 = 21 格，摆 20 枚钮加返回）。 */
     private static final int BUTTON_ROWS = 3;
+    /** 钮那一排比参数栏多一格：加到 20 枚还塞得下三排，不必把容器账挤成一两行。 */
+    private static final int BUTTON_COLUMNS = 7;
     private static final int BUTTON_PITCH = GuiButton.HEIGHT + GAP;
     private static final int BUTTON_BOTTOM = 26;
     /** 节流：账是泵线程在写，界面每半秒取一份副本。 */
@@ -181,6 +192,14 @@ public final class RemoteInteractScreen extends Screen {
         addAction("interact.carried", () -> connection.setCarried(hotbar), "interact.tip.carried");
         addAction("interact.swap", () -> connection.swapOffhand(hotbar), "interact.tip.swap");
 
+        // 按住消耗：时长不摆成输入栏 —— 按几 tick 是服务端组件与普查表说了算，
+        // 这里只决定「开始按」和「松手」，读数把第几 tick 报出来。
+        addAction("interact.held.use", () -> connection.heldUse(hand == PlayWire.HAND_OFF),
+                "interact.tip.heldUse");
+        addAction("interact.held.release", connection::releaseHeldUse, "interact.tip.heldRelease");
+        addAction("interact.drop.one", connection::dropOne, "interact.tip.dropOne");
+        addAction("interact.drop.stack", connection::dropStack, "interact.tip.dropStack");
+
         addAction("interact.close", () -> {
             Numbers numbers = new Numbers();
             int container = numbers.read(Lang.t("interact.container"), containerField);
@@ -292,6 +311,10 @@ public final class RemoteInteractScreen extends Screen {
         positionLine = connection.positionLine();
         menuLine = connection.menuLine();
         List<String> rows = new ArrayList<>(connection.containerLines(BODY_LINES));
+        // 手持/按住/丢弃三行摆在最前：容器账会一直往下滚，这三行是「按下钮之后有没有动」的凭据
+        rows.add(0, connection.dropLine());
+        rows.add(0, connection.heldUseLine());
+        rows.add(0, connection.heldLine());
         if (!connection.connected()) {
             rows.add(0, Lang.t("interact.disconnected"));
         }
@@ -310,7 +333,7 @@ public final class RemoteInteractScreen extends Screen {
         int secondLabels = firstLabels + LABEL_LIFT + FIELD_PITCH;
         int buttonTop = height - BUTTON_BOTTOM - BUTTON_PITCH * (BUTTON_ROWS - 1);
         layoutFields(graphics, col, firstLabels, secondLabels);
-        layoutButtons(col, buttonTop);
+        layoutButtons(Math.max(48, (width - 16 - GAP * (BUTTON_COLUMNS - 1)) / BUTTON_COLUMNS), buttonTop);
 
         bodyBottom = Math.max(BODY_TOP + LOG_ROW, buttonTop - 4);
         graphics.fill(6, BODY_TOP, width - 12, bodyBottom - BODY_TOP, UiColors.LOG_PANEL);
@@ -348,14 +371,14 @@ public final class RemoteInteractScreen extends Screen {
         hotbarButton.setBounds(8 + (col + GAP) * 4, secondRow, col * 2 + GAP);
     }
 
-    /** 底下三排：十六枚动作钮按 6 列铺开，返回紧跟在最后一枚后面同一排。 */
+    /** 底下三排：二十枚动作钮按 7 列铺开，返回紧跟在最后一枚后面同一排。 */
     private void layoutButtons(int col, int top) {
         for (int index = 0; index < actions.size(); index++) {
-            actions.get(index).setBounds(8 + (col + GAP) * (index % COLUMNS),
-                    top + BUTTON_PITCH * (index / COLUMNS), col);
+            actions.get(index).setBounds(8 + (col + GAP) * (index % BUTTON_COLUMNS),
+                    top + BUTTON_PITCH * (index / BUTTON_COLUMNS), col);
         }
-        int lastRow = (actions.size() - 1) / COLUMNS;
-        int lastColumn = (actions.size() - 1) % COLUMNS;
+        int lastRow = (actions.size() - 1) / BUTTON_COLUMNS;
+        int lastColumn = (actions.size() - 1) % BUTTON_COLUMNS;
         backButton.setBounds(8 + (col + GAP) * (lastColumn + 1), top + BUTTON_PITCH * lastRow, col);
     }
 

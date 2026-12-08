@@ -204,4 +204,41 @@ class RemoteConnectionTest {
         }
         assertEquals("远程客户端未连接", connection.disconnect(), "没连上过也要能安全返回");
     }
+
+    /**
+     * 交互页每一枚钮在未连接时都要报出发不出去的原话：手里没账、没连上，都不能静默。
+     * 按住消耗与丢弃（#30）尤其如此 —— 它们的时长来自服务端给的 {@code consumable} 前缀或普查表，
+     * 两者都不在的时候发出去只会是一发没有依据的 {@code use_item}。
+     */
+    @Test
+    void everyInteractionButtonNamesItselfWhenNothingIsConnected() {
+        RemoteConnection connection = new RemoteConnection(line -> {
+        });
+
+        for (String result : List.of(
+                connection.swing(false), connection.swing(true),
+                connection.dig(0, 1, 2, 3, 1), connection.place(1, 2, 3, 1, false),
+                connection.interactEntity(61, false), connection.interactEntity(61, true),
+                connection.useItem(false), connection.releaseUseItem(),
+                connection.setCarried(3), connection.swapOffhand(3),
+                connection.closeContainer(0), connection.clickSlot(0, 1, 0, 0),
+                connection.containerButton(0, 1),
+                connection.heldUse(false), connection.heldUse(true), connection.releaseHeldUse(),
+                connection.dropOne(), connection.dropStack())) {
+            assertTrue(result.contains("远程客户端未连接"), result);
+        }
+    }
+
+    /** 手持、按住、丢弃三行读数没连上时说的是「未连接」，不摆「空手」「0/0」那种假数。 */
+    @Test
+    void heldDropAndMenuReadoutsAdmitThereIsNothingToRead() {
+        RemoteConnection connection = new RemoteConnection(line -> {
+        });
+
+        assertTrue(connection.heldLine().contains("未连接，无手持读数"), connection.heldLine());
+        assertTrue(connection.heldUseLine().contains("未连接，无按住读数"), connection.heldUseLine());
+        assertTrue(connection.dropLine().contains("未连接，无丢弃读数"), connection.dropLine());
+        assertTrue(connection.menuLine().contains("未连接，无容器读数"), connection.menuLine());
+        assertEquals(List.of("未连接，无容器清单"), connection.containerLines(20));
+    }
 }

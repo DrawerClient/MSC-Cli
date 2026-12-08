@@ -33,7 +33,11 @@ import dev.msc.protocol.packet.PacketBuffer;
  *       头两字节 {@code 0f} 正好跟着 15 字节）；</li>
  *   <li>{@link Shape#BOOL} —— 一字节 0/1（{@code enchantment_glint_override} 量到 {@code 00}，
  *       与 varint 同形，但值类是 {@code Boolean} 所以按 bool 收）；</li>
- *   <li>{@link Shape#NOTHING} —— 零宽，「有这一项」本身就是意思（{@code glider} 量到 0 字节）。</li>
+ *   <li>{@link Shape#NOTHING} —— 零宽，「有这一项」本身就是意思（{@code glider} 量到 0 字节）；</li>
+ *   <li>{@link Shape#FOOD} —— 营养/饱和/随时可吃三样，苹果量到 {@code 04 4019999a 00}；</li>
+ *   <li>{@link Shape#CONSUMABLE} —— <b>只读得尽前缀</b>：秒数、动画、音效号、粒子位、效果数五样一定读得到
+ *       （14 个互不相同的样本前 9 字节全对得上），后面的效果列表是多态的、还没量宽度，
+ *       所以 {@link PlayWire#readItemStack} 读完前缀后要看 {@link Consumable#complete()} 再决定停不停。</li>
  * </ul>
  *
  * **没在表里的类型号一律不停不下读**：{@link PlayWire#readItemStack} 撞上就带着「停在第几项、还剩几字节」返回。
@@ -57,6 +61,23 @@ public enum ItemComponents {
     ITEM_NAME(9, "minecraft:item_name", Shape.NBT, Hash.NBT),
     ITEM_MODEL(10, "minecraft:item_model", Shape.UTF, Hash.STRING),
     RARITY(12, "minecraft:rarity", Shape.VARINT, Hash.RARITY_NAME),
+    /**
+     * 活服务端量过（{@code build-out/shape-probe17.log}）：{@code varint 营养 + 大端 float 饱和 + byte 随时可吃}，
+     * 苹果 = {@code 04 4019999a 00}（营养 4、饱和 2.4、false）。普查里 6 个样本全是 6 字节，
+     * 营养过 127 时 varint 多占一字节，所以按形状读而不是按宽度读。
+     */
+    FOOD(23, "minecraft:food", Shape.FOOD, Hash.UNHASHABLE),
+    /**
+     * 消耗品的<b>前缀</b>量到了，尾部没量到（{@code shape-probe17.log} 的 14 串互不相同的组件字节，
+     * 最短 9 最长 47，前 9 字节全都对得上这一条）：
+     * {@code 大端 float 秒 + varint 动画号 + varint 音效号 + byte 粒子 + varint 效果数 + 效果列表}。
+     * 音效号写的是 {@code id + 1}（{@code SoundEvent.STREAM_CODEC} 是 optional holder：0 = 空），
+     * 苹果的 {@code 9c05} = 668 = 注册表 667 {@code entity.generic.eat} 加一。
+     * 效果列表是多态的（{@code ApplyStatusEffects}/{@code ClearAllStatusEffects}/{@code TeleportRandomly}/
+     * {@code PlaySound}…，序号表与各型宽度还没量），所以这一型<b>读得尽前缀、读不尽整项</b>：
+     * 按住几 tick 靠的就是前缀那四个字节，不受影响；带效果的消耗品在改动表里仍算「哈希未量」。
+     */
+    CONSUMABLE(24, "minecraft:consumable", Shape.CONSUMABLE, Hash.UNHASHABLE),
     REPAIR_COST(19, "minecraft:repair_cost", Shape.VARINT, Hash.INT),
     ENCHANTMENT_GLINT_OVERRIDE(21, "minecraft:enchantment_glint_override", Shape.BOOL, Hash.BOOL),
     ENCHANTABLE(31, "minecraft:enchantable", Shape.VARINT, Hash.MAP_VALUE_INT),
@@ -92,7 +113,26 @@ public enum ItemComponents {
     /** {@link Hash#RARITY_NAME} 的序号表：顺序照服务端 {@code Rarity.values()}，探针核验。 */
     private static final String[] RARITY_NAMES = {"common", "uncommon", "rare", "epic"};
 
-    /** 一型组件值的读法。 */
+    /**
+     * {@code ItemUseAnimation} 的序号表：顺序照枚举声明序，与 {@code getId()} 一致
+     * （{@code build-out/use-animation.txt} 的常量顺序 + {@code use-animation-c.txt} 里构造函数收到的那个 id）。
+     * 消耗品前缀里的动画号就是它，界面拿它决定「按住时手怎么动」。
+     */
+    public static final String[] ANIMATION_NAMES = {"none", "eat", "drink", "block", "bow", "trident",
+            "crossbow", "spyglass", "toot_horn", "brush", "bundle", "spear"};
+
+    /** 动画号 → 原名；号在表外（服务端加了新档）就回 {@code #N}，不猜。 */
+    public static String animationName(int id) {
+        return id >= 0 && id < ANIMATION_NAMES.length ? ANIMATION_NAMES[id] : "#" + id;
+    }
+
+    /**
+     * 一型组件值的读法。
+     *
+     * {@link #selfDelimiting()} 说的是「<b>光看形状</b>能不能读到项尾」——{@link #CONSUMABLE} 是这里唯一的例外：
+     * 前缀（秒/动画/音效/粒子/效果数）一定读得尽，效果列表读不尽，所以它标成可读，
+     * 由 {@link Consumable#complete()} 在读出值之后再判一次，见 {@link PlayWire#readItemStack}。
+     */
     public enum Shape {
         /** 整段是一个网络 NBT 标签。 */
         NBT,
@@ -104,12 +144,58 @@ public enum ItemComponents {
         BOOL,
         /** 零宽：出现即有意义。 */
         NOTHING,
+        /** {@code varint 营养 + 大端 float 饱和 + byte 随时可吃}。 */
+        FOOD,
+        /** {@code 大端 float 秒 + varint 动画 + varint 音效号 + byte 粒子 + varint 效果数 + 效果列表}。 */
+        CONSUMABLE,
         /** 量过但没量出自收尾的形状 —— 撞上必须停。 */
         UNKNOWN;
 
         /** MSC 能不能只靠这段字节自己读到项尾。 */
         public boolean selfDelimiting() {
             return this != UNKNOWN;
+        }
+    }
+
+    /**
+     * {@code minecraft:food} 读出来的值。
+     *
+     * 它本身不管「按住几 tick 结算」—— 那在 {@link Consumable} 里；{@code food} 只回答「饿不饿、能不能撑着吃」。
+     * 留着它是因为服务端在 {@code use_item} 之后会校验这两格，且消耗完成后数量变化要能对得上。
+     */
+    public record Food(int nutrition, float saturation, boolean canAlwaysEat) {
+    }
+
+    /**
+     * {@code minecraft:consumable} 的<b>前缀</b>（尾部效果列表没量，见 {@link #effectCount()}）。
+     *
+     * {@code holdTicks()} 是「按住多久服务端才会结算」：{@code Consumable#consumeTicks} 在字节码里就是
+     * {@code (int) (consumeSeconds * 20.0f)}（{@code build-out/use-consumable-c.txt}）—— <b>截断</b>，
+     * 不是四舍五入，所以 1.6s 的干海带是 32 tick 而不是 33。
+     *
+     * {@code soundHolder} 是线上那个 varint 原值（optional holder：0 = 没音效，注册表号要减一），
+     * 没查 SOUND_EVENT 注册表前它只是个号，因此这里只留原值 + {@link #soundId()}。
+     */
+    public record Consumable(float seconds, int animationId, int soundHolder,
+                             boolean particles, int effectCount) {
+        /** 按住多少 tick 才结算（服务端 {@code consumeTicks()} 的同款算法）。 */
+        public int holdTicks() {
+            return (int) (seconds * 20.0f);
+        }
+
+        /** 动画原名（{@code eat}/{@code drink}/…）。 */
+        public String animationName() {
+            return ItemComponents.animationName(animationId);
+        }
+
+        /** 音效在 SOUND_EVENT 注册表里的号；线上 0 表示「没有音效」，这里回 -1。 */
+        public int soundId() {
+            return soundHolder <= 0 ? -1 : soundHolder - 1;
+        }
+
+        /** 效果列表是空的，整项算读尽了。 */
+        public boolean complete() {
+            return effectCount == 0;
         }
     }
 
@@ -161,6 +247,10 @@ public enum ItemComponents {
             case VARINT -> body.readVarInt();
             case UTF -> body.readString();
             case BOOL -> body.readBoolean();
+            case FOOD -> new Food(body.readVarInt(), body.readFloat(), body.readBoolean());
+            // 只吃到「效果数」为止：效果列表的多态编码还没量，读它等于猜
+            case CONSUMABLE -> new Consumable(body.readFloat(), body.readVarInt(), body.readVarInt(),
+                    body.readBoolean(), body.readVarInt());
             case NOTHING -> null;
             case UNKNOWN -> null;
         };
@@ -207,6 +297,9 @@ public enum ItemComponents {
 
     /** 打不出哈希时说清是哪一条卡住的，界面与日志都要用它而不是笼统的「未量」。 */
     public String unhashableReason() {
+        if (this == CONSUMABLE) {
+            return name + " 的效果列表是多态编码、还没量宽度，整项哈希打不出（前缀只够算按住时长）";
+        }
         return switch (hashShape) {
             case UNHASHABLE -> name + " 的序列化形式 MSC 还原不出（" + shape.name().toLowerCase()
                     + " 读来的值不是哈希要的那个形状）";

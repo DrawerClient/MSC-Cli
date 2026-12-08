@@ -619,6 +619,8 @@ public final class ProtocolProbe {
             serverboundInteractionShapes(loader, nmsServer, itemRegistry);
             OUT.println(SHAPE + " ===== 组件宽度普查（每个物品的默认组件全过一遍服务端编码器）");
             componentWidthCensus(loader, nmsServer, itemRegistry);
+            OUT.println(SHAPE + " ===== 手持物品普查（按住几 tick 结算、动画、consumable/food 值与线上字节）");
+            itemUseCensus(loader, nmsServer, itemRegistry);
             OUT.println(SHAPE + " ===== MSC 写的交互包 → 服务端包类自己解");
             mscInteractionCrossCheck(loader, nmsServer);
             OUT.println(SHAPE + " ===== 补丁哈希对照：服务端生成器 vs MSC 的 HashOps，逐项 + 整包字节");
@@ -2000,6 +2002,196 @@ public final class ProtocolProbe {
         Files.createDirectories(out.getParent());
         Files.writeString(out, json.toString(), StandardCharsets.UTF_8);
         OUT.println(SHAPE + "   宽度表已写 = " + out.toAbsolutePath().normalize() + "（" + ids.size() + " 项）");
+    }
+
+    /**
+     * 「手里这东西按住几 tick 结算」普查：每个物品问服务端本人，产物写
+     * {@code -Dmsc.probe.itemuse}（默认 {@code build-out/registry/item_use.json}）。
+     *
+     * 为什么不能沿用旧版那句「吃东西 32 tick」：1.21.11 的 {@code Item.getUseDuration(ItemStack, LivingEntity)}
+     * 已经完全数据驱动（字节码见 {@code build-out/use-itemduration.txt}）——
+     * 带 {@code consumable} 组件就回 {@code (int)(consumeSeconds * 20.0f)}（<b>截断</b>，不是四舍五入），
+     * 否则带 {@code blocks_attacks} 或 {@code kinetic_weapon} 回 {@code 72000}，再否则回 {@code 0}。
+     * 也就是说 MSC 要按住多久，只能读这张表；<b>表里没有的物品就是「按了不结算」</b>，
+     * 不是「默认 32」—— 拿 32 兜底会对一堆根本不能用右键按住的东西发出永远不松手的包。
+     *
+     * 每行同时带上服务端自己写的<b>整栈线上字节</b>与 {@code consumable} <b>组件字节</b>：
+     * MSC 侧的读法（{@link dev.msc.protocol.play.ItemComponents}）拿这两串对着验，
+     * 而不是照组件类的字段声明猜宽度。
+     */
+    private static void itemUseCensus(ClassLoader loader, Object nmsServer, Object itemRegistry)
+            throws Exception {
+        Class<?> itemStackClass = Class.forName("net.minecraft.world.item.ItemStack", false, loader);
+        Class<?> typeClass = Class.forName("net.minecraft.core.component.DataComponentType", false, loader);
+        Class<?> animationClass = Class.forName("net.minecraft.world.item.ItemUseAnimation", false, loader);
+        Class<?> consumableClass = Class.forName("net.minecraft.world.item.component.Consumable", false, loader);
+        Class<?> foodClass = Class.forName("net.minecraft.world.food.FoodProperties", false, loader);
+        Class<?> holderClass = Class.forName("net.minecraft.core.Holder", false, loader);
+        Class<?> idMapClass = Class.forName("net.minecraft.core.IdMap", false, loader);
+        Class<?> registryInterface = Class.forName("net.minecraft.core.Registry", false, loader);
+        Method getUseDuration = itemStackClass.getMethod("getUseDuration",
+                Class.forName("net.minecraft.world.entity.LivingEntity", false, loader));
+        Method getUseAnimation = itemStackClass.getMethod("getUseAnimation");
+        Method useOnRelease = itemStackClass.getMethod("useOnRelease");
+        Method animationName = animationClass.getMethod("getSerializedName");
+        Method stackGet = itemStackClass.getMethod("get", typeClass);
+        Method stackMaxStack = itemStackClass.getMethod("getMaxStackSize");
+        Method typeStreamCodec = typeClass.getMethod("streamCodec");
+        Method holderValue = holderClass.getMethod("value");
+        Method getId = idMapClass.getMethod("getId", Object.class);
+        Method getKey = registryInterface.getMethod("getKey", Object.class);
+        Method consumeSeconds = consumableClass.getMethod("consumeSeconds");
+        Method consumeTicks = consumableClass.getMethod("consumeTicks");
+        Method consumeSound = consumableClass.getMethod("sound");
+        Method consumeParticles = consumableClass.getMethod("hasConsumeParticles");
+        Method consumeEffects = consumableClass.getMethod("onConsumeEffects");
+        Method nutrition = foodClass.getMethod("nutrition");
+        Method saturation = foodClass.getMethod("saturation");
+        Method canAlwaysEat = foodClass.getMethod("canAlwaysEat");
+        Object itemCodec = itemStackClass.getField("STREAM_CODEC").get(null);
+        Object consumableType = dataComponentType(loader, "CONSUMABLE");
+        Object foodType = dataComponentType(loader, "FOOD");
+        Object consumableCodec = typeStreamCodec.invoke(consumableType);
+        Object soundRegistry = builtInRegistry(loader, "SOUND_EVENT");
+
+        List<String> log = new java.util.ArrayList<>();
+        List<String> rows = new java.util.ArrayList<>();
+        Map<String, Integer> byAnimation = new java.util.TreeMap<>();
+        Map<Integer, Integer> byDuration = new java.util.TreeMap<>();
+        int items = 0;
+        for (Object item : (Iterable<?>) itemRegistry) {
+            Object stack;
+            try {
+                stack = itemStackClass.getConstructor(
+                        Class.forName("net.minecraft.world.level.ItemLike", false, loader), int.class)
+                        .newInstance(item, 1);
+            } catch (Throwable unavailable) {
+                continue;
+            }
+            if (Boolean.TRUE.equals(itemStackClass.getMethod("isEmpty").invoke(stack))) {
+                continue;
+            }
+            items++;
+            int duration;
+            try {
+                duration = (int) getUseDuration.invoke(stack, (Object) null);
+            } catch (Throwable unavailable) {
+                duration = -1;
+            }
+            String animation;
+            try {
+                animation = String.valueOf(animationName.invoke(getUseAnimation.invoke(stack)));
+            } catch (Throwable unavailable) {
+                animation = "?";
+            }
+            Object consumable;
+            try {
+                consumable = stackGet.invoke(stack, consumableType);
+            } catch (Throwable unavailable) {
+                consumable = null;
+            }
+            Object food;
+            try {
+                food = stackGet.invoke(stack, foodType);
+            } catch (Throwable unavailable) {
+                food = null;
+            }
+            // 「松手才结算」：LivingEntity.updateUsingItem 里 useItemRemaining 数尽时，
+            // 服务端是 completeUsingItem() 还是什么都不做，全看 ItemStack.useOnRelease()（build-out/use-living.txt）
+            boolean releaseSettles;
+            try {
+                releaseSettles = (boolean) useOnRelease.invoke(stack);
+            } catch (Throwable unavailable) {
+                releaseSettles = false;
+            }
+            byAnimation.merge(animation, 1, Integer::sum);
+            byDuration.merge(duration, 1, Integer::sum);
+            // 只登记「右键按住有用」的那批：时长 0、无 consumable、无 food、动画 none 的物品与这一刀无关
+            if (duration <= 0 && consumable == null && food == null && animation.equals("none")
+                    && !releaseSettles) {
+                continue;
+            }
+            String name = String.valueOf(getKey.invoke(itemRegistry, item));
+            int itemId = (int) getId.invoke(itemRegistry, item);
+            StringBuilder line = new StringBuilder();
+            line.append('#').append(itemId).append(' ').append(name)
+                    .append(" 时长=").append(duration).append("tick 动画=").append(animation)
+                    .append(" 上限=").append(stackMaxStack.invoke(stack))
+                    .append(" 松手结算=").append(releaseSettles);
+            String seconds = "", effectTicks = "", particles = "", sound = "", soundId = "", effects = "";
+            String consumableHex = "";
+            if (consumable != null) {
+                seconds = String.valueOf((float) consumeSeconds.invoke(consumable));
+                effectTicks = String.valueOf((int) consumeTicks.invoke(consumable));
+                particles = String.valueOf(consumeParticles.invoke(consumable));
+                List<?> effectList = (List<?>) consumeEffects.invoke(consumable);
+                StringBuilder effectText = new StringBuilder();
+                for (Object effect : effectList) {
+                    if (effectText.length() > 0) {
+                        effectText.append('+');
+                    }
+                    effectText.append(effect.getClass().getSimpleName());
+                }
+                effects = effectText.toString();
+                try {
+                    Object event = holderValue.invoke(consumeSound.invoke(consumable));
+                    sound = String.valueOf(getKey.invoke(soundRegistry, event));
+                    soundId = String.valueOf((int) getId.invoke(soundRegistry, event));
+                } catch (Throwable unavailable) {
+                    sound = "取不到(" + causeName(unavailable) + ")";
+                }
+                line.append(" consumable{秒=").append(seconds).append(" 截断=").append(effectTicks)
+                        .append(" 粒子=").append(particles).append(" 音效=").append(sound)
+                        .append('(').append(soundId).append(") 效果=").append(effectList.size())
+                        .append('[').append(effects).append("]}");
+                try {
+                    consumableHex = hex(encodeWithServer(loader, nmsServer, consumableCodec, consumable), 400);
+                    line.append(" 组件=").append(consumableHex);
+                } catch (Throwable unavailable) {
+                    line.append(" 组件=编不出 ").append(causeName(unavailable));
+                }
+            }
+            String foodText = "";
+            if (food != null) {
+                foodText = nutrition.invoke(food) + "," + saturation.invoke(food) + "," + canAlwaysEat.invoke(food);
+                line.append(" food{营养=").append(nutrition.invoke(food))
+                        .append(" 饱和=").append(saturation.invoke(food))
+                        .append(" 随时可吃=").append(canAlwaysEat.invoke(food)).append('}');
+            }
+            try {
+                line.append(" 整栈=").append(hex(encodeWithServer(loader, nmsServer, itemCodec, stack), 400));
+            } catch (Throwable unavailable) {
+                line.append(" 整栈=编不出 ").append(causeName(unavailable));
+            }
+            log.add(line.toString());
+            rows.add("{\"id\": " + itemId + ", \"name\": \"" + escapeJson(name)
+                    + "\", \"max_stack\": " + stackMaxStack.invoke(stack)
+                    + ", \"duration_ticks\": " + duration
+                    + ", \"animation\": \"" + escapeJson(animation) + "\""
+                    + ", \"use_on_release\": " + releaseSettles
+                    + (consumable == null ? "" : ", \"consume_seconds\": " + seconds
+                            + ", \"consume_ticks\": " + effectTicks
+                            + ", \"consume_particles\": " + particles
+                            + ", \"sound\": \"" + escapeJson(sound) + "\""
+                            + ", \"sound_id\": " + (soundId.isEmpty() ? "-1" : soundId)
+                            + ", \"effects\": \"" + escapeJson(effects) + "\""
+                            + ", \"consumable_hex\": \"" + consumableHex + "\"")
+                    + (food == null ? "" : ", \"food\": [" + escapeJson(foodText) + "]")
+                    + '}');
+        }
+        OUT.println(SHAPE + "   物品 " + items + " 个，其中「右键按住有用」的 " + rows.size() + " 个");
+        OUT.println(SHAPE + "   动画分布 = " + byAnimation);
+        OUT.println(SHAPE + "   时长分布 = " + byDuration);
+        for (String line : log) {
+            OUT.println(SHAPE + "   " + line);
+        }
+        Path out = Path.of(System.getProperty("msc.probe.itemuse", "build-out/registry/item_use.json"));
+        Files.createDirectories(out.getParent());
+        Files.writeString(out, "{\n  \"protocol\": " + MinecraftVersions.DEFAULT.protocol()
+                + ",\n  \"version\": \"" + MinecraftVersions.DEFAULT.id()
+                + "\",\n  \"items\": " + items + ",\n  \"entries\": [\n"
+                + String.join(",\n", rows) + "\n  ]\n}\n", StandardCharsets.UTF_8);
+        OUT.println(SHAPE + "   手持用表已写 = " + out.toAbsolutePath().normalize() + "（" + rows.size() + " 行）");
     }
 
     /** 每型攒这么多互不相同的默认值就够判宽度了，再多只是把这一段拖长。 */

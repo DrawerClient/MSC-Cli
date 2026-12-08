@@ -419,6 +419,9 @@ public final class PlaySession implements AutoCloseable {
             case "minecraft:set_equipment" -> {
                 PlayWire.SetEquipment equipment = PlayWire.readSetEquipment(body);
                 equipmentSeen++;
+                if (entities.isSelf(equipment.entityId())) {
+                    rememberHeld(equipment);
+                }
                 if (first(name)) {
                     StringBuilder items = new StringBuilder();
                     for (PlayWire.Equipment entry : equipment.slots()) {
@@ -595,9 +598,187 @@ public final class PlaySession implements AutoCloseable {
         return send("use_item_on", body, "对着 0x" + Long.toHexString(blockPosition) + " 面 " + directionOrdinal);
     }
 
+    // ------------------------------------------- 按住消耗 / 丢弃（#30，全靠普查表说话）
+
+    /**
+     * 一次「按住」的账。
+     *
+     * 计时走<b>墙钟</b>而不是循环圈数：{@link #pumpOne(int)} 那一轮是 200ms 一停，不是 50ms 一 tick，
+     * 拿圈数当 tick 会把 32 tick 的苹果按成六倍长。
+     *
+     * 两档模式来自服务端字节码（{@code build-out/use-living.txt} 的 {@code updateUsingItem}）：
+     * {@code useItemRemaining} 数尽时，只有 {@code ItemStack.useOnRelease()} 为 false 才
+     * {@code completeUsingItem()} —— 所以消耗类是「服务端自己结算，MSC 到点补一发松手」，
+     * 蓄力类是「松手那包才是结算点」。提前松手<b>等于取消</b>（{@code releaseUsingItem} 走
+     * {@code ItemStack.releaseUsing} + {@code stopUsingItem}，消耗品那条会打到 cancel 分支），
+     * 所以界面上「松手」在没到点时报的是取消，不是结算。
+     */
+    private volatile long holdDeadlineMs;
+    private volatile int holdTicks;
+    private volatile boolean holdUntilRelease;
+    private volatile String holdItem = "";
+    private int heldSettled;
+    private int heldCancelled;
+
+    /** 丢弃节流：服务端那本账是「同一 tick 内 dropCount 到 20 就踢线」，MSC 这边按 2 tick 一枚限。 */
+    private long lastDropMs;
+    private int dropsSent;
+    private int dropsThrottled;
+
+    /** 服务端最近一次给的「我的主手那件」（{@code set_equipment} 槽 0）；没见过就 null，不拿猜的顶上。 */
+    private volatile PlayWire.WireItem heldMain;
+
+    public PlayWire.WireItem heldMain() {
+        return heldMain;
+    }
+
+    /**
+     * {@code set_equipment} 里挑主手。
+     *
+     * 服务端这一包<b>只带它认为变了的那几件</b>（{@code ServerEntity} 的差量广播），所以列表里没有槽 0
+     * 只能理解为「这次没说」，保持上一次的值 —— 当成空手会把「手里有东西」抹成假状态。
+     */
+    private void rememberHeld(PlayWire.SetEquipment equipment) {
+        for (PlayWire.Equipment entry : equipment.slots()) {
+            if (entry.slotCode() == PlayWire.HAND_MAIN) {
+                heldMain = entry.item();
+            }
+        }
+    }
+
+    /** 手里那件按住会怎样：把线上组件与普查表两处读数拼成一句。 */
+    public String heldLine() {
+        PlayWire.WireItem held = heldMain;
+        if (held == null) {
+            return "手里：还没收到过自己的 set_equipment（主手未知）";
+        }
+        if (held.isEmpty()) {
+            return "手里：空手（服务端给的装备里主手是空栈）";
+        }
+        String name = held.id() + " x" + held.count()
+                + (held.complete() ? "" : "（补丁停在组件 #" + held.stoppedAtComponent() + "）");
+        if (held.holdTicks() > 0) {
+            return "手里：" + name + " 线上消耗品前缀 " + held.holdTicks() + " tick";
+        }
+        return "手里：" + name + " 按住查表 " + dev.msc.item.ItemUseTable.describe(held.itemId());
+    }
+
+    /**
+     * 按住右键：发 {@code use_item}，并把「什么时候松手」记进 {@link #holdDeadlineMs}。
+     *
+     * 时长有两个来源，线上组件优先：服务端真发的 {@code consumable} 前缀是这一件的现在时，
+     * 普查表是这一类物品的通用值 —— 服务端给的东西被改过（插件改了秒数）时只有前者跟得上。
+     *
+     * @return 一句话说明（发出去了 / 为什么没发），界面原样摆出来
+     */
+    public String startHeldUse(int handOrdinal) throws IOException {
+        PlayWire.WireItem held = heldMain;
+        if (held == null) {
+            return "没收到过自己的 set_equipment（主手），不知道手里是什么，不发 use_item";
+        }
+        if (held.isEmpty()) {
+            return "主手是空手，按住不会结算，不发 use_item";
+        }
+        int ticks = held.holdTicks();
+        boolean untilRelease = false;
+        String source = "线上 consumable 前缀";
+        if (ticks <= 0) {
+            ticks = dev.msc.item.ItemUseTable.holdTicks(held.itemId());
+            source = "普查表";
+            dev.msc.item.ItemUseTable.Entry entry = dev.msc.item.ItemUseTable.byId(held.itemId());
+            untilRelease = entry != null && entry.settlesOnRelease();
+        }
+        if (ticks == dev.msc.item.ItemUseTable.UNKNOWN_DURATION) {
+            return "按住时长问不出（" + held.id() + "：普查表读不到或这件量到过），不发 use_item";
+        }
+        boolean ok = sendUseItem(handOrdinal);
+        if (!ok) {
+            return "use_item 没发出去（包号不在表里，见上一行）";
+        }
+        if (ticks == 0) {
+            return held.id() + " 按住不结算（" + source + "说 0 tick），已发一次 use_item，不做松手";
+        }
+        holdItem = held.id();
+        holdTicks = ticks;
+        holdUntilRelease = untilRelease || ticks >= dev.msc.item.ItemUseTable.HOLD_UNTIL_RELEASE;
+        holdDeadlineMs = System.currentTimeMillis() + ticks * 50L;
+        return "已按住：" + holdItem + " " + (holdUntilRelease
+                ? "蓄力类（松手才结算，上限 " + ticks + " tick）"
+                : "目标 " + ticks + " tick（" + source + "）");
+    }
+
+    /** 泵每圈调一次：消耗类到点自动补松手；蓄力类一直按着，等界面点「松手」。 */
+    public void advanceHeldUse() throws IOException {
+        if (holdTicks <= 0 || holdUntilRelease || System.currentTimeMillis() < holdDeadlineMs) {
+            return;
+        }
+        long startedAt = holdDeadlineMs - holdTicks * 50L;
+        String item = holdItem;
+        int target = holdTicks;
+        stopHeldUse(true);
+        log.accept("<< 按住到点自动松手：" + item + " 实际 " + (System.currentTimeMillis() - startedAt) / 50L
+                + " tick（目标 " + target + "）");
+    }
+
+    /**
+     * 松手。到点之后松 = 正常收手（消耗类这时服务端早已结算，这包是空转）；
+     * 没到点就松 = <b>取消</b>，服务端不会结算这一件。
+     */
+    public String stopHeldUse(boolean autoSettled) throws IOException {
+        if (holdTicks <= 0) {
+            return "没有按住中的物品";
+        }
+        int ticks = holdTicks;
+        String item = holdItem;
+        boolean early = !autoSettled && System.currentTimeMillis() < holdDeadlineMs;
+        holdTicks = 0;
+        holdDeadlineMs = 0L;
+        holdItem = "";
+        boolean ok = sendReleaseUseItem();
+        if (!ok) {
+            return "release_use_item 没发出去（包号不在表里）";
+        }
+        if (early) {
+            heldCancelled++;
+            return "提前松手（" + item + " 目标 " + ticks + " tick）：服务端这一下算取消，不结算";
+        }
+        heldSettled++;
+        return "已松手：" + item;
+    }
+
+    public boolean isHolding() {
+        return holdTicks > 0;
+    }
+
+    /**
+     * 丢弃：{@code DROP_ITEM}(4) 丢一个、{@code DROP_ALL_ITEMS}(3) 丢整叠，都走 {@code player_action}。
+     *
+     * 节流只针对丢一个：服务端 {@code handlePlayerAction} 的 385 段（{@code build-out/sgpli.txt}）里，
+     * {@code DROP_ITEM} 每来一枚就把 {@code dropCount} 加一，同一 {@code currentTick} 内攒到 20 就
+     * 踢线「You dropped your items too quickly (Hacking?)」；{@code DROP_ALL_ITEMS}（502 段）没有这本账。
+     * MSC 按 100ms（2 tick）一枚限，连点撞不上阈值，被拦下的次数进读数而不是静默丢掉。
+     */
+    public String sendDropItem(boolean wholeStack) throws IOException {
+        long now = System.currentTimeMillis();
+        if (!wholeStack && lastDropMs != 0 && now - lastDropMs < DROP_INTERVAL_MS) {
+            dropsThrottled++;
+            return "丢弃太快（本端限 " + DROP_INTERVAL_MS + "ms 一枚），这一下没发";
+        }
+        lastDropMs = now;
+        boolean ok = sendPlayerAction(wholeStack ? PlayWire.ACTION_DROP_STACK : PlayWire.ACTION_DROP_ITEM,
+                0L, PlayWire.HAND_MAIN);
+        if (!ok) {
+            return "丢弃包没发出去（包号不在表里）";
+        }
+        dropsSent++;
+        return wholeStack ? "已丢整叠（主手）" : "已丢一个（主手）";
+    }
+
+    /** 丢弃节流阈值：服务端是「同一 tick 20 枚」，本端取 2 tick 一枚，留足余量。 */
+    private static final long DROP_INTERVAL_MS = 100L;
+
     /** {@code minecraft:interact}：右点或攻击一个实体。 */
-    public boolean sendInteract(int entityId, boolean attack, int handOrdinal) throws IOException {
-        PacketBuffer body = new PacketBuffer(16);
+    public boolean sendInteract(int entityId, boolean attack, int handOrdinal) throws IOException {        PacketBuffer body = new PacketBuffer(16);
         if (attack) {
             PlayWire.writeInteract(body, entityId, PlayWire.INTERACT_ATTACK, handOrdinal, false);
         } else {
@@ -715,6 +896,31 @@ public final class PlaySession implements AutoCloseable {
 
     public int damageEvents() {
         return damageEvents;
+    }
+
+    /** 按住中的读数：没按着、按到第几 tick（共几）、是不是蓄力类等松手。 */
+    public String heldUseLine() {
+        if (holdTicks <= 0) {
+            return "按住中：没有（自动结算 " + heldSettled + " 次，提前取消 " + heldCancelled + " 次）";
+        }
+        long elapsed = Math.max(0L, (System.currentTimeMillis() - (holdDeadlineMs - holdTicks * 50L)) / 50L);
+        return "按住中：" + holdItem + " 已 " + elapsed + " tick / 目标 " + holdTicks
+                + (holdUntilRelease ? "（蓄力类，等松手）" : "（到点自动松手）")
+                + " 自动结算 " + heldSettled + " 次，提前取消 " + heldCancelled + " 次";
+    }
+
+    public int heldSettled() {
+        return heldSettled;
+    }
+
+    public int heldCancelled() {
+        return heldCancelled;
+    }
+
+    /** 丢弃读数：发出几枚、本端拦下几枚（服务端「同 tick 20 枚踢线」，见 {@link #sendDropItem}）。 */
+    public String dropLine() {
+        return "丢弃：发出 " + dropsSent + " 枚，本端节流拦下 " + dropsThrottled + " 枚（限 "
+                + DROP_INTERVAL_MS + "ms 一枚）";
     }
 
     /**
