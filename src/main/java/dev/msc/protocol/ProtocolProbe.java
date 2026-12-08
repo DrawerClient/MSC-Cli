@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * 协议层端到端探针：内嵌起一台服务端，然后用**自研协议栈**（不是 Bukkit 对象通道）连回去。
@@ -620,6 +621,8 @@ public final class ProtocolProbe {
             componentWidthCensus(loader, nmsServer, itemRegistry);
             OUT.println(SHAPE + " ===== MSC 写的交互包 → 服务端包类自己解");
             mscInteractionCrossCheck(loader, nmsServer);
+            OUT.println(SHAPE + " ===== 补丁哈希对照：服务端生成器 vs MSC 的 HashOps，逐项 + 整包字节");
+            hashedStackCrossCheck(loader, nmsServer);
         } catch (Throwable failure) {
             Throwable cause = failure.getCause() == null ? failure : failure.getCause();
             OUT.println(SHAPE + " 这一段整体未跑通 = " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
@@ -687,28 +690,416 @@ public final class ProtocolProbe {
                 "容器 17 状态 5 槽 13 键 0 类型 PICKUP（改动表空）");
     }
 
-    /** 一个样本物品栈：标签 + 服务端 ItemStack 对象。 */
+    /**
+     * #28 的验收：服务端写出的 ItemStack 字节 → MSC 读 → MSC 自己算补丁哈希 → 与服务端生成器的整数逐项对，
+     * 再把 MSC 写的 {@code HashedStack} 字节与服务端 codec 的字节对。
+     *
+     * 这一段必须跑在<b>活着的服务端</b>上：Paper 给 {@code ItemStack.STREAM_CODEC} 挂了
+     * {@code ItemComponentSanitizer}，编码时直接读 {@code MinecraftServer.getServer().registryAccess()}，
+     * 裸 JVM 里编不出来（在 {@code HashOpsProbe} 上试过一次，报的就是那个 NPE）。
+     */
+    private static void hashedStackCrossCheck(ClassLoader loader, Object nmsServer) {
+        Object generator = serverHashGenerator(loader, nmsServer);
+        if (generator == null) {
+            OUT.println(SHAPE + "   造不出服务端的 HashGenerator（HashOps.CRC32C_INSTANCE 那条路不通），这一段不跑");
+            return;
+        }
+        try {
+            Class<?> hashedStackClass = Class.forName("net.minecraft.network.HashedStack", false, loader);
+            Class<?> itemStackClass = Class.forName("net.minecraft.world.item.ItemStack", false, loader);
+            Class<?> generatorFace = Class.forName("net.minecraft.network.HashedPatchMap$HashGenerator", false, loader);
+            Object hashedCodec = hashedStackClass.getField("STREAM_CODEC").get(null);
+            Object itemCodec = itemStackClass.getField("STREAM_CODEC").get(null);
+            // 组件号要从公开的 Registry 接口上取：实现类是包内的，从它的 class 上取方法会被可达性拦下
+            Class<?> registryFace = Class.forName("net.minecraft.core.Registry", false, loader);
+            Object componentRegistry = builtInRegistry(loader, "DATA_COMPONENT_TYPE");
+            Object itemRegistry = builtInRegistry(loader, "ITEM");
+            int agree = 0;
+            int disagree = 0;
+            int blocked = 0;
+            int contentBad = 0;
+            for (Object[] sample : stackSamples(loader, itemRegistry)) {
+                String label = (String) sample[0];
+                Object stack = sample[1];
+                if (stack == null) {
+                    continue;
+                }
+                // 空栈服务端 strict codec 直接抛 EncoderException，压根不上线；对照只能拿真栈做
+                if (Boolean.TRUE.equals(itemStackClass.getMethod("isEmpty").invoke(stack))) {
+                    OUT.println(SHAPE + "   " + label + " 空栈不上线（strict codec 抛「Empty ItemStack not allowed」），跳过");
+                    continue;
+                }
+                try {
+                byte[] wire = encodeWithServer(loader, nmsServer, itemCodec, stack);
+                PlayWire.WireItem read = PlayWire.readItemStack(PacketBuffer.wrap(wire));
+                PlayWire.HashedStack mine = PlayWire.hashed(read);
+                Object theirs = createHashed(loader, hashedStackClass, itemStackClass, generatorFace, generator, stack);
+                byte[] theirBytes = theirs == null ? null : encodeWithServer(loader, nmsServer, hashedCodec, theirs);
+                PacketBuffer out = new PacketBuffer(64);
+                PlayWire.writeHashedStack(out, mine);
+                byte[] myBytes = out.toArray();
+
+                // 服务端侧的 (类型号 → 整数)：走补丁 split 后的 added，和服务端 HashedPatchMap 同一条路
+                Object context = hashContextOf(loader, nmsServer);
+                java.util.Map<Integer, Integer> serverHashes = new java.util.LinkedHashMap<>();
+                java.util.List<Integer> serverRemoved = new java.util.ArrayList<>();
+                Object patch = itemStackClass.getMethod("getComponentsPatch").invoke(stack);
+                Object split = invokeNamed(patch, "split");
+                Object addedMap = split == null ? null : invokeNamed(split, "added");
+                if (addedMap != null) {
+                    invokeNamed(addedMap, "forEach", (Consumer<Object>) typed -> {
+                        try {
+                            Object type = typed.getClass().getMethod("type").invoke(typed);
+                            Integer number = (Integer) registryFace.getMethod("getId", Object.class)
+                                    .invoke(componentRegistry, type);
+                            Integer code = hashValue(loader, context, typed);
+                            serverHashes.put(number, code);
+                        } catch (ReflectiveOperationException broken) {
+                            OUT.println(SHAPE + "   取组件号失败 " + broken.getClass().getSimpleName()
+                                    + ": " + broken.getMessage());
+                        }
+                    });
+                }
+                Object removedSet = split == null ? null : invokeNamed(split, "removed");
+                if (removedSet instanceof java.util.Collection<?> gone) {
+                    for (Object type : gone) {
+                        try {
+                            serverRemoved.add((Integer) registryFace.getMethod("getId", Object.class)
+                                    .invoke(componentRegistry, type));
+                        } catch (ReflectiveOperationException broken) {
+                            OUT.println(SHAPE + "   取删除组件号失败 " + broken);
+                        }
+                    }
+                }
+                StringBuilder compare = new StringBuilder();
+                for (java.util.Map.Entry<Integer, Integer> entry : serverHashes.entrySet()) {
+                    Integer mineHash = null;
+                    for (PlayWire.HashedComponent component : mine.added()) {
+                        if (component.typeId() == entry.getKey()) {
+                            mineHash = component.hash();
+                        }
+                    }
+                    Integer serverHash = entry.getValue();
+                    String verdict;
+                    if (serverHash == null) {
+                        verdict = "服务端哈希未取到";
+                    } else if (mineHash == null) {
+                        verdict = "MSC 拦下";
+                    } else {
+                        verdict = mineHash.intValue() == serverHash.intValue() ? "一致" : "*** 不符 ***";
+                    }
+                    compare.append("\n     #").append(entry.getKey())
+                            .append(String.format(" 服务端=%s MSC=%s -> %s",
+                                    serverHash == null ? "<取不到>" : String.format("0x%08x", serverHash),
+                                    mineHash == null ? "<不发>" : String.format("0x%08x", mineHash), verdict));
+                    if ("一致".equals(verdict)) {
+                        agree++;
+                    } else if ("*** 不符 ***".equals(verdict)) {
+                        disagree++;
+                    } else {
+                        blocked++;
+                    }
+                }
+                // MSC 拦下的项（服务端算得出、MSC 没算）也要报出来，否则「一致 N 项」听着像全对
+                for (PlayWire.HashedComponent component : mine.added()) {
+                    if (!serverHashes.containsKey(component.typeId())) {
+                        compare.append("\n     #").append(component.typeId())
+                                .append(String.format(" 服务端=（不在补丁里）MSC=0x%08x -> *** 多算 ***", component.hash()));
+                    }
+                }
+                boolean sameBytes = theirBytes != null && java.util.Arrays.equals(theirBytes, myBytes);
+                // 项序不同不代表内容不同：服务端 HashedPatchMap 内部是身份哈希表，遍历序由 DataComponentType
+                // 的 identityHashCode 决定（实测同两项补丁，插入序 19,1,3 编出 3,19,1）。解码端读进 map，
+                // matches 也比内容 —— 所以 MSC 按线上补丁序写是对的，只要内容一致就不能报「不符」。
+                java.util.Map<Integer, Integer> mineAsMap = new java.util.TreeMap<>();
+                for (PlayWire.HashedComponent component : mine.added()) {
+                    mineAsMap.put(component.typeId(), component.hash());
+                }
+                boolean sameContent = mineAsMap.equals(new java.util.TreeMap<>(serverHashes))
+                        && new java.util.TreeSet<>(serverRemoved).equals(new java.util.TreeSet<>(mine.removed()));
+                OUT.println(SHAPE + "   " + label + " 线上 " + hex(wire, 96)
+                        + "\n     服务端写 " + (theirBytes == null ? "<未造出>" : hex(theirBytes, 96))
+                        + "\n     MSC 写   " + hex(myBytes, 96) + " 字节"
+                        + (sameBytes ? "一致" : sameContent ? "仅项序不同（服务端 map 遍历序，内容一致）" : "*** 内容不符 ***")
+                        + "  可发=" + mine.sendable()
+                        + (mine.blocked().isEmpty() ? "" : " 拦下 " + mine.blocked())
+                        + (serverRemoved.isEmpty() ? "" : "  服务端删 " + serverRemoved)
+                        + (mine.removed().isEmpty() ? "" : "  MSC 删 " + mine.removed()) + compare);
+                if (!sameBytes && !sameContent) {
+                    contentBad++;
+                }
+                } catch (Throwable failure) {
+                    Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+                    OUT.println(SHAPE + "   " + label + " 这一例未跑通 = " + cause.getClass().getSimpleName() + ": "
+                            + cause.getMessage() + frames(cause, 4) + chain(cause));
+                }
+            }
+            OUT.println(SHAPE + "   逐项合计 一致 " + agree + " 不符 " + disagree
+                    + " 单边未对 " + blocked + "；整栈内容对不上的 " + contentBad + " 个");
+            hashedClickRoundtrip(loader, nmsServer, generator, itemRegistry);
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            OUT.println(SHAPE + " 这一段未跑通 = " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
+        }
+    }
+
+    /** MSC 写一枚带改动表的 container_click，让服务端自己解、自己判 {@code matches}。 */
+    private static void hashedClickRoundtrip(ClassLoader loader, Object nmsServer, Object generator,
+                                             Object itemRegistry) throws Exception {
+        Class<?> itemStackClass = Class.forName("net.minecraft.world.item.ItemStack", false, loader);
+        Class<?> hashedStackClass = Class.forName("net.minecraft.network.HashedStack", false, loader);
+        Class<?> generatorFace = Class.forName("net.minecraft.network.HashedPatchMap$HashGenerator", false, loader);
+        Class<?> clickType = Class.forName("net.minecraft.world.inventory.ClickType", false, loader);
+        Object itemCodec = itemStackClass.getField("STREAM_CODEC").get(null);
+
+        // 改动格故意带「加一项 + 去一项」：改动表要过的不只是单项哈希，还有补丁里两类项的写法
+        Object changed = stackSample(loader, itemRegistry, "改动格", "minecraft:iron_sword", 1,
+                "REPAIR_COST", "int:9", "MAX_DAMAGE", "remove")[1];
+        Object carried = stackSample(loader, itemRegistry, "光标", "minecraft:stone", 7, null, null)[1];
+        PlayWire.HashedStack mineChanged = PlayWire.hashed(
+                PlayWire.readItemStack(PacketBuffer.wrap(encodeWithServer(loader, nmsServer, itemCodec, changed))));
+        PlayWire.HashedStack mineCarried = PlayWire.hashed(
+                PlayWire.readItemStack(PacketBuffer.wrap(encodeWithServer(loader, nmsServer, itemCodec, carried))));
+        OUT.println(SHAPE + "   MSC 眼里的改动格 " + mineChanged + " 光标 " + mineCarried);
+
+        PacketBuffer body = new PacketBuffer(64);
+        PlayWire.writeContainerClick(body, 17, 5, 13, 0, 0,
+                List.of(new PlayWire.ChangedSlot(77, mineChanged)), mineCarried);
+        Class<?> packetClass = Class.forName(
+                "net.minecraft.network.protocol.game.ServerboundContainerClickPacket", false, loader);
+        Object codec = packetClass.getField("STREAM_CODEC").get(null);
+        Object buffer = friendlyBuffer(loader, body.toArray(), nmsServer);
+        Object decoded;
+        try {
+            decoded = streamCodec(loader).getMethod("decode", Object.class).invoke(codec, buffer);
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            OUT.println(SHAPE + "   服务端解 MSC 的整包 " + hex(body.toArray(), 64) + " 未成功 = "
+                    + cause.getClass().getSimpleName() + ": " + cause.getMessage());
+            return;
+        }
+        OUT.println(SHAPE + "   服务端解 MSC 的整包 " + hex(body.toArray(), 64) + " → " + decoded
+                + fieldsOf(decoded));
+        Object changes = invokeNamed(decoded, "changedSlots");
+        Object decodedEntry = changes == null ? null
+                : changes.getClass().getMethod("get", int.class).invoke(changes, 77);
+        if (decodedEntry != null) {
+            Object matches = hashedStackClass.getMethod("matches", itemStackClass, generatorFace)
+                    .invoke(decodedEntry, changed, generator);
+            OUT.println(SHAPE + "   解出的改动格 " + decodedEntry + " 对真栈 matches=" + matches);
+        }
+        Object intMap = emptyIntMap(loader);
+        Object theirHashed = createHashed(loader, hashedStackClass, itemStackClass, generatorFace, generator, changed);
+        invokeNamed(intMap, "put", 77, theirHashed);
+        Object theirCarried = createHashed(loader, hashedStackClass, itemStackClass, generatorFace, generator, carried);
+        Object theirPacket = newClickPacket(packetClass, 17, 5, (short) 13, (byte) 0,
+                enumNamed(loader, clickType, "PICKUP"), intMap, theirCarried);
+        byte[] theirBytes = encodeWithServer(loader, nmsServer, codec, theirPacket);
+        OUT.println(SHAPE + "   服务端写同值包 " + hex(theirBytes, 96) + (java.util.Arrays.equals(theirBytes,
+                body.toArray()) ? " == MSC 一致" : " != 与 MSC 不符"));
+    }
+
+    /** {@code HashedStack.create(stack, generator)}；服务端的 create 会自己校验，造不出就回 null 让调用方标出来。 */
+    private static Object createHashed(ClassLoader loader, Class<?> hashedStackClass, Class<?> itemStackClass,
+                                       Class<?> generatorFace, Object generator, Object stack) {
+        try {
+            return hashedStackClass.getMethod("create", itemStackClass, generatorFace)
+                    .invoke(null, stack, generator);
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            OUT.println(SHAPE + "   HashedStack.create 未成功 = " + cause.getClass().getSimpleName() + ": "
+                    + cause.getMessage());
+            return null;
+        }
+    }
+
+    private static Object emptyIntMap(ClassLoader loader) throws Exception {
+        return Class.forName("it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap", false, loader)
+                .getConstructor().newInstance();
+    }
+
+    private static Object newClickPacket(Class<?> packetClass, int containerId, int stateId, short slot,
+                                         byte button, Object clickType, Object changes, Object carried)
+            throws Exception {
+        for (java.lang.reflect.Constructor<?> constructor : packetClass.getConstructors()) {
+            if (constructor.getParameterCount() == 7) {
+                return constructor.newInstance(containerId, stateId, slot, button, clickType, changes, carried);
+            }
+        }
+        throw new IllegalStateException("container_click 找不到七参构造器");
+    }
+
+    /** {@code registryAccess().createSerializationContext(HashOps.CRC32C_INSTANCE)}，服务端生成器用的那一份。 */
+    private static Object hashContextOf(ClassLoader loader, Object nmsServer) throws Exception {
+        Object registryAccess = nmsServer.getClass().getMethod("registryAccess").invoke(nmsServer);
+        Object crc = Class.forName("net.minecraft.util.HashOps", false, loader).getField("CRC32C_INSTANCE").get(null);
+        return invokeNamed(registryAccess, "createSerializationContext", crc);
+    }
+
+    /** 与服务端 {@code ServerPlayer$1$1.load} 同一条缝：{@code encodeValue(ops).getOrThrow().asInt()}。 */
+    private static Object serverHashGenerator(ClassLoader loader, Object nmsServer) {
+        try {
+            Object context = hashContextOf(loader, nmsServer);
+            Class<?> face = Class.forName("net.minecraft.network.HashedPatchMap$HashGenerator", false, loader);
+            Class<?> registryFace = Class.forName("net.minecraft.core.Registry", false, loader);
+            Object componentRegistry = builtInRegistry(loader, "DATA_COMPONENT_TYPE");
+            return java.lang.reflect.Proxy.newProxyInstance(loader, new Class<?>[] {face},
+                    (proxy, method, argv) -> {
+                        // HashGenerator extends Function<TypedDataComponent, Integer>：擦除后就是
+                        // apply(Object)->Object，按返回类型筛会把它筛没（服务端拿到 null 哈希，写包才炸）
+                        boolean hashing = "apply".equals(method.getName()) && argv != null && argv.length == 1
+                                && argv[0] != null;
+                        if (!hashing) {
+                            return switch (method.getName()) {
+                                case "toString" -> "mscProbeGenerator";
+                                case "hashCode" -> System.identityHashCode(proxy);
+                                case "equals" -> proxy == argv[0];
+                                default -> null;
+                            };
+                        }
+                        Object type = invokeNamed(argv[0], "type");
+                        Object key = type == null ? "?"
+                                : registryFace.getMethod("getKey", Object.class).invoke(componentRegistry, type);
+                        Integer hash = hashValue(loader, context, argv[0]);
+                        OUT.println(SHAPE + "   服务端生成器 " + key + " -> " + (hash == null ? "<取不到>"
+                                : String.format("0x%08x (%d)", hash, hash)));
+                        if (hash == null) {
+                            throw new IllegalStateException("组件 " + key + " 的哈希取不出，不拿 0 冒充");
+                        }
+                        return hash;
+                    });
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            OUT.println(SHAPE + "   哈希生成器造不出 = " + cause.getClass().getSimpleName() + ": "
+                    + cause.getMessage());
+            return null;
+        }
+    }
+
+    private static Integer hashValue(ClassLoader loader, Object context, Object typed) {
+        if (context == null || typed == null) {
+            return null;
+        }
+        try {
+            Object result = invokeNamed(typed, "encodeValue", context);
+            Object code = unwrapDataResult(result);
+            if (code == null) {
+                return null;
+            }
+            // asInt 要从 HashCode 接口上取：实际对象是 HashCode$IntHashCode 这种包内实现，
+            // 从它的 class 上拿方法会被可达性拦下（IllegalAccessException），跟哈希本身无关
+            Class<?> hashCodeFace = Class.forName("com.google.common.hash.HashCode", false, loader);
+            return (Integer) hashCodeFace.getMethod("asInt").invoke(code);
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            OUT.println(SHAPE + "   哈希取不出 = " + cause.getClass().getSimpleName() + ": " + cause.getMessage()
+                    + frames(cause, 4));
+            return null;
+        }
+    }
+
+    /** {@code DataResult} 有三种取法（{@code result()} / {@code get()} / {@code getOrThrow}），逐一试，不猜版本。 */
+    private static Object unwrapDataResult(Object result) {
+        if (result == null) {
+            return null;
+        }
+        for (String name : new String[] {"result", "get"}) {
+            Object boxed = invokeNamed(result, name);
+            if (boxed instanceof java.util.Optional<?> optional && optional.isPresent()) {
+                return optional.get();
+            }
+            if (boxed != null && !(boxed instanceof java.util.Optional)) {
+                return boxed;
+            }
+        }
+        Object thrown = invokeNamed(result, "getOrThrow", (Function<String, Throwable>) RuntimeException::new);
+        return thrown instanceof java.util.Optional<?> optional ? optional.orElse(null) : thrown;
+    }
+
+    /** 失败时把前若干帧原样打出来：探针里的 NPE 光看消息定不了位，栈才定得了。 */
+    private static String frames(Throwable failure, int max) {
+        StringBuilder text = new StringBuilder();
+        StackTraceElement[] trace = failure.getStackTrace();
+        for (int index = 0; index < Math.min(max, trace.length); index++) {
+            text.append("\n       at ").append(trace[index]);
+        }
+        return text.toString();
+    }
+
+    /** 服务端的包装异常只说「Error encoding component …」，真正的原因在因果链里，一层层原样带出来。 */
+    private static String chain(Throwable failure) {
+        StringBuilder text = new StringBuilder();
+        Throwable current = failure.getCause();
+        for (int depth = 0; current != null && depth < 4; depth++, current = current.getCause()) {
+            text.append("\n       因 = ").append(current.getClass().getSimpleName()).append(": ")
+                    .append(current.getMessage()).append(frames(current, 2));
+        }
+        return text.toString();
+    }
+
+    /** 按名字 + 元数找方法调一次；接口上的 default 方法 {@code getMethods()} 才看得见。 */
+    private static Object invokeNamed(Object target, String name, Object... argv) {
+        if (target == null) {
+            return null;
+        }
+        for (Method method : target.getClass().getMethods()) {
+            if (!method.getName().equals(name) || method.getParameterCount() != argv.length) {
+                continue;
+            }
+            Class<?>[] types = method.getParameterTypes();
+            boolean fits = true;
+            for (int index = 0; index < types.length; index++) {
+                Object arg = argv[index];
+                if (arg == null || types[index].isInstance(arg) || types[index].isPrimitive()) {
+                    continue;
+                }
+                fits = false;
+                break;
+            }
+            if (!fits) {
+                continue;
+            }
+            try {
+                method.setAccessible(true);
+                return method.invoke(target, argv);
+            } catch (ReflectiveOperationException rejected) {
+                // 换下一个同名重载
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 一个样本物品栈：标签 + 服务端 ItemStack 对象。
+     *
+     * 组件写 {@code (名, 值)} 成对给出，可以给两三项 —— 改动表的<b>项序</b>只有多组件样本才量得出来。
+     */
     private static Object[] stackSample(ClassLoader loader, Object itemRegistry, String label, String itemId,
-                                        int count, String component, String value) {
+                                        int count, String... componentPairs) {
         try {
             Class<?> itemStackClass = Class.forName("net.minecraft.world.item.ItemStack", false, loader);
+            Class<?> typeClass = Class.forName("net.minecraft.core.component.DataComponentType", false, loader);
             Object item = registryValue(loader, itemRegistry, itemId);
             Object stack = itemStackClass.getConstructor(
                     Class.forName("net.minecraft.world.level.ItemLike", false, loader), int.class)
                     .newInstance(item, count);
-            if (component != null) {
+            StringBuilder noted = new StringBuilder();
+            for (int index = 0; index + 1 < componentPairs.length; index += 2) {
+                String component = componentPairs[index];
+                String value = componentPairs[index + 1];
+                if (component == null) {
+                    continue;
+                }
+                noted.append(' ').append("remove".equals(value) ? "-" : "+").append(component);
                 Object type = dataComponentType(loader, component);
-                Object typed = componentValue(loader, value);
                 if ("remove".equals(value)) {
-                    itemStackClass.getMethod("remove", Class.forName("net.minecraft.core.component.DataComponentType",
-                            false, loader)).invoke(stack, type);
+                    itemStackClass.getMethod("remove", typeClass).invoke(stack, type);
                 } else {
-                    itemStackClass.getMethod("set", Class.forName("net.minecraft.core.component.DataComponentType",
-                            false, loader), Object.class).invoke(stack, type, typed);
+                    itemStackClass.getMethod("set", typeClass, Object.class)
+                            .invoke(stack, type, componentValue(loader, value));
                 }
             }
-            return new Object[] {label + "（" + itemId + " x" + count
-                    + (component == null ? "" : " " + ("remove".equals(value) ? "-" : "+") + component) + "）", stack};
+            return new Object[] {label + "（" + itemId + " x" + count + noted + "）", stack};
         } catch (Throwable failure) {
             Throwable cause = failure.getCause() == null ? failure : failure.getCause();
             return new Object[] {label + "（构造未成功 = " + cause.getClass().getSimpleName() + ": "
@@ -727,7 +1118,8 @@ public final class ProtocolProbe {
         samples.add(stackSample(loader, itemRegistry, "铁剑 x1", "minecraft:iron_sword", 1, null, null));
         samples.add(stackSample(loader, itemRegistry, "钻石 x12", "minecraft:diamond", 12, null, null));
         samples.add(stackSample(loader, itemRegistry, "带耐久", "minecraft:iron_sword", 1, "DAMAGE", "int:3"));
-        samples.add(stackSample(loader, itemRegistry, "两个组件", "minecraft:iron_sword", 1, "CUSTOM_NAME", "text:名字"));
+        samples.add(stackSample(loader, itemRegistry, "改名（长文本）", "minecraft:iron_sword", 1, "CUSTOM_NAME",
+                "text:名字"));
         samples.add(stackSample(loader, itemRegistry, "去默认组件", "minecraft:iron_sword", 3, "MAX_DAMAGE", "remove"));
         samples.add(stackSample(loader, itemRegistry, "药水", "minecraft:potion", 1, null, null));
         samples.add(stackSample(loader, itemRegistry, "潜影盒", "minecraft:shulker_box", 1, null, null));
@@ -742,6 +1134,34 @@ public final class ProtocolProbe {
                 "int:9"));
         samples.add(stackSample(loader, itemRegistry, "最大堆叠（varint）", "minecraft:dirt", 1, "MAX_STACK_SIZE",
                 "int:16"));
+        // 下面几例专挑「哈希形状」表的每一类都走到：unit / bool 真假两支 / map 套 int / nbt 复合 / MSC 该拦下的
+        samples.add(stackSample(loader, itemRegistry, "不可破坏（unit 型）", "minecraft:iron_sword", 1, "UNBREAKABLE",
+                "unit"));
+        samples.add(stackSample(loader, itemRegistry, "滑翔翼贴到石头（unit 型有补丁）", "minecraft:stone", 1, "GLIDER",
+                "unit"));
+        samples.add(stackSample(loader, itemRegistry, "附魔光效（bool 真）", "minecraft:stone", 1,
+                "ENCHANTMENT_GLINT_OVERRIDE", "bool:true"));
+        samples.add(stackSample(loader, itemRegistry, "附魔光效（bool 假）", "minecraft:diamond_sword", 1,
+                "ENCHANTMENT_GLINT_OVERRIDE", "bool:false"));
+        samples.add(stackSample(loader, itemRegistry, "可附魔（线上 varint，序列化 map）", "minecraft:iron_sword", 1,
+                "ENCHANTABLE", "rec:net.minecraft.world.item.enchantment.Enchantable:int:9"));
+        samples.add(stackSample(loader, itemRegistry, "物品名（nbt 复合）", "minecraft:stone", 1, "ITEM_NAME",
+                "text:另一个名字"));
+        // 石头默认就是 entity.item.break，设成同值等于没改（补丁里没有 #78）——换一个才测得到拦下这条路
+        samples.add(stackSample(loader, itemRegistry, "破坏音效（MSC 只有号没有名）", "minecraft:stone", 1,
+                "BREAK_SOUND", "holder:SOUND_EVENT:minecraft:entity.arrow.shoot"));
+        // 多项补丁：改动表里各项的**先后**只有这种样本才量得出来（MSC 照线上序写，服务端照补丁序写）
+        samples.add(stackSample(loader, itemRegistry, "两项（小号在前）", "minecraft:iron_sword", 1,
+                "DAMAGE", "int:5", "REPAIR_COST", "int:9"));
+        samples.add(stackSample(loader, itemRegistry, "两项（大号在前）", "minecraft:iron_sword", 1,
+                "REPAIR_COST", "int:9", "DAMAGE", "int:5"));
+        samples.add(stackSample(loader, itemRegistry, "加两项去一项", "minecraft:iron_sword", 2,
+                "MAX_DAMAGE", "remove", "DAMAGE", "int:7", "UNBREAKABLE", "unit"));
+        // 加/去各自的**书写序**都要钉死：这两例故意把大号写在前头，看服务端出包时排不排序
+        samples.add(stackSample(loader, itemRegistry, "三项乱序", "minecraft:iron_sword", 1,
+                "REPAIR_COST", "int:4", "MAX_STACK_SIZE", "int:32", "DAMAGE", "int:2"));
+        samples.add(stackSample(loader, itemRegistry, "去两项（大号在前）", "minecraft:iron_sword", 1,
+                "MAX_DAMAGE", "remove", "MAX_STACK_SIZE", "remove"));
         return samples;
     }
 
@@ -1334,6 +1754,31 @@ public final class ProtocolProbe {
         }
         if (spec.startsWith("int:")) {
             return Integer.parseInt(spec.substring(4));
+        }
+        if (spec.startsWith("bool:")) {
+            return Boolean.parseBoolean(spec.substring(5));
+        }
+        // 组件值必须是**它自己那个类**：给 ENCHANTABLE 塞个裸 Integer，服务端编码器在 encode 阶段才炸
+        // （Error encoding component minecraft:enchantable），量不到形状也证不了哈希
+        if (spec.startsWith("rec:")) {
+            // rec:<类全名>:int:<数> —— 单 int 分量的 record（Enchantable 这种）
+            String[] parts = spec.substring(4).split(":");
+            Object boxed = Integer.parseInt(parts[2]);
+            return Class.forName(parts[0], false, loader).getConstructor(int.class).newInstance((Integer) boxed);
+        }
+        if (spec.startsWith("holder:")) {
+            // holder:<注册表字段>:<id> —— BREAK_SOUND 那类要的是 Holder.Reference，不是注册表里的原值；
+            // registry.get(id) 正好给的就是 Optional<Holder.Reference>
+            String[] parts = spec.substring(7).split(":", 2);
+            Object registry = builtInRegistry(loader, parts[0]);
+            Class<?> identifier = Class.forName("net.minecraft.resources.Identifier", false, loader);
+            Object key = identifier.getMethod("parse", String.class).invoke(null, parts[1]);
+            Object found = Class.forName("net.minecraft.core.Registry", false, loader)
+                    .getMethod("get", identifier).invoke(registry, key);
+            return ((java.util.Optional<?>) found).orElse(null);
+        }
+        if (spec.startsWith("sound:")) {
+            return registryValue(loader, builtInRegistry(loader, "SOUND_EVENT"), spec.substring(6));
         }
         if (spec.startsWith("id:")) {
             Class<?> identifier = Class.forName("net.minecraft.resources.Identifier", false, loader);

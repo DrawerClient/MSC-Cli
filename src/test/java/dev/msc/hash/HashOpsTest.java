@@ -198,14 +198,16 @@ class HashOpsTest {
                 // attribute_modifiers / lore：空集合 = 空 list
                 new Golden("attribute_modifiers=[]", 0x8a1a0212, HashOps::emptyList),
                 new Golden("lore=[]", 0x8a1a0212, HashOps::emptyList),
-                // break_sound = {"sound_id":"minecraft:entity.item.break"}：单键 map，键也是 string 的哈希
-                new Golden("break_sound", 0xe92b85e2, () -> HashOps.ofMap(
-                        new int[] {HashOps.ofString("sound_id")},
-                        new int[] {HashOps.ofString("minecraft:entity.item.break")})),
+                // break_sound 的序列化形式是**裸字符串**（36 例全一样），不是 {"sound_id":…}
+                new Golden("break_sound", 0x075ba750,
+                        () -> HashOps.ofString("minecraft:entity.item.break")),
                 // item_name(stone) = {"translate":"block.minecraft.stone"}
                 new Golden("item_name stone", 0xea8ee7f0, () -> HashOps.ofMap(
                         new int[] {HashOps.ofString("translate")},
-                        new int[] {HashOps.ofString("block.minecraft.stone")}))));
+                        new int[] {HashOps.ofString("block.minecraft.stone")})),
+                // enchantable = {"value":9}：map 的键走 string、值走 int，两条规则在一项里混用
+                new Golden("enchantable 9", 0xc7427683, () -> HashOps.ofMap(
+                        new int[] {HashOps.ofString("value")}, new int[] {HashOps.ofInt(9)}))));
     }
 
 

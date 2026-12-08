@@ -910,6 +910,82 @@ class PlayWireTest {
     }
 
     /**
+     * 哈希就是活服务端 16 号探针逐条量到的那几个整数（{@code build-out/shape-probe16.log}
+     * 「服务端生成器 …」那几行，22 项全对、0 项不符）：{@code damage=3} → {@code 0xe237f49d}，
+     * {@code repair_cost=9} → {@code 0xab14b4fa}，{@code unbreakable} → {@code 0xc574b4c8}
+     * （unit 编解码，零宽 + 哈希恒等于 {@code HashOps.EMPTY_MAP}）。
+     * 补丁项序 MSC 保持线上原序 —— 服务端 {@code HashedPatchMap} 走 {@code IdentityHashMap} 遍历，
+     * 项序不参与协议语义（同一组组件，服务端写出的序和补丁序两回都不一样，内容仍然 matches）。
+     */
+    @Test
+    void hashedStackUsesTheComponentHashesMeasuredOnTheLiveServer() {
+        PlayWire.HashedStack sword = PlayWire.hashed(PlayWire.readItemStack(frame("01a30701000303")));
+        assertTrue(sword.sendable());
+        assertEquals(1, sword.added().size());
+        assertEquals(3, sword.added().get(0).typeId());
+        assertEquals(0xe237f49d, sword.added().get(0).hash());
+        assertEquals(931, sword.itemId());
+        assertEquals(1, sword.count());
+
+        PlayWire.HashedStack unit = PlayWire.hashed(PlayWire.readItemStack(frame("01a307010004")));
+        assertEquals(4, unit.added().get(0).typeId());
+        assertEquals(0xc574b4c8, unit.added().get(0).hash());
+
+        // 加一项（repair_cost=9）+ 去一项（max_damage）：服务端解 MSC 整包时读到的就是这两段
+        PlayWire.HashedStack patched = PlayWire.hashed(PlayWire.readItemStack(frame("01a3070101130902")));
+        assertEquals(List.of(19), patched.added().stream().map(PlayWire.HashedComponent::typeId).toList());
+        assertEquals(0xab14b4fa, patched.added().get(0).hash());
+        assertEquals(List.of(2), patched.removed());
+        assertTrue(patched.sendable());
+
+        // 空栈就是 HashedStack.EMPTY：present 位 0，后面什么都不写
+        assertEquals(PlayWire.HashedStack.EMPTY, PlayWire.hashed(PlayWire.readItemStack(frame("00"))));
+    }
+
+    /**
+     * 打不出哈希的两种情形都必须进 {@code blocked}，而不是被悄悄当成「这格没有那个组件」：
+     * 组件序列化形式还原不出（{@code break_sound} 线上只是 SOUND_EVENT 注册表的号），
+     * 以及<b>补丁没读尽</b>（后面还有 MSC 没量过宽度的项）。服务端 {@code HashedPatchMap.matches}
+     * 只比整数，少报一项会让它把本该补的那包 {@code set_slot} 省掉。
+     */
+    @Test
+    void unhashableOrUnreadComponentsBlockTheClaim() {
+        PlayWire.HashedStack sound = PlayWire.hashed(PlayWire.readItemStack(frame("01a30701004e01")));
+        assertFalse(sound.sendable());
+        assertEquals(List.of(), sound.added());
+        assertTrue(sound.blocked().toString().contains("break_sound"), sound.blocked().toString());
+
+        PlayWire.HashedStack truncated = PlayWire.hashed(new PlayWire.WireItem(1, 931, "minecraft:iron_sword",
+                List.of(), List.of(), 99, 4));
+        assertFalse(truncated.sendable());
+        assertTrue(truncated.blocked().toString().contains("未读尽"), truncated.blocked().toString());
+    }
+
+    /**
+     * 带真改动表的整包，钉的是活服务端那一轮实际吃下、又原样写回的 21 字节
+     * （{@code shape-probe16.log}：「服务端解 MSC 的整包 … matches=true」、「服务端写同值包 … 一致」）：
+     * 容器 17 / 状态 5 / 槽 13 / 键 0 / PICKUP，改动表一格（槽 77 = 铁剑 x1，加 repair_cost=9、去 max_damage），
+     * 光标石头 x7。改动槽号是 <b>short</b>，不是 varint —— 19 字节样例只有按 short 才对得齐。
+     */
+    @Test
+    void containerClickCarriesRealChangedSlotsAndCursor() {
+        PlayWire.HashedStack changed = PlayWire.hashed(PlayWire.readItemStack(frame("01a3070101130902")));
+        PlayWire.HashedStack carried = PlayWire.hashed(PlayWire.readItemStack(frame("07010000")));
+        PacketBuffer buffer = new PacketBuffer(64);
+        PlayWire.writeContainerClick(buffer, 17, 5, 13, 0, PlayWire.CLICK_PICKUP,
+                List.of(new PlayWire.ChangedSlot(77, changed)), carried);
+        assertEquals("1105000d000001004d01a307010113ab14b4fa01020101070000", hex(buffer));
+
+        // 两格改动：条数在前，每格各带一份 HashedStack；空栈就是 00
+        PacketBuffer two = new PacketBuffer(64);
+        PlayWire.writeContainerClick(two, 0, 1, 5, 0, PlayWire.CLICK_QUICK_MOVE,
+                List.of(new PlayWire.ChangedSlot(5, PlayWire.HashedStack.EMPTY),
+                        new PlayWire.ChangedSlot(6, carried)),
+                PlayWire.HashedStack.EMPTY);
+        assertEquals("000100050001020005000006010107000000", hex(two));
+    }
+
+    /**
      * 换手档：{@code player_action} 的字节布局在所有档位都一样 —— varint 动作 + 8 字节 BlockPos
      * + <b>byte</b> + varint 序列；{@code SWAP_ITEM_WITH_OFFHAND}(=6) 时那枚 byte 是 hotbar 槽号，
      * 服务端 {@code getSwapIndex()} 读的就是它（不是方向）。

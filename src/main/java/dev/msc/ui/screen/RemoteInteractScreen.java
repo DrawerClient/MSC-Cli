@@ -27,8 +27,12 @@ import java.util.function.Supplier;
  * <ul>
  *   <li><b>命中点</b>：{@code use_item_on} 线上写的是该面内的相对点，这一面没有第一人称拾取，
  *       所以发的是<b>面中心</b>（沿面法向偏 0.5），不是准星交点；</li>
- *   <li><b>点槽</b>：{@code container_click} 的改动表是<b>空</b>的 —— 槽位改动要 {@code HashedPatchMap}
- *       的哈希，那个生成器还没量过（任务 #28），乱填哈希服务端会把整包丢掉，所以这里只报「点了哪一格」；</li>
+ *   <li><b>点槽</b>：{@code container_click} 的改动表是 MSC 自己<b>预测</b>出来的声明 ——
+ *       {@link dev.msc.menu.OpenMenu#predict} 按服务端 {@code AbstractContainerMenu.doClick} 的算法
+ *       算出「这一改之后每格是什么」，只把<b>打得出哈希</b>的槽写进改动表；快捷移动、合成格、
+ *       按钮槽、以及补丁没读尽的格子一律留空表。猜错的代价是多一包 {@code set_slot} 回正，
+ *       不是踢线（服务端 {@code RemoteSlot$Synchronized.matches} 不成立才补发），
+ *       所以容器读数把「预测几次、被回正几次」原样摆出来；</li>
  *   <li><b>没连上</b>：所有按钮照旧点亮，按下去得到的是一句「远程客户端未连接」，不是静默无反应。</li>
  * </ul>
  *

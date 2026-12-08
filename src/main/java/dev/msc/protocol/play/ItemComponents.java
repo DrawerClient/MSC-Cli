@@ -1,5 +1,7 @@
 package dev.msc.protocol.play;
 
+import dev.msc.hash.HashOps;
+import dev.msc.hash.NbtHashes;
 import dev.msc.protocol.nbt.NetworkNbt;
 import dev.msc.protocol.packet.PacketBuffer;
 
@@ -10,11 +12,14 @@ import dev.msc.protocol.packet.PacketBuffer;
  * <pre>
  *   varint count；count&lt;=0 就是空栈，后面**没有** item id
  *   varint itemId
- *   varint toAdd    → toAdd 次 (varint typeId + 该类型的 streamCodec 写的值)
- *   varint toRemove → toRemove 次 (varint typeId)
+ *   varint toAdd
+ *   varint toRemove   ← 两个计数**连着读**，值都在它们后面
+ *   toAdd 次 (varint typeId + 该类型的 streamCodec 写的值)
+ *   toRemove 次 (varint typeId)
  * </pre>
  * 铁剑 x1 带 3 点耐久 = {@code 01 a307 01 00 03 03}：count=1、id=931、加 1 项、去 0 项、
- * 项号 #3（{@code minecraft:damage}）、值 {@code 03}。去掉默认的 max_damage = {@code 03 a307 00 01 02}。
+ * 项号 #3（{@code minecraft:damage}）、值 {@code 03}。去掉默认的 max_damage = {@code 03 a307 00 01 02}
+ * （加 0 项 → 计数 {@code 00} 紧跟 {@code 01} 再跟被删的项号 {@code 02}）。
  *
  * 麻烦在最后一行：**值不带头长度**（这不是 delimited 那版 codec，1.21.11 的 {@code set_slot} 走的是
  * 不带长度前缀的那条），所以 MSC 要么知道每型的宽度，要么知道它的形状自己能收尾。这张表就是为此而存在，
@@ -38,20 +43,54 @@ import dev.msc.protocol.packet.PacketBuffer;
  * 依据：{@code build-out/registry/data_component_wire.json}（104 项，58 项有默认值样本）。
  */
 public enum ItemComponents {
-    MAX_STACK_SIZE(1, "minecraft:max_stack_size", Shape.VARINT),
-    MAX_DAMAGE(2, "minecraft:max_damage", Shape.VARINT),
-    DAMAGE(3, "minecraft:damage", Shape.VARINT),
+    MAX_STACK_SIZE(1, "minecraft:max_stack_size", Shape.VARINT, Hash.INT),
+    MAX_DAMAGE(2, "minecraft:max_damage", Shape.VARINT, Hash.INT),
+    DAMAGE(3, "minecraft:damage", Shape.VARINT, Hash.INT),
+    /**
+     * 活服务端量过（{@code ProtocolProbe} 2026-12-08）：铁剑 {@code +UNBREAKABLE} 的线上补丁是
+     * {@code 01 a307 01 00 04} —— 类型号后面<b>一个字节都没有</b>，与 {@code glider} 同形；
+     * 服务端生成器给它的哈希 {@code 0xc574b4c8} 就是 {@link dev.msc.hash.HashOps#EMPTY_MAP}。
+     */
+    UNBREAKABLE(4, "minecraft:unbreakable", Shape.NOTHING, Hash.UNIT),
     /** 量过：铁剑带 {@code custom_name} 那 9 字节 {@code 08 0006 名字} 就是一个网络 NBT 字符串标签。 */
-    CUSTOM_NAME(6, "minecraft:custom_name", Shape.NBT),
-    ITEM_NAME(9, "minecraft:item_name", Shape.NBT),
-    ITEM_MODEL(10, "minecraft:item_model", Shape.UTF),
-    RARITY(12, "minecraft:rarity", Shape.VARINT),
-    REPAIR_COST(19, "minecraft:repair_cost", Shape.VARINT),
-    ENCHANTMENT_GLINT_OVERRIDE(21, "minecraft:enchantment_glint_override", Shape.BOOL),
-    ENCHANTABLE(31, "minecraft:enchantable", Shape.VARINT),
-    GLIDER(34, "minecraft:glider", Shape.NOTHING),
-    OMINOUS_BOTTLE_AMPLIFIER(61, "minecraft:ominous_bottle_amplifier", Shape.VARINT),
-    BREAK_SOUND(78, "minecraft:break_sound", Shape.VARINT);
+    CUSTOM_NAME(6, "minecraft:custom_name", Shape.NBT, Hash.NBT),
+    ITEM_NAME(9, "minecraft:item_name", Shape.NBT, Hash.NBT),
+    ITEM_MODEL(10, "minecraft:item_model", Shape.UTF, Hash.STRING),
+    RARITY(12, "minecraft:rarity", Shape.VARINT, Hash.RARITY_NAME),
+    REPAIR_COST(19, "minecraft:repair_cost", Shape.VARINT, Hash.INT),
+    ENCHANTMENT_GLINT_OVERRIDE(21, "minecraft:enchantment_glint_override", Shape.BOOL, Hash.BOOL),
+    ENCHANTABLE(31, "minecraft:enchantable", Shape.VARINT, Hash.MAP_VALUE_INT),
+    GLIDER(34, "minecraft:glider", Shape.NOTHING, Hash.UNIT),
+    OMINOUS_BOTTLE_AMPLIFIER(61, "minecraft:ominous_bottle_amplifier", Shape.VARINT, Hash.INT),
+    BREAK_SOUND(78, "minecraft:break_sound", Shape.VARINT, Hash.UNHASHABLE);
+
+    /**
+     * 一型组件在<b>序列化</b>侧的形状 —— 服务端 {@code HashedPatchMap} 的哈希打的是这个，
+     * 跟 {@link Shape}（线上字节怎么读）是两件事：{@code enchantable} 线上是一个 varint，
+     * 序列化却是 {@code {"value":9}} 那个复合体；{@code break_sound} 线上是注册表号，序列化是 id 串。
+     * 每一档都是 {@code build-out/hashops-probe.log} 里「服务端给的哈希 == MSC 按这条规则算的哈希」量出来的。
+     */
+    public enum Hash {
+        /** 整数（{@code damage}/{@code max_damage}/{@code repair_cost}/{@code max_stack_size}）。 */
+        INT,
+        /** 布尔（{@code enchantment_glint_override}）。 */
+        BOOL,
+        /** 字符串（{@code item_model} 的 {@code minecraft:stick}、{@code rarity} 的小写名）。 */
+        STRING,
+        /** 序号换名（{@code rarity}：线上是 {@code Rarity} 的序号，序列化是小写名串）。 */
+        RARITY_NAME,
+        /** 整棵网络 NBT 树按结构打（{@code custom_name} 串标签、{@code item_name} 复合标签）。 */
+        NBT,
+        /** unit 编解码：值恒为空复合体，哈希恒为 {@link dev.msc.hash.HashOps#EMPTY_MAP}。 */
+        UNIT,
+        /** 复合体 {@code {"value":N}}（{@code enchantable}）。 */
+        MAP_VALUE_INT,
+        /** 读得出但打不出哈希（需要别的注册表才能还原序列化值）—— 带这一项的槽一律不发改动表。 */
+        UNHASHABLE;
+    }
+
+    /** {@link Hash#RARITY_NAME} 的序号表：顺序照服务端 {@code Rarity.values()}，探针核验。 */
+    private static final String[] RARITY_NAMES = {"common", "uncommon", "rare", "epic"};
 
     /** 一型组件值的读法。 */
     public enum Shape {
@@ -77,11 +116,13 @@ public enum ItemComponents {
     private final int id;
     private final String name;
     private final Shape shape;
+    private final Hash hashShape;
 
-    ItemComponents(int id, String name, Shape shape) {
+    ItemComponents(int id, String name, Shape shape, Hash hashShape) {
         this.id = id;
         this.name = name;
         this.shape = shape;
+        this.hashShape = hashShape;
     }
 
     public int id() {
@@ -128,5 +169,48 @@ public enum ItemComponents {
     /** 一行的形状说明，界面/日志用。 */
     public String describe() {
         return name + "(" + shape.name().toLowerCase() + ")";
+    }
+
+    public Hash hashShape() {
+        return hashShape;
+    }
+
+    /**
+     * 服务端 {@code HashedPatchMap.HashGenerator} 会给这一项打出的整数；打不出就 null。
+     *
+     * 入参是 {@link #read(PacketBuffer)} 从线上读出的值（{@code Integer}/{@code String}/{@code Boolean}
+     * /NBT 树/{@code null}）—— 形状对不上（比如把字符串喂给 {@link Hash#INT}）也返回 null，
+     * 因为那只说明 MSC 读错了，猜一个哈希比报「算不出」更糟。
+     */
+    public Integer hash(Object value) {
+        return switch (hashShape) {
+            case INT -> value instanceof Integer number ? HashOps.ofInt(number) : null;
+            case BOOL -> value instanceof Boolean flag ? HashOps.ofBoolean(flag) : null;
+            case STRING -> value instanceof String text ? HashOps.ofString(text) : null;
+            case RARITY_NAME -> value instanceof Integer ordinal
+                    && ordinal >= 0 && ordinal < RARITY_NAMES.length
+                    ? HashOps.ofString(RARITY_NAMES[ordinal]) : null;
+            case NBT -> NbtHashes.hash(value);
+            case UNIT -> HashOps.EMPTY_MAP;
+            case MAP_VALUE_INT -> value instanceof Integer number
+                    ? HashOps.ofMap(new int[] {HashOps.ofString("value")}, new int[] {HashOps.ofInt(number)})
+                    : null;
+            case UNHASHABLE -> null;
+        };
+    }
+
+    /** 这一项在线上是读得尽的，但它带的值 MSC 打得了哈希吗（改动表要用）。 */
+    public static boolean hashable(int id, Object value) {
+        ItemComponents component = of(id);
+        return component != null && component.hash(value) != null;
+    }
+
+    /** 打不出哈希时说清是哪一条卡住的，界面与日志都要用它而不是笼统的「未量」。 */
+    public String unhashableReason() {
+        return switch (hashShape) {
+            case UNHASHABLE -> name + " 的序列化形式 MSC 还原不出（" + shape.name().toLowerCase()
+                    + " 读来的值不是哈希要的那个形状）";
+            default -> name + " 的序列化形状还没进表";
+        };
     }
 }

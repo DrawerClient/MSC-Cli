@@ -72,6 +72,12 @@ public class HashOpsProbe {
                 }
             });
         }
+        // MSC 自己编好的 class 目录：第六段拿它现算，与服务端生成器逐项对（不是抄日志）
+        Path mscClasses = Paths.get(args.length > 3 ? args[3] : "build-out/classes/java/main").toAbsolutePath();
+        boolean mscOnPath = Files.isDirectory(mscClasses);
+        if (mscOnPath) {
+            urls.add(mscClasses.toUri().toURL());
+        }
         loader = new URLClassLoader(urls.toArray(new URL[0]), ClassLoader.getPlatformClassLoader());
         Thread.currentThread().setContextClassLoader(loader);
 
@@ -114,6 +120,7 @@ public class HashOpsProbe {
         componentHashes();
         hashedStackWire();
         clickPacketWire();
+        mscCrossCheck(mscOnPath);
 
         log("合计 " + cases + " 例，哈希取不到 " + hashFailures + " 处");
         flush();
@@ -987,6 +994,408 @@ public class HashOpsProbe {
         Object path = call(key, "getPath");
         Object namespace = call(key, "getNamespace");
         return namespace == null ? String.valueOf(path) : namespace + ":" + path;
+    }
+
+    // ------------------------------------------------------------------ 6) MSC 侧复算
+
+    private static Class<?> mscBufferClass;
+    private static Class<?> mscPlayWire;
+    private static Class<?> mscWireItem;
+    private static Class<?> mscHashedStackClass;
+    private static Class<?> mscChangedSlotClass;
+    private static int mscAgree;
+    private static int mscDisagree;
+
+    /**
+     * 这一段才是 #28 的验收：同一段服务端写出的字节，MSC 读一遍、再按自己的规则哈希一遍，
+     * 与服务端 {@code HashedPatchMap$HashGenerator} 的整数逐项对；再把 MSC 写出的
+     * {@code HashedStack}/{@code container_click} 字节与服务端 codec 的字节对；
+     * 最后让服务端解码 MSC 的字节，把解出来的字段打出来。
+     */
+    private static void mscCrossCheck(boolean available) throws Exception {
+        log("");
+        log("== 第六段：MSC 编好的类现算一遍，与服务端生成器/codec 逐项对");
+        if (!available) {
+            log("   MSC 的 class 目录不在 loader 上（第 4 个参数），这一段不跑");
+            return;
+        }
+        mscBufferClass = Class.forName("dev.msc.protocol.packet.PacketBuffer", true, loader);
+        mscPlayWire = Class.forName("dev.msc.protocol.play.PlayWire", true, loader);
+        mscWireItem = Class.forName("dev.msc.protocol.play.PlayWire$WireItem", true, loader);
+        mscHashedStackClass = Class.forName("dev.msc.protocol.play.PlayWire$HashedStack", true, loader);
+        mscChangedSlotClass = Class.forName("dev.msc.protocol.play.PlayWire$ChangedSlot", true, loader);
+        log("   MSC 类 = " + mscPlayWire.getName() + "（与 MC 同一个 loader）");
+
+        Class<?> itemStackClass = Class.forName("net.minecraft.world.item.ItemStack", true, loader);
+        Object itemCodec = field(itemStackClass, "STREAM_CODEC");
+        Class<?> hashedStack = Class.forName("net.minecraft.network.HashedStack", true, loader);
+        Object hashedCodec = field(hashedStack, "STREAM_CODEC");
+        Object generator = hashGenerator();
+
+        for (String caseName : List.of("stone", "diamond_sword", "netherite_sword", "bread",
+                "enchanted_golden_apple", "water_bucket", "written_book", "iron_boots", "potion",
+                "shulker_box", "shears", "flint_and_steel", "crossbow")) {
+            Object item = itemByName(caseName);
+            if (item == null) {
+                continue;
+            }
+            Object stack = newItemStack(item, caseName.equals("stone") ? 64 : 1);
+            if (caseName.equals("diamond_sword")) {
+                setComponent(stack, "DAMAGE", Integer.valueOf(3));
+                setComponent(stack, "UNBREAKABLE", Boolean.TRUE);
+            } else if (caseName.equals("netherite_sword")) {
+                setComponent(stack, "CUSTOM_NAME", textComponent("祖传剑"));
+            } else if (caseName.equals("iron_boots")) {
+                setComponent(stack, "REPAIR_COST", Integer.valueOf(5));
+                setComponent(stack, "MAX_DAMAGE", Integer.valueOf(200));
+            }
+            crossStack("栈 " + caseName, stack, itemCodec, hashedStack, hashedCodec, generator);
+        }
+
+        // 单位型组件与 rarity：宽度以前没量过（默认样本取不到），这里靠「只有这一项」的栈量
+        Object stone = itemByName("stone");
+        if (stone != null) {
+            for (String component : List.of("UNBREAKABLE", "GLIDER", "DAMAGE", "MAX_DAMAGE",
+                    "REPAIR_COST", "CUSTOM_NAME", "ITEM_MODEL", "RARITY", "ENCHANTABLE",
+                    "ENCHANTMENT_GLINT_OVERRIDE", "MAX_STACK_SIZE", "OMINOUS_BOTTLE_AMPLIFIER",
+                    "BREAK_SOUND")) {
+                Object value = overrideValue(component);
+                if (value == null) {
+                    log("== 单项 " + component + "：造不出值，跳过（不猜宽度）");
+                    continue;
+                }
+                Object stack = newItemStack(stone, 1);
+                if (!setComponent(stack, component, value)) {
+                    log("== 单项 " + component + "：set 失败，跳过");
+                    continue;
+                }
+                crossStack("单项 " + component + "=" + value, stack, itemCodec, hashedStack,
+                        hashedCodec, generator);
+            }
+            Class<?> rarity = Class.forName("net.minecraft.world.item.Rarity", true, loader);
+            log("   Rarity.values() 顺序 " + java.util.Arrays.toString(rarity.getEnumConstants()));
+        }
+
+        clickCrossCheck(stone, itemCodec, hashedStack, hashedCodec, generator);
+
+        log("   逐项合计：一致 " + mscAgree + "，不符 " + mscDisagree);
+    }
+
+    /** 一个真实栈：服务端字节 → MSC 读 → MSC 哈希 vs 服务端哈希 → MSC 写 vs 服务端写。 */
+    private static void crossStack(String label, Object stack, Object itemCodec, Class<?> hashedStack,
+            Object hashedCodec, Object generator) throws Exception {
+        cases++;
+        List<String> lines = new ArrayList<>();
+        lines.add("== " + label);
+        byte[] wire = encodeBytes(itemCodec, stack);
+        if (wire == null) {
+            lines.add("   服务端连 ItemStack 都编不出，跳过");
+            log(join(lines));
+            return;
+        }
+        lines.add("   线上 " + wire.length + " 字节 hex " + hex(wire));
+        Object read = mscPlayWire.getMethod("readItemStack", mscBufferClass)
+                .invoke(null, mscBufferClass.getMethod("wrap", byte[].class).invoke(null, (Object) wire));
+        if (read == null) {
+            lines.add("   MSC readItemStack 返回 null");
+            log(join(lines));
+            return;
+        }
+        boolean complete = Boolean.TRUE.equals(rec(read, "complete"));
+        lines.add("   MSC 读出 id=" + rec(read, "itemId") + " count=" + rec(read, "count")
+                + " 读尽=" + complete + " 加=" + size(rec(read, "added")) + " 去="
+                + size(rec(read, "removed"))
+                + (complete ? "" : " 停在 #" + rec(read, "stoppedAtComponent") + " 剩 "
+                        + rec(read, "unparsedBytes") + " 字节"));
+
+        Object hashed = mscPlayWire.getMethod("hashed", mscWireItem).invoke(null, read);
+        lines.add("   MSC 哈希 " + hashedLine(hashed));
+
+        // 服务端侧：真实生成器给补丁每项的整数
+        Object patch = call(stack, "getComponentsPatch");
+        Object split = patch == null ? null : call(patch, "split");
+        Object added = split == null ? null : call(split, "added");
+        java.util.Map<Integer, Integer> serverHashes = new java.util.LinkedHashMap<>();
+        java.util.Map<Integer, String> serverNames = new java.util.LinkedHashMap<>();
+        forEachComponent(added, typed -> {
+            Object type = call(typed, "type");
+            Object id = call(componentRegistry, "getId", type);
+            Integer hash = hashOf(typed);
+            if (id instanceof Integer number && hash != null) {
+                serverHashes.put(number, hash);
+                serverNames.put(number, location(call(componentRegistry, "getKey", type)));
+            }
+        });
+        for (java.util.Map.Entry<Integer, Integer> entry : serverHashes.entrySet()) {
+            Integer mine = mscHashOf(hashed, entry.getKey());
+            String verdict;
+            if (mine == null) {
+                verdict = "MSC 打不出";
+                mscDisagree++;
+            } else if (mine.intValue() == entry.getValue().intValue()) {
+                verdict = "一致";
+                mscAgree++;
+            } else {
+                verdict = "*** 不符 ***";
+                mscDisagree++;
+            }
+            lines.add(String.format("   #%d %s 服务端=0x%08x MSC=%s -> %s", entry.getKey(),
+                    serverNames.get(entry.getKey()), entry.getValue(),
+                    mine == null ? "<null>" : String.format("0x%08x", mine), verdict));
+        }
+        if (serverHashes.isEmpty()) {
+            lines.add("   补丁加项为空（默认组件不进补丁）");
+        }
+
+        Object serverHashed = callStatic(hashedStack, "create", stack, generator);
+        byte[] serverBytes = encodeBytes(hashedCodec, serverHashed);
+        byte[] mscBytes = mscHashedBytes(hashed);
+        lines.add("   HashedStack 服务端写 " + (serverBytes == null ? "?" : hex(serverBytes)));
+        lines.add("   HashedStack MSC 写   " + (mscBytes == null ? "?" : hex(mscBytes))
+                + (serverBytes != null && mscBytes != null && java.util.Arrays.equals(serverBytes, mscBytes)
+                        ? "  == 一致" : "  != 不符"));
+        if (serverBytes != null && mscBytes != null && !java.util.Arrays.equals(serverBytes, mscBytes)) {
+            mscDisagree++;
+        }
+        log(join(lines));
+    }
+
+    /** MSC 的 HashedStack 记录 → 字节。 */
+    private static byte[] mscHashedBytes(Object hashed) throws Exception {
+        Object buffer = mscBufferClass.getConstructor(int.class).newInstance(64);
+        mscPlayWire.getMethod("writeHashedStack", mscBufferClass, mscHashedStackClass)
+                .invoke(null, buffer, hashed);
+        return (byte[]) mscBufferClass.getMethod("toArray").invoke(buffer);
+    }
+
+    private static String hashedLine(Object hashed) throws Exception {
+        StringBuilder out = new StringBuilder();
+        out.append("present=").append(rec(hashed, "present"))
+                .append(" item=").append(rec(hashed, "itemId"))
+                .append(" count=").append(rec(hashed, "count"));
+        Object added = rec(hashed, "added");
+        if (added instanceof java.util.Collection<?> items) {
+            for (Object entry : items) {
+                if (out.length() > 0) {
+                    out.append(' ');
+                }
+                out.append('#').append(rec(entry, "typeId")).append('=')
+                        .append(String.format("0x%08x", (Integer) rec(entry, "hash")));
+            }
+        }
+        Object blocked = rec(hashed, "blocked");
+        if (blocked instanceof java.util.Collection<?> items && !items.isEmpty()) {
+            out.append(" 拦下=").append(items);
+        }
+        return out.toString();
+    }
+
+    private static Integer mscHashOf(Object hashed, int typeId) throws Exception {
+        Object added = rec(hashed, "added");
+        if (added instanceof java.util.Collection<?> items) {
+            for (Object entry : items) {
+                if (typeId == (Integer) rec(entry, "typeId")) {
+                    return (Integer) rec(entry, "hash");
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 整包对：服务端编的 container_click vs MSC 写的，再让服务端解 MSC 的。 */
+    private static void clickCrossCheck(Object stone, Object itemCodec, Class<?> hashedStack,
+            Object hashedCodec, Object generator) throws Exception {
+        Class<?> packetClass = Class.forName(
+                "net.minecraft.network.protocol.game.ServerboundContainerClickPacket", true, loader);
+        Object packetCodec = field(packetClass, "STREAM_CODEC");
+        Class<?> clickType = Class.forName("net.minecraft.world.inventory.ClickType", true, loader);
+        List<String> lines = new ArrayList<>();
+        lines.add("== 整包 container_click（容器 200 / 状态 300 / 槽 300 / 按钮 200 / 改动槽 77）");
+        if (stone == null) {
+            lines.add("   拿不到 stone，跳过");
+            log(join(lines));
+            return;
+        }
+        Object changedStack = newItemStack(stone, 33);
+        setComponent(changedStack, "DAMAGE", Integer.valueOf(2));
+        Object carried = newItemStack(stone, 7);
+        Object serverPacket = newPacket(packetClass, 200, 300, (short) 300, (byte) 200,
+                enumValue(clickType, "PICKUP"),
+                intMap(77, callStatic(hashedStack, "create", changedStack, generator)),
+                callStatic(hashedStack, "create", carried, generator));
+        byte[] serverBytes = encodeBytes(packetCodec, serverPacket);
+        lines.add("   服务端写 " + (serverBytes == null ? "?" : serverBytes.length + " 字节 " + hex(serverBytes)));
+
+        Object mscChanged = mscHashedOf(mscReadStack(changedStack, itemCodec));
+        Object mscCarried = mscHashedOf(mscReadStack(carried, itemCodec));
+        Object slot = mscChangedSlotClass.getConstructor(int.class, mscHashedStackClass)
+                .newInstance(77, mscChanged);
+        Object buffer = mscBufferClass.getConstructor(int.class).newInstance(64);
+        mscPlayWire.getMethod("writeContainerClick", mscBufferClass, int.class, int.class, int.class,
+                int.class, int.class, List.class, mscHashedStackClass).invoke(null, buffer, 200, 300, 300,
+                200, 0, List.of(slot), mscCarried);
+        byte[] mscBytes = (byte[]) mscBufferClass.getMethod("toArray").invoke(buffer);
+        lines.add("   MSC 写   " + mscBytes.length + " 字节 " + hex(mscBytes));
+        boolean same = serverBytes != null && java.util.Arrays.equals(serverBytes, mscBytes);
+        lines.add("   字节比对 " + (same ? "一致" : "*** 不符 ***"));
+        if (same) {
+            mscAgree++;
+        } else {
+            mscDisagree++;
+        }
+        Object decoded = decode(packetCodec, mscBytes);
+        if (decoded == null) {
+            lines.add("   服务端解 MSC 的字节：失败（字段宽度对不上）");
+        } else {
+            Object changes = rec(decoded, "changedSlots");
+            lines.add("   服务端解出来 container=" + rec(decoded, "containerId")
+                    + " state=" + rec(decoded, "stateId") + " slot=" + rec(decoded, "slotNum")
+                    + " button=" + rec(decoded, "buttonNum") + " type=" + rec(decoded, "clickType")
+                    + " 改动=" + changes + " 手持=" + rec(decoded, "carriedItem"));
+            Object match = call(changes, "get", 77);
+            if (match != null) {
+                lines.add("   改动槽 77 的哈希 " + hashedSummary(match)
+                        + " matches(stone x33+damage2)="
+                        + call(match, "matches", changedStack, generator));
+            }
+        }
+        log(join(lines));
+    }
+
+    private static String hashedSummary(Object hashedStackValue) {
+        StringBuilder out = new StringBuilder(String.valueOf(hashedStackValue).substring(0,
+                Math.min(60, String.valueOf(hashedStackValue).length())));
+        Object patch = call(hashedStackValue, "components");
+        if (patch == null) {
+            return out.toString();
+        }
+        forEachComponent(patch, typed -> {
+            Object type = call(typed, "type");
+            out.append(" #").append(call(componentRegistry, "getId", type)).append('=')
+                    .append(String.format("0x%08x", (Integer) hashOf(typed)));
+        });
+        return out.toString();
+    }
+
+    private static Object mscReadStack(Object stack, Object itemCodec) throws Exception {
+        byte[] wire = encodeBytes(itemCodec, stack);
+        if (wire == null) {
+            return null;
+        }
+        return mscPlayWire.getMethod("readItemStack", mscBufferClass)
+                .invoke(null, mscBufferClass.getMethod("wrap", byte[].class).invoke(null, (Object) wire));
+    }
+
+    private static Object mscHashedOf(Object wireItem) throws Exception {
+        return wireItem == null ? mscHashedStackClass.getField("EMPTY").get(null)
+                : mscPlayWire.getMethod("hashed", mscWireItem).invoke(null, wireItem);
+    }
+
+    /** 各型组件的覆盖值：只有 MSC 造得出的才拿来量，造不出就报出来而不是蒙一个。 */
+    private static Object overrideValue(String componentName) {
+        return switch (componentName) {
+            case "DAMAGE", "MAX_DAMAGE", "REPAIR_COST", "MAX_STACK_SIZE", "OMINOUS_BOTTLE_AMPLIFIER" ->
+                    Integer.valueOf("MAX_DAMAGE".equals(componentName) ? 200 : 7);
+            case "UNBREAKABLE", "GLIDER", "ENCHANTMENT_GLINT_OVERRIDE" -> Boolean.TRUE;
+            case "CUSTOM_NAME" -> textComponent("改名试验");
+            case "ITEM_MODEL" -> identifier("minecraft:stick");
+            case "ENCHANTABLE" -> enchantable(9);
+            case "RARITY" -> {
+                Class<?> type = null;
+                try {
+                    type = Class.forName("net.minecraft.world.item.Rarity", true, loader);
+                } catch (ClassNotFoundException missing) {
+                    yield null;
+                }
+                yield type.getEnumConstants()[1];
+            }
+            default -> null;
+        };
+    }
+
+    private static Object enchantable(int value) {
+        try {
+            Class<?> type = Class.forName("net.minecraft.world.item.enchantment.Enchantable", true, loader);
+            for (Constructor<?> constructor : type.getDeclaredConstructors()) {
+                if (constructor.getParameterCount() == 1 && constructor.getParameterTypes()[0] == int.class) {
+                    constructor.setAccessible(true);
+                    return constructor.newInstance(value);
+                }
+            }
+            for (Method method : type.getMethods()) {
+                if (method.getParameterCount() == 1 && method.getParameterTypes()[0] == int.class
+                        && java.lang.reflect.Modifier.isStatic(method.getModifiers())) {
+                    method.setAccessible(true);
+                    return method.invoke(null, value);
+                }
+            }
+        } catch (Throwable failure) {
+            System.out.println("Enchantable 造不出：" + failure);
+        }
+        return null;
+    }
+
+    private static Object rec(Object target, String accessor) throws Exception {
+        return target.getClass().getMethod(accessor).invoke(target);
+    }
+
+    private static int size(Object collection) {
+        return collection instanceof java.util.Collection<?> items ? items.size() : -1;
+    }
+
+    private static byte[] encodeBytes(Object codec, Object value) {
+        try {
+            Object buffer = newBuffer();
+            Method encode = pick(codec, "encode", 2);
+            encode.setAccessible(true);
+            encode.invoke(codec, buffer, value);
+            return readAll(buffer);
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            StringBuilder chain = new StringBuilder();
+            for (Throwable walk = cause; walk != null && chain.length() < 400; walk = walk.getCause()) {
+                chain.append("\n   因 ").append(walk.getClass().getName()).append(": ")
+                        .append(walk.getMessage());
+            }
+            StackTraceElement[] frames = cause.getStackTrace();
+            for (int frame = 0; frame < Math.min(6, frames.length); frame++) {
+                chain.append("\n   在 ").append(frames[frame]);
+            }
+            log("   编码失败 " + cause.getClass().getName() + ": " + cause.getMessage() + chain);
+            return null;
+        }
+    }
+
+    /** 让服务端自己把 MSC 的字节读回来 —— 字段宽度错在这里现形。 */
+    private static Object decode(Object codec, byte[] bytes) {
+        try {
+            Class<?> unpooled = Class.forName("io.netty.buffer.Unpooled", true, loader);
+            Object byteBuf = unpooled.getMethod("buffer", byte[].class).invoke(null, (Object) bytes);
+            Class<?> target = Class.forName("net.minecraft.network.RegistryFriendlyByteBuf", true, loader);
+            Object buffer = null;
+            for (Constructor<?> constructor : target.getConstructors()) {
+                Class<?>[] types = constructor.getParameterTypes();
+                if (types.length == 2 && isByteBuf(types[0])) {
+                    buffer = constructor.newInstance(byteBuf, registryAccess);
+                    break;
+                }
+            }
+            if (buffer == null) {
+                return null;
+            }
+            Method decode = pick(codec, "decode", 1);
+            decode.setAccessible(true);
+            Object result = decode.invoke(codec, buffer);
+            if (result instanceof java.util.Optional<?> optional) {
+                return optional.orElse(null);
+            }
+            Object value = call(result, "getOrThrow", (Function<String, Throwable>) RuntimeException::new);
+            return value != null ? value : result;
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            log("   解码失败 " + cause.getClass().getName() + ": " + cause.getMessage());
+            return null;
+        }
     }
 
     private static String hex(byte[] bytes) {

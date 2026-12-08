@@ -178,6 +178,39 @@ public final class PlayWire {
     public record Component(int typeId, String name, Object value) {
     }
 
+    /** {@code HashedPatchMap} 里加进去的一项：类型号 + 服务端生成器会给它打的整数。 */
+    public record HashedComponent(int typeId, int hash) {
+    }
+
+    /**
+     * MSC 眼里「服务端会拿去做比对」的那个栈 —— {@code container_click} 的改动表与光标带的就是它。
+     *
+     * 线上形状量自服务端自己的 {@code HashedStack.STREAM_CODEC}（{@code build-out/hashops-probe.log}
+     * 第五段）：{@code bool 存在位 + varint itemId + varint count + varint 加项数 + 每项(varint 类型号
+     * + 4 字节哈希) + varint 去项数 + 每项(varint 类型号)}，空栈只剩一个 {@code 00}。
+     * 那 4 字节哈希<b>线上是大端</b>（{@code ByteBufCodecs.INT}），而算哈希时喂给 CRC32C 的子哈希
+     * 是<b>小端</b>（{@code HashCode.asBytes()}）—— 两处字节序不同，抄错一边服务端就判「客户端状态不符」。
+     *
+     * 另两条是活服务端那一轮量出来的（{@code build-out/shape-probe16.log}，逐项 22 符合 0 不符）：
+     * <b>加项的顺序不参与协议语义</b> —— 服务端 {@code HashedPatchMap.matches} 在 {@code IdentityHashMap}
+     * 上遍历，只看「类型号→整数」这一份集合，所以 MSC 保持线上补丁序即可，字节序不同不能判成状态不符；
+     * {@code unbreakable}/{@code glider} 这种单位型组件编码成空表，它的子哈希恰好等于
+     * {@code HashOps.EMPTY_MAP = 0xc574b4c8}，而 {@code damage}/{@code repair_cost} 每个值各一个整数，
+     * 已在 {@link ItemComponents} 里逐项登记。
+     *
+     * {@code blocked} 非空表示补丁里有 MSC 打不出哈希的组件：这时<b>不该发</b>这一项，
+     * 因为服务端 {@code HashedPatchMap.matches} 只比整数，随便填一个号等于对服务端说「我这格是空的」。
+     */
+    public record HashedStack(boolean present, int itemId, int count,
+                              List<HashedComponent> added, List<Integer> removed, List<String> blocked) {
+        /** 空栈（{@code HashedStack.EMPTY}）：就一个 {@code 00}。 */
+        public static final HashedStack EMPTY = new HashedStack(false, 0, 0, List.of(), List.of(), List.of());
+
+        public boolean sendable() {
+            return blocked.isEmpty();
+        }
+    }
+
     /**
      * {@code minecraft:open_screen}：容器号 + 菜单类型号（{@code MENU} 注册表的网络号）+ 标题。
      * 标题是组件，走网络 NBT，这里直接摊平成文字（{@code 11 02 08 0006 箱子} 那种）。
@@ -712,6 +745,37 @@ public final class PlayWire {
     public static final int INTERACT_AT_LOCATION = 2;
 
     /**
+     * {@code minecraft:container_click} 的点击类型，序号 = {@code ClickType} 的<b>声明序</b>
+     * （{@code FriendlyByteBuf.writeEnum} 写 {@code varint(ordinal)}）。
+     * 实测过两次：{@code build-out/hashops-probe.log} 里服务端写的样例最后一字节 {@code 00} = PICKUP，
+     * 探针 16 的 {@code 01 …} = QUICK_MOVE，与这张表对得上。
+     */
+    public static final int CLICK_PICKUP = 0;
+    public static final int CLICK_QUICK_MOVE = 1;
+    public static final int CLICK_SWAP = 2;
+    public static final int CLICK_CLONE = 3;
+    public static final int CLICK_THROW = 4;
+    public static final int CLICK_QUICK_CRAFT = 5;
+    public static final int CLICK_PICKUP_ALL = 6;
+
+    /** {@code container_click} 的槽号哨兵：{@code -999} = 「动的是光标，不是某一格」。 */
+    public static final int SLOT_CARRIED = -999;
+
+    /** 点击类型的名，给日志与界面；MSC 表里没有的号原样报出来。 */
+    public static String clickTypeName(int clickTypeOrdinal) {
+        return switch (clickTypeOrdinal) {
+            case CLICK_PICKUP -> "pickup";
+            case CLICK_QUICK_MOVE -> "quick_move";
+            case CLICK_SWAP -> "swap";
+            case CLICK_CLONE -> "clone";
+            case CLICK_THROW -> "throw";
+            case CLICK_QUICK_CRAFT -> "quick_craft";
+            case CLICK_PICKUP_ALL -> "pickup_all";
+            default -> "未知(" + clickTypeOrdinal + ")";
+        };
+    }
+
+    /**
      * {@code minecraft:swing}：只有一个 {@code writeEnum(hand)}，而 {@code FriendlyByteBuf.writeEnum}
      * 写的是 {@code varint(ordinal)}（量到主手 = {@code 00}、副手 = {@code 01}）。
      */
@@ -822,23 +886,101 @@ public final class PlayWire {
     }
 
     /**
-     * {@code minecraft:container_click} 的<b>空改动</b>形态：{@code byte 容器号 + varint 状态号
-     * + short 槽位 + byte 按钮 + varint 点击类型 + varint(0) 改动表 + HashedStack 光标}。
-     * 前半的字段顺序照 {@code ServerboundContainerClickPacket.STREAM_CODEC} 的组合（javap），
-     * 光标那枚 {@code HashedStack} 是 {@code optional(ActualItem)}，空栈 = 一个 {@code 00}。
-     *
-     * 带改动的版本要算 {@code HashedPatchMap} 的哈希，那是另一刀（任务 #28）—— 哈希算不对服务端会把
-     * 客户端的改动整个丢掉，所以这里宁可不发。整包的字节要在探针里跑一遍服务端回读才算钉死。
+     * {@code minecraft:container_click} 的<b>空改动</b>形态：改动表一条不报、光标报空。
+     * 只在 MSC 还判不出改动（容器号没账、或改动格里有打不出哈希的组件）时用。
      */
     public static void writeContainerClickEmpty(PacketBuffer body, int containerId, int stateId, int slot,
                                                 int button, int clickTypeOrdinal) {
+        writeContainerClick(body, containerId, stateId, slot, button, clickTypeOrdinal,
+                List.of(), HashedStack.EMPTY);
+    }
+
+    /**
+     * 把 MSC 读到的一格状态换成 {@link HashedStack}（{@code container_click} 的改动表要的就是它）。
+     *
+     * 打不出哈希的组件进 {@code blocked}：调用方见到非空就别发这一项 —— 服务端
+     * {@code HashedPatchMap.matches} 只比整数，少一项哈希等于对服务端宣称「这格没有那个组件」，
+     * 之后每次同步它都会重发，比不发还糟。
+     */
+    public static HashedStack hashed(WireItem item) {
+        if (item == null || item.isEmpty()) {
+            return HashedStack.EMPTY;
+        }
+        List<HashedComponent> added = new ArrayList<>();
+        List<String> blocked = new ArrayList<>();
+        for (Component component : item.added()) {
+            ItemComponents type = ItemComponents.of(component.typeId());
+            if (type == null) {
+                blocked.add("组件 #" + component.typeId() + " " + component.name()
+                        + " MSC 没登记哈希规则");
+                continue;
+            }
+            Integer hash = type.hash(component.value());
+            if (hash == null) {
+                blocked.add(type.unhashableReason());
+                continue;
+            }
+            added.add(new HashedComponent(component.typeId(), hash));
+        }
+        if (!item.complete()) {
+            blocked.add("补丁未读尽（停在组件 #" + item.stoppedAtComponent() + "，剩 "
+                    + item.unparsedBytes() + " 字节）");
+        }
+        return new HashedStack(true, item.itemId(), item.count(), added, item.removed(), blocked);
+    }
+
+    /**
+     * 写一枚 {@code HashedStack}。形状照 {@code build-out/hashops-probe.log} 第四段：
+     * {@code HashedStack(stone x64) = 01 01 40 00 00}、
+     * {@code HashedStack(diamond_sword) = 01 a807 01 02 03 e237f49d 04 c574b4c8 00}
+     * —— 后两段就是 {@code damage=3}/{@code unbreakable} 的<b>大端</b>整数哈希。
+     */
+    public static void writeHashedStack(PacketBuffer body, HashedStack stack) {
+        if (!stack.present()) {
+            body.writeBoolean(false);
+            return;
+        }
+        body.writeBoolean(true);
+        body.writeVarInt(stack.itemId());
+        body.writeVarInt(stack.count());
+        body.writeVarInt(stack.added().size());
+        for (HashedComponent component : stack.added()) {
+            body.writeVarInt(component.typeId());
+            body.writeInt(component.hash());
+        }
+        body.writeVarInt(stack.removed().size());
+        for (int typeId : stack.removed()) {
+            body.writeVarInt(typeId);
+        }
+    }
+
+    /** 改动表里的一格：线上槽号 + MSC 认为这一格现在是什么。 */
+    public record ChangedSlot(int slot, HashedStack stack) {
+    }
+
+    /**
+     * {@code minecraft:container_click} 的<b>带改动表</b>形态。
+     *
+     * 字段宽度是从 {@code hashops-probe.log} 第五段那条 19 字节样例反解出来又用探针正解过的：
+     * {@code 00 01 0005 00 00 01 0005 01010a0000 00 0101010000} =
+     * 容器(byte) 状态号(varint) 槽号(short) 按钮(byte) 点击类型(varint) 改动条数(varint)
+     * <b>改动槽号(short)</b> 那格的 HashedStack 光标 HashedStack。
+     * 改动槽号是 short 不是 varint —— 样例总长 19 字节只在按 short 时对得上。
+     */
+    public static void writeContainerClick(PacketBuffer body, int containerId, int stateId, int slot,
+                                           int button, int clickTypeOrdinal,
+                                           List<ChangedSlot> changed, HashedStack carried) {
         body.writeByte(containerId);
         body.writeVarInt(stateId);
         body.writeShort(slot);
         body.writeByte(button);
         body.writeVarInt(clickTypeOrdinal);
-        body.writeVarInt(0);
-        body.writeVarInt(0); // HashedStack.ActualItem 的 absent
+        body.writeVarInt(changed.size());
+        for (ChangedSlot entry : changed) {
+            body.writeShort(entry.slot());
+            writeHashedStack(body, entry.stack());
+        }
+        writeHashedStack(body, carried);
     }
 
     /** 调试用：把字段顺序摆出来看一眼，别拿 hex 猜。 */

@@ -617,14 +617,68 @@ public final class PlaySession implements AutoCloseable {
         return send("container_close", body, "关容器 " + containerId);
     }
 
-    /** {@code minecraft:container_click} 的**空改动**版本：只把「我点了哪一格、按的哪个键」报上去。 */
+    /**
+     * {@code minecraft:container_click}：把「我点了哪一格、按的哪个键」连同 <b>MSC 算得出的改动表</b>报上去。
+     *
+     * 改动表与光标是<b>声明</b>，不是请求。服务端把它们喂给自己的 {@code RemoteSlot}
+     * （{@code RemoteSlot$Synchronized.receive}：只留一份 {@code HashedStack}，之后 {@code matches}
+     * 命中就把它升级成真的 {@code ItemStack} 副本），{@code broadcastChanges} 只在 {@code matches}
+     * 不成立时才补发 {@code container_set_slot}。所以<b>猜错顶多多一包回正，猜对省掉那一包，两种都不会踢线</b>：
+     * {@code handleContainerClick} 全程没有 disconnect 分支，状态号不符走的是 {@code broadcastFullState}
+     * （{@code build-out/sgpli.txt} 偏移 187–209 与 2544–2569）。
+     *
+     * 两类东西<b>不进</b>改动表，各留一句原因给日志：
+     * {@link OpenMenu.Prediction} 算不出的点击（shift 连投那种要知道菜单布局），
+     * 以及 MSC 打不出哈希的格子（组件哈希未量 / 补丁未读尽）—— 后者填个假的等于对服务端宣称
+     * 「这格是空的」，会让它把本该补的那包省掉。光标没法不声明（字段必带），只能按空报并注明会被回正。
+     */
     public boolean sendContainerClick(int containerId, int slot, int button, int clickTypeOrdinal) throws IOException {
         dev.msc.menu.OpenMenu menu = openMenus.get(containerId);
-        PacketBuffer body = new PacketBuffer(32);
-        PlayWire.writeContainerClickEmpty(body, containerId,
-                menu == null ? 0 : menu.stateId(), slot, button, clickTypeOrdinal);
-        return send("container_click", body, "容器 " + containerId + " 槽 " + slot + " 键 " + button
-                + " 类型 " + clickTypeOrdinal + "（改动表空，光标哈希未量 → 不使槽位改动生效）");
+        boolean creative = login != null && login.gameType() == 1;
+        dev.msc.menu.OpenMenu.Prediction prediction = menu == null
+                ? new dev.msc.menu.OpenMenu.Prediction(List.of(), null,
+                        "容器 " + containerId + " 不在 MSC 的账上（没收到 open_screen）")
+                : menu.predict(slot, button, clickTypeOrdinal, creative);
+        List<PlayWire.ChangedSlot> changed = new ArrayList<>();
+        List<String> notes = new ArrayList<>();
+        if (menu != null) {
+            for (dev.msc.menu.OpenMenu.Claim claim : prediction.claims()) {
+                PlayWire.HashedStack hashed = PlayWire.hashed(claim.after());
+                if (!hashed.sendable()) {
+                    notes.add("槽 " + claim.slot() + " 不申报（" + String.join("、", hashed.blocked()) + "）");
+                    continue;
+                }
+                changed.add(new PlayWire.ChangedSlot(claim.slot(), hashed));
+            }
+        }
+        PlayWire.WireItem carried = menu == null ? null
+                : prediction.cursor() != null ? prediction.cursor() : menu.cursor();
+        PlayWire.HashedStack carriedHash = PlayWire.hashed(carried);
+        if (!carriedHash.sendable()) {
+            notes.add("光标哈希未量（" + String.join("、", carriedHash.blocked())
+                    + "）→ 本包声明为空光标，服务端会补发 set_slot -1");
+            carriedHash = PlayWire.HashedStack.EMPTY;
+        }
+        int stateId = menu == null ? 0 : menu.stateId();
+        PacketBuffer body = new PacketBuffer(64);
+        PlayWire.writeContainerClick(body, containerId, stateId, slot, button, clickTypeOrdinal,
+                changed, carriedHash);
+        if (menu != null) {
+            menu.applyPrediction(prediction);
+        }
+        StringBuilder detail = new StringBuilder();
+        detail.append("容器 ").append(containerId)
+                .append(' ').append(PlayWire.clickTypeName(clickTypeOrdinal))
+                .append(" 槽 ").append(slot).append(" 键 ").append(button)
+                .append(" 状态 ").append(stateId)
+                .append(" 改动 ").append(changed.size()).append(" 格 光标声明=")
+                .append(carriedHash.present() ? carriedHash.count() + " 个加 "
+                        + carriedHash.added().size() + " 项哈希" : "空")
+                .append(" ｜ ").append(prediction.describe());
+        if (!notes.isEmpty()) {
+            detail.append(" ｜ ").append(String.join("；", notes));
+        }
+        return send("container_click", body, detail.toString());
     }
 
     /** {@code minecraft:container_button_click}：按钮类容器（附魔台、村民交易、配方书）。 */
