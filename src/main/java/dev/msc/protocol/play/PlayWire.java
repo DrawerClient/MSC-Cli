@@ -154,6 +154,62 @@ public final class PlayWire {
     public record EntityDataEntry(int index, int serializerId, String serializerName, Object value) {
     }
 
+    /**
+     * 线上一个物品栈（{@code set_slot} / {@code set_content} / {@code set_equipment} 里那段）。
+     *
+     * {@code count<=0} 就是空栈，服务端**不写 item id**（空气 x1 也走这条，量到就一个 {@code 00}）；
+     * 其余 {@code 01 a307 01 00 03 03} 那种是「铁剑 x1 + 耐久 3」。
+     * {@code added}/{@code removed} 是补丁里 MSC 读得出来的那部分，
+     * {@code stoppedAtComponent} 非 {@link #STOPPED_CLEAN} 说明补丁没读尽 —— 物品本身照样认得出来，
+     * 只是它带的某个组件 MSC 还没量过读法，后面的项一律不猜。
+     */
+    public record WireItem(int count, int itemId, String id, List<Component> added, List<Integer> removed,
+                           int stoppedAtComponent, int unparsedBytes) {
+        public boolean isEmpty() {
+            return count <= 0;
+        }
+
+        public boolean complete() {
+            return stoppedAtComponent == STOPPED_CLEAN;
+        }
+    }
+
+    /** 补丁里的一项：类型号 + 原名 + 按量到的形状读出的值（形状只给宽度不给值的就留 null）。 */
+    public record Component(int typeId, String name, Object value) {
+    }
+
+    /**
+     * {@code minecraft:open_screen}：容器号 + 菜单类型号（{@code MENU} 注册表的网络号）+ 标题。
+     * 标题是组件，走网络 NBT，这里直接摊平成文字（{@code 11 02 08 0006 箱子} 那种）。
+     */
+    public record OpenScreen(int containerId, int menuTypeId, String title) {
+    }
+
+    /** {@code minecraft:container_set_slot}：容器号 + 状态号 + <b>短整数</b>槽位（-1 = 掉落/光标外）+ 栈。 */
+    public record SetSlot(int containerId, int stateId, int slot, WireItem item) {
+    }
+
+    /** {@code minecraft:container_set_content}：整屏槽位一次给齐，末尾再带光标那件。 */
+    public record SetContent(int containerId, int stateId, List<WireItem> slots, WireItem cursor) {
+    }
+
+    /**
+     * {@code minecraft:set_equipment}：一个实体身上的若干件装备。
+     * 每项前面那枚字节是 {@code 槽位序号 | 0x80}（{@code 0x80} = 后面还有），量到 {@code 22 80 剑 04 石头}：
+     * 主手带标志、胸甲不带，说明「最后一项的高位是 0」；老格式则是末尾再补一个 0 字节。
+     * {@link #readSetEquipment} 两种都吃，见那里的注释。
+     */
+    public record SetEquipment(int entityId, List<Equipment> slots) {
+    }
+
+    /** 一件装备：{@code slotCode} 是 {@code EquipmentSlot} 的序号（0 主手 / 1 副手 / 2 脚 / 3 腿 / 4 胸 / 5 头）。 */
+    public record Equipment(int slotCode, WireItem item) {
+    }
+
+    /** {@code minecraft:container_data}：容器号 + 属性号 + 值，后两枚都是 <b>short</b>（17/0/42 → {@code 11 0000 002a}）。 */
+    public record ContainerData(int containerId, int property, int value) {
+    }
+
     private PlayWire() {
     }
 
@@ -361,6 +417,113 @@ public final class PlayWire {
         return new BlockChange(body.readBlockPositionAsRecord(), body.readVarInt());
     }
 
+    /**
+     * 线上物品栈。形状见 {@link WireItem}，读法只有服务端写出来的字节定得了：
+     * {@code build-out/shape-probe.log} 里 {@code 01a30701000303}（铁剑 x1 耐久 3）与
+     * {@code 03a307000102}（铁剑 x3 去 max_damage）两条就是这块的单测样本。
+     *
+     * 补丁里每项 = varint 类型号 + 该类型的值，而值**不带头长度**，所以宽度只能问 {@link ItemComponents}。
+     * 问到就继续，问不到就带着「停在哪一项、补丁还剩几字节」返回 —— 物品号与数量在补丁之前，永远读得到。
+     */
+    public static WireItem readItemStack(PacketBuffer body) {
+        if (body.readableBytes() == 0) {
+            return new WireItem(0, -1, "", List.of(), List.of(), STOPPED_TRUNCATED, 0);
+        }
+        int count = body.readVarInt();
+        if (count <= 0) {
+            return new WireItem(0, -1, "", List.of(), List.of(), STOPPED_CLEAN, body.readableBytes());
+        }
+        int itemId = body.readVarInt();
+        var entry = dev.msc.item.ItemTable.byId(itemId);
+        String id = entry == null ? "#" + itemId : entry.name();
+        List<Component> added = new ArrayList<>();
+        List<Integer> removed = new ArrayList<>();
+        if (body.readableBytes() == 0) {
+            return new WireItem(count, itemId, id, added, removed, STOPPED_TRUNCATED, 0);
+        }
+        int toAdd = body.readVarInt();
+        int toRemove = body.readableBytes() == 0 ? 0 : body.readVarInt();
+        for (int index = 0; index < toAdd; index++) {
+            if (body.readableBytes() == 0) {
+                return new WireItem(count, itemId, id, added, removed, STOPPED_TRUNCATED, 0);
+            }
+            int typeId = body.readVarInt();
+            ItemComponents component = ItemComponents.of(typeId);
+            if (component == null || !component.shape().selfDelimiting()) {
+                return new WireItem(count, itemId, id, added, removed, typeId, body.readableBytes());
+            }
+            Object value;
+            try {
+                value = component.read(body);
+            } catch (RuntimeException truncated) {
+                return new WireItem(count, itemId, id, added, removed, STOPPED_TRUNCATED, 0);
+            }
+            added.add(new Component(typeId, component.registryName(), value));
+        }
+        for (int index = 0; index < toRemove; index++) {
+            if (body.readableBytes() == 0) {
+                return new WireItem(count, itemId, id, added, removed, STOPPED_TRUNCATED, 0);
+            }
+            removed.add(body.readVarInt());
+        }
+        return new WireItem(count, itemId, id, added, removed, STOPPED_CLEAN, body.readableBytes());
+    }
+
+    /** {@code minecraft:open_screen}：byte 容器号 + varint 菜单类型号 + 标题组件（网络 NBT）。 */
+    public static OpenScreen readOpenScreen(PacketBuffer body) {
+        int containerId = body.readUnsignedByte();
+        int menuTypeId = body.readVarInt();
+        return new OpenScreen(containerId, menuTypeId, ComponentText.read(body));
+    }
+
+    /** {@code minecraft:container_set_slot}：byte + varint 状态号 + <b>short</b> 槽位 + 栈。 */
+    public static SetSlot readContainerSetSlot(PacketBuffer body) {
+        int containerId = body.readUnsignedByte();
+        int stateId = body.readVarInt();
+        int slot = body.readShort();
+        return new SetSlot(containerId, stateId, slot, readItemStack(body));
+    }
+
+    /** {@code minecraft:container_set_content}：byte + varint 状态号 + varint 槽数 + 逐槽栈 + 光标栈。 */
+    public static SetContent readContainerSetContent(PacketBuffer body) {
+        int containerId = body.readUnsignedByte();
+        int stateId = body.readVarInt();
+        int slots = body.readVarInt();
+        List<WireItem> content = new ArrayList<>(Math.max(0, Math.min(slots, 368)));
+        for (int index = 0; index < slots && body.readableBytes() > 0; index++) {
+            content.add(readItemStack(body));
+        }
+        WireItem cursor = body.readableBytes() > 0 ? readItemStack(body) : null;
+        return new SetContent(containerId, stateId, content, cursor);
+    }
+
+    /**
+     * {@code minecraft:set_equipment}：varint 实体号 + 若干项「byte 槽位（最高位 = 后面还有）+ 栈」。
+     * 1.21.11 量到的是「最后一项高位为 0」，早期版本是「末尾再补一个 0 字节」；两种都在下面吃下，
+     * 吃不到的那种也不会读歪：高位为 0 就收工。
+     */
+    public static SetEquipment readSetEquipment(PacketBuffer body) {
+        int entityId = body.readVarInt();
+        List<Equipment> slots = new ArrayList<>();
+        while (body.readableBytes() > 0) {
+            int flag = body.readUnsignedByte();
+            if (flag == 0) {
+                break;
+            }
+            slots.add(new Equipment(flag & 0x7F, readItemStack(body)));
+            if ((flag & 0x80) == 0) {
+                break;
+            }
+        }
+        return new SetEquipment(entityId, slots);
+    }
+
+    /** {@code minecraft:container_data}：byte 容器号 + short 属性号 + short 值。 */
+    public static ContainerData readContainerData(PacketBuffer body) {
+        int containerId = body.readUnsignedByte();
+        return new ContainerData(containerId, body.readShort(), body.readShort());
+    }
+
     // ------------------------------------------------------------------ 写（MSC → 服务端）
 
     public static void writeKeepAlive(PacketBuffer body, long id) {
@@ -526,6 +689,156 @@ public final class PlayWire {
     public static void writeCustomPayload(PacketBuffer body, String channel, byte[] data) {
         body.writeString(channel);
         body.writeBytes(data);
+    }
+
+    // ------------------------------------------------ 交互与容器（MSC → 服务端，形状量自服务端自己的包类）
+
+    /** {@code minecraft:swing} 的手位：0 = 主手，1 = 副手（{@code InteractionHand} 声明序）。 */
+    public static final int HAND_MAIN = 0;
+    public static final int HAND_OFF = 1;
+
+    /** {@code minecraft:block_dig} 的三种「挖」与两种丢弃，序号量自 {@code ServerboundPlayerActionPacket$Action}。 */
+    public static final int ACTION_START_DIG = 0;
+    public static final int ACTION_ABORT_DIG = 1;
+    public static final int ACTION_STOP_DIG = 2;
+    public static final int ACTION_DROP_ITEM = 4;
+    public static final int ACTION_DROP_STACK = 3;
+    public static final int ACTION_RELEASE_USE = 5;
+    public static final int ACTION_SWAP_OFFHAND = 6;
+
+    /** {@code minecraft:interact} 的三档：右点 / 攻击 / 定点右点（{@code ActionType} 声明序）。 */
+    public static final int INTERACT_ATTACK = 1;
+    /** {@code minecraft:interact} 里 {@code INTERACT_AT} 那档的序号。 */
+    public static final int INTERACT_AT_LOCATION = 2;
+
+    /**
+     * {@code minecraft:swing}：只有一个 {@code writeEnum(hand)}，而 {@code FriendlyByteBuf.writeEnum}
+     * 写的是 {@code varint(ordinal)}（量到主手 = {@code 00}、副手 = {@code 01}）。
+     */
+    public static void writeSwing(PacketBuffer body, int handOrdinal) {
+        body.writeVarInt(handOrdinal);
+    }
+
+    /** {@code minecraft:set_carried_item}：槽位是 <b>short</b>，不是 varint（量到 3 → {@code 0003}）。 */
+    public static void writeSetCarriedItem(PacketBuffer body, int slot) {
+        body.writeShort(slot);
+    }
+
+    /**
+     * {@code minecraft:player_action}（挖/停/丢/换手都走这一包）：
+     * {@code varint(action) + long(BlockPos) + byte(direction 的 3DDataValue) + varint(sequence)}。
+     * 方向那枚是<b>字节</b>，别的包里的 Direction 是 varint —— 两边不一样，别混。
+     * 换手那档服务端读的是「{@code ItemStack} 的序号」放在 {@code direction} 位置，序号 6 时 {@code swapIndex}。
+     */
+    public static void writePlayerAction(PacketBuffer body, int actionOrdinal, long blockPosition,
+                                         int directionOrdinal, int sequence) {
+        body.writeVarInt(actionOrdinal);
+        body.writeBlockPosition(blockPosition);
+        body.writeByte(directionOrdinal);
+        body.writeVarInt(sequence);
+    }
+
+    /**
+     * {@code minecraft:player_action} 的换手档：{@code SWAP_ITEM_WITH_OFFHAND}(=6) 后面那枚字节写的是
+     * .hotbar 槽号（服务端 {@code getSwapIndex()} 读的就是它），量到 {@code 06 …slot… 00}。
+     */
+    public static void writeSwapOffhand(PacketBuffer body, int hotbarSlot, int sequence) {
+        body.writeVarInt(ACTION_SWAP_OFFHAND);
+        body.writeBlockPosition(0L);
+        body.writeByte(hotbarSlot);
+        body.writeVarInt(sequence);
+    }
+
+    /**
+     * {@code minecraft:use_item}（右键长按/吃东西）：{@code varint(hand) + varint(sequence)
+     * + float(yRot) + float(xRot)} —— 视角是<b>浮点</b>，量到 {@code 000b3fc00000be800000}。
+     */
+    public static void writeUseItem(PacketBuffer body, int handOrdinal, int sequence, float yRot, float xRot) {
+        body.writeVarInt(handOrdinal);
+        body.writeVarInt(sequence);
+        body.writeFloat(yRot);
+        body.writeFloat(xRot);
+    }
+
+    /**
+     * {@code minecraft:use_item_on}（把东西放在方块上）：{@code varint(hand) + BlockHitResult
+     * + varint(sequence)}，而 {@code BlockHitResult} = {@code long 坐标 + varint 方向 + 3×float  hitPos
+     * + bool(isInside) + bool(撞世界边界)}。量到 25 字节：{@code 00 fffefe400000c040 01 40f00000 c27f0000 c1480000 00 00 0c}。
+     */
+    public static void writeUseItemOn(PacketBuffer body, int handOrdinal, long blockPosition, int directionOrdinal,
+                                      float hitX, float hitY, float hitZ, boolean inside, boolean worldBorder,
+                                      int sequence) {
+        body.writeVarInt(handOrdinal);
+        body.writeBlockPosition(blockPosition);
+        body.writeVarInt(directionOrdinal);
+        body.writeFloat(hitX);
+        body.writeFloat(hitY);
+        body.writeFloat(hitZ);
+        body.writeBoolean(inside);
+        body.writeBoolean(worldBorder);
+        body.writeVarInt(sequence);
+    }
+
+    /**
+     * {@code minecraft:interact}（右点/攻击实体）：{@code varint(实体号) + varint(ActionType) + 动作载荷
+     * + bool(usingSecondaryAction)}。载荷量到两种：{@code INTERACT} 只有 {@code varint(hand)}（4 字节整包），
+     * {@code ATTACK} 什么都没有（3 字节整包）。
+     */
+    public static void writeInteract(PacketBuffer body, int entityId, int actionTypeOrdinal, int handOrdinal,
+                                     boolean secondary) {
+        body.writeVarInt(entityId);
+        body.writeVarInt(actionTypeOrdinal);
+        if (actionTypeOrdinal != INTERACT_ATTACK) {
+            body.writeVarInt(handOrdinal);
+        }
+        body.writeBoolean(secondary);
+    }
+
+    /**
+     * {@code minecraft:interact} 的 {@code INTERACT_AT} 档：载荷是 <b>3×float 的命中点 + varint(hand)</b>
+     * —— 点在手持前面（{@code InteractionAtLocationAction.write} 的调用序），和 {@code use_item_on}
+     * 里那个「先 hand」正好相反。
+     */
+    public static void writeInteractAtLocation(PacketBuffer body, int entityId, double x, double y, double z,
+                                               int handOrdinal, boolean secondary) {
+        body.writeVarInt(entityId);
+        body.writeVarInt(INTERACT_AT_LOCATION);
+        body.writeFloat((float) x);
+        body.writeFloat((float) y);
+        body.writeFloat((float) z);
+        body.writeVarInt(handOrdinal);
+        body.writeBoolean(secondary);
+    }
+
+    /** {@code minecraft:container_close}：一个 varint 容器号（量到 17 → {@code 11}）。 */
+    public static void writeContainerClose(PacketBuffer body, int containerId) {
+        body.writeVarInt(containerId);
+    }
+
+    /** {@code minecraft:container_button_click}：varint 容器号 + varint 按钮号（量到 17/1 → {@code 1101}）。 */
+    public static void writeContainerButtonClick(PacketBuffer body, int containerId, int button) {
+        body.writeVarInt(containerId);
+        body.writeVarInt(button);
+    }
+
+    /**
+     * {@code minecraft:container_click} 的<b>空改动</b>形态：{@code byte 容器号 + varint 状态号
+     * + short 槽位 + byte 按钮 + varint 点击类型 + varint(0) 改动表 + HashedStack 光标}。
+     * 前半的字段顺序照 {@code ServerboundContainerClickPacket.STREAM_CODEC} 的组合（javap），
+     * 光标那枚 {@code HashedStack} 是 {@code optional(ActualItem)}，空栈 = 一个 {@code 00}。
+     *
+     * 带改动的版本要算 {@code HashedPatchMap} 的哈希，那是另一刀（任务 #28）—— 哈希算不对服务端会把
+     * 客户端的改动整个丢掉，所以这里宁可不发。整包的字节要在探针里跑一遍服务端回读才算钉死。
+     */
+    public static void writeContainerClickEmpty(PacketBuffer body, int containerId, int stateId, int slot,
+                                                int button, int clickTypeOrdinal) {
+        body.writeByte(containerId);
+        body.writeVarInt(stateId);
+        body.writeShort(slot);
+        body.writeByte(button);
+        body.writeVarInt(clickTypeOrdinal);
+        body.writeVarInt(0);
+        body.writeVarInt(0); // HashedStack.ActualItem 的 absent
     }
 
     /** 调试用：把字段顺序摆出来看一眼，别拿 hex 猜。 */

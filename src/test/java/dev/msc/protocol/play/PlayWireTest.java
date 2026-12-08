@@ -635,6 +635,293 @@ class PlayWireTest {
         assertEquals(0, body.readableBytes());
     }
 
+    /**
+     * {@code minecraft:itemstack}（{@code set_slot} 里那枚）：varint 数量 + varint 物品号 + 补丁。
+     * 六条帧全是服务端编码器写出来的原样字节，见 {@code build-out/shape-probe2.log} 第 520～565 行。
+     * 数量 0 就是空栈，<b>后面不再跟物品号</b> —— 空气 x1 也只写一个 {@code 00}。
+     */
+    @Test
+    void itemStackMatchesTheFramesTheServerEncoderProduced() {
+        PlayWire.WireItem stone = PlayWire.readItemStack(frame("01010000"));
+        assertEquals(1, stone.count());
+        assertEquals(1, stone.itemId());
+        assertEquals("minecraft:stone", stone.id());
+        assertTrue(stone.complete());
+        assertEquals(0, stone.unparsedBytes());
+
+        PlayWire.WireItem air = PlayWire.readItemStack(frame("00"));
+        assertTrue(air.isEmpty());
+        assertEquals(0, air.count());
+        assertEquals(-1, air.itemId(), "count<=0 即空栈：线上没有物品号");
+        assertEquals(PlayWire.STOPPED_CLEAN, air.stoppedAtComponent());
+
+        PlayWire.WireItem sword = PlayWire.readItemStack(frame("01a3070000"));
+        assertEquals(931, sword.itemId());
+        assertEquals("minecraft:iron_sword", sword.id());
+        assertTrue(sword.added().isEmpty());
+        assertTrue(sword.removed().isEmpty());
+
+        // 数量是 varint：127 一字节，128 两字节，后面的物品号跟着挪一位
+        assertEquals(127, PlayWire.readItemStack(frame("7f010000")).count());
+        PlayWire.WireItem many = PlayWire.readItemStack(frame("8001010000"));
+        assertEquals(128, many.count());
+        assertEquals("minecraft:stone", many.id());
+    }
+
+    /**
+     * 组件补丁 = varint 加项数 + varint 去项数 + 逐加项「varint 类型号 + 值」+ 逐去项「varint 类型号」。
+     * 值<b>不带头长度</b>，所以宽度只能问量过的表（{@link ItemComponents}）：
+     * {@code damage}=varint、{@code max_damage} 只在去项里出现、{@code custom_name}=一整段网络 NBT 字符串。
+     */
+    @Test
+    void itemStackPatchReadsMeasuredComponentsInOrder() {
+        PlayWire.WireItem damaged = PlayWire.readItemStack(frame("01a30701000303"));
+        assertEquals(List.of(3), damaged.added().stream().map(PlayWire.Component::typeId).toList());
+        assertEquals("minecraft:damage", damaged.added().get(0).name());
+        assertEquals(3, damaged.added().get(0).value());
+        assertEquals(PlayWire.STOPPED_CLEAN, damaged.stoppedAtComponent());
+        assertEquals(0, damaged.unparsedBytes());
+
+        PlayWire.WireItem named = PlayWire.readItemStack(frame("01a307010006080006e5908de5ad97"));
+        assertEquals("名字", named.added().get(0).value(), "custom_name 的 9 字节就是一个无名网络 NBT 字符串标签");
+        assertEquals(0, named.unparsedBytes());
+
+        PlayWire.WireItem stripped = PlayWire.readItemStack(frame("03a307000102"));
+        assertEquals(3, stripped.count());
+        assertEquals(List.of(2), stripped.removed());
+        assertTrue(stripped.added().isEmpty());
+        assertEquals(PlayWire.STOPPED_CLEAN, stripped.stoppedAtComponent());
+
+        // utf 型：#10 item_model 写的是 varint 长度 + UTF-8（服务端帧第 586 行，26 字节）
+        PlayWire.WireItem model = PlayWire.readItemStack(frame("010101000a146d696e6563726166743a746573745f6d6f64656c"));
+        assertEquals("minecraft:item_model", model.added().get(0).name());
+        assertEquals("minecraft:test_model", model.added().get(0).value());
+        assertEquals(0, model.unparsedBytes());
+
+        // 枚举型在线上就是一枚 varint 序号（Rarity.EPIC=3），名字留在服务端枚举里
+        assertEquals(3, PlayWire.readItemStack(frame("010101000c03")).added().get(0).value());
+        assertEquals(9, PlayWire.readItemStack(frame("05a30701001309")).added().get(0).value());
+        assertEquals(16, PlayWire.readItemStack(frame("011c01000110")).added().get(0).value());
+    }
+
+    /**
+     * 没量过宽度的类型（{@code lore} 这类集合组件的宽度只在空表上取过样）一律<b>停下并报状态</b>：
+     * 物品号与数量在补丁之前，永远读得到；补丁里读到第几项、剩几字节，原样交出去。
+     */
+    @Test
+    void itemStackStopsAtAnUnmeasuredComponentInsteadOfGuessingItsWidth() {
+        PlayWire.WireItem lore = PlayWire.readItemStack(frame("01a30701000b00"));
+        assertEquals("minecraft:iron_sword", lore.id());
+        assertEquals(11, lore.stoppedAtComponent(), "#11 = minecraft:lore，宽度没量过");
+        assertFalse(lore.complete());
+        assertTrue(lore.added().isEmpty());
+        assertEquals(1, lore.unparsedBytes(), "停在类型号之后，值的一个字节没动");
+
+        assertNull(ItemComponents.of(11), "表里没登记 = 读不了，不是读成 0");
+        assertEquals(3, ItemComponents.of(3).id(), "#3 = minecraft:damage，量过宽度才进表");
+    }
+
+    /** {@code minecraft:container_set_slot}：byte 容器号 + varint 状态号 + <b>short</b> 槽位 + 栈。 */
+    @Test
+    void containerSetSlotUsesAShortForTheSlotNumber() {
+        PlayWire.SetSlot thirteen = PlayWire.readContainerSetSlot(frame("0005000d01a3070000"));
+        assertEquals(0, thirteen.containerId());
+        assertEquals(5, thirteen.stateId());
+        assertEquals(13, thirteen.slot());
+        assertEquals("minecraft:iron_sword", thirteen.item().id());
+
+        assertEquals(-1, PlayWire.readContainerSetSlot(frame("0005ffff01a3070000")).slot(),
+                "槽位 -1 = 光标，short 是有符号的");
+
+        PlayWire.SetSlot empty = PlayWire.readContainerSetSlot(frame("0005000800"));
+        assertEquals(8, empty.slot());
+        assertTrue(empty.item().isEmpty());
+        assertEquals(PlayWire.STOPPED_CLEAN, empty.item().stoppedAtComponent());
+    }
+
+    /** {@code minecraft:container_set_content}：byte + varint 状态号 + varint 槽数 + 逐槽栈 + 光标栈。 */
+    @Test
+    void containerSetContentListsEverySlotThenTheCursor() {
+        PlayWire.SetContent content = PlayWire.readContainerSetContent(
+                frame("0009030101000001a30700000001a3070000"));
+        assertEquals(0, content.containerId());
+        assertEquals(9, content.stateId());
+        assertEquals(3, content.slots().size(), "槽数是包里写的，不是 MSC 按菜单类型猜的");
+        assertEquals("minecraft:stone", content.slots().get(0).id());
+        assertEquals("minecraft:iron_sword", content.slots().get(1).id());
+        assertTrue(content.slots().get(2).isEmpty());
+        assertEquals("minecraft:iron_sword", content.cursor().id());
+    }
+
+    /** {@code minecraft:open_screen}：byte 容器号 + varint 菜单类型号 + 标题（无名网络 NBT 字符串）。 */
+    @Test
+    void openScreenCarriesMenuTypeIdAndAPlainTitleTag() {
+        PlayWire.OpenScreen screen = PlayWire.readOpenScreen(frame("1102080006e7aeb1e5ad90"));
+        assertEquals(17, screen.containerId());
+        assertEquals(2, screen.menuTypeId());
+        assertEquals("箱子", screen.title());
+        assertEquals("minecraft:generic_9x3", dev.msc.menu.MenuTypes.byId(2).name());
+    }
+
+    /**
+     * {@code minecraft:set_equipment}：varint 实体号 + 若干项「byte 槽位（最高位 = 后面还有）+ 栈」。
+     * 服务端写的槽位是 {@code EquipmentSlot} 的<b>声明序</b>（MAINHAND=0、CHEST=4），
+     * 和 {@code EquipmentSlot.STREAM_CODEC} 那张重排表（OFFHAND=05、CHEST=03）不是一套号 ——
+     * 同一次探针里两边都量过，见 {@code build-out/shape-probe2.log} 第 568 与 573 行。
+     */
+    @Test
+    void setEquipmentFlagsContinueOnTheHighBit() {
+        PlayWire.SetEquipment equipment = PlayWire.readSetEquipment(frame("228001a30700000401010000"));
+        assertEquals(34, equipment.entityId());
+        assertEquals(2, equipment.slots().size());
+        assertEquals(0, equipment.slots().get(0).slotCode(), "0x80 = 主手 + 后面还有");
+        assertEquals("minecraft:iron_sword", equipment.slots().get(0).item().id());
+        assertEquals(4, equipment.slots().get(1).slotCode(), "0x04 = 胸甲，高位 0 = 这是最后一项");
+        assertEquals("minecraft:stone", equipment.slots().get(1).item().id());
+    }
+
+    /** {@code minecraft:container_data}：byte 容器号 + short 属性号 + short 值。 */
+    @Test
+    void containerDataIsABByteThenTwoShorts() {
+        PlayWire.ContainerData data = PlayWire.readContainerData(frame("110000002a"));
+        assertEquals(17, data.containerId());
+        assertEquals(0, data.property());
+        assertEquals(42, data.value());
+    }
+
+    /** {@code minecraft:swing} = 一枚 varint 手序；副手不是 1 号「手」而是 {@code OFF_HAND}。 */
+    @Test
+    void swingIsASingleVarIntHand() {
+        PacketBuffer main = new PacketBuffer(4);
+        PlayWire.writeSwing(main, PlayWire.HAND_MAIN);
+        assertEquals("00", hex(main));
+
+        PacketBuffer off = new PacketBuffer(4);
+        PlayWire.writeSwing(off, PlayWire.HAND_OFF);
+        assertEquals("01", hex(off));
+    }
+
+    /** {@code minecraft:set_carried_item} 的槽位是 <b>short</b>，不是 varint（服务端帧 2 字节）。 */
+    @Test
+    void setCarriedItemIsAShortNotAVarInt() {
+        PacketBuffer buffer = new PacketBuffer(4);
+        PlayWire.writeSetCarriedItem(buffer, 3);
+        assertEquals("0003", hex(buffer));
+
+        PacketBuffer wide = new PacketBuffer(4);
+        PlayWire.writeSetCarriedItem(wide, 300);
+        assertEquals("012c", hex(wide));
+    }
+
+    /**
+     * {@code minecraft:player_action}：varint 动作 + 8 字节 BlockPos + <b>byte</b> 方向 + varint 序列。
+     * 方向是定长字节（javap 的 {@code writeByte}），序列才是 varint。
+     * 帧与 {@code build-out/shape-probe2.log} 第 591 行那条服务端字节同形。
+     */
+    @Test
+    void playerActionIsActionThenBlockPosThenABByteDirectionThenSequence() {
+        long above = new PacketBuffer.BlockPosition(-7, 64, 12).packed();
+        PacketBuffer buffer = new PacketBuffer(24);
+        PlayWire.writePlayerAction(buffer, PlayWire.ACTION_START_DIG, above, 1, 7);
+        assertEquals("00fffffe400000c0400107", hex(buffer));
+        assertEquals(11, buffer.toArray().length);
+
+        PacketBuffer stop = new PacketBuffer(24);
+        PlayWire.writePlayerAction(stop, PlayWire.ACTION_STOP_DIG, above, 1, 8);
+        assertEquals("02fffffe400000c0400108", hex(stop));
+    }
+
+    /** {@code minecraft:use_item}：varint 手 + varint 序列 + float yRot + float xRot（服务端 10 字节）。 */
+    @Test
+    void useItemIsHandSequenceThenTwoFloats() {
+        PacketBuffer buffer = new PacketBuffer(16);
+        PlayWire.writeUseItem(buffer, PlayWire.HAND_MAIN, 11, 1.5F, -0.25F);
+        assertEquals("000b" + "3fc00000" + "be800000", hex(buffer));
+        assertEquals(10, buffer.toArray().length, "服务端同一组参数的帧也是 10 字节");
+    }
+
+    /**
+     * {@code minecraft:use_item_on}：varint 手 + BlockPos + varint 方向 + 3×float 命中点
+     * + bool 在方块内 + bool 贴边界 + varint 序列。
+     *
+     * 线上那三个 float 是<b>方块局部</b>命中点（服务端写的是 {@code location - blockPos}，
+     * 见 {@code build-out/shape-probe2.log} 第 597 行：探针把相对点当成绝对点交出去，写出的就是
+     * {@code 40f00000 c27f0000 c1480000} = 0.5-(-7)、0.25-64、-0.5-12）。
+     * MSC 直接把相对点写上线，字节自然落在 [0,1] 里，整包长度与服务端一致。
+     */
+    @Test
+    void useItemOnWritesTheBlockLocalHitPoint() {
+        long pos = new PacketBuffer.BlockPosition(-7, 64, 12).packed();
+        PacketBuffer buffer = new PacketBuffer(32);
+        PlayWire.writeUseItemOn(buffer, PlayWire.HAND_MAIN, pos, 1, 0.5F, 0.25F, -0.5F, false, false, 12);
+        assertEquals("00" + "fffffe400000c040" + "01"
+                + "3f000000" + "3e800000" + "bf000000"
+                + "0000" + "0c", hex(buffer));
+        assertEquals(25, buffer.toArray().length, "服务端同一布局的帧 = 25 字节");
+    }
+
+    /**
+     * {@code minecraft:interact}：varint 实体号 + varint 动作 +（除 ATTACK 外）varint 手 + bool 副动作。
+     * 攻击档不带手 —— 服务端两帧的字节（{@code 3d0100} / {@code 3d000001}）就是这么差的。
+     */
+    @Test
+    void interactSkipsTheHandWhenAttacking() {
+        PacketBuffer punch = new PacketBuffer(8);
+        PlayWire.writeInteract(punch, 61, PlayWire.INTERACT_ATTACK, PlayWire.HAND_MAIN, false);
+        assertEquals("3d0100", hex(punch));
+
+        PacketBuffer right = new PacketBuffer(8);
+        PlayWire.writeInteract(right, 61, 0, PlayWire.HAND_MAIN, true);
+        assertEquals("3d000001", hex(right));
+    }
+
+    /** {@code INTERACT_AT} 档的载荷是 <b>3×float 命中点 + varint 手</b>（不是 double）。 */
+    @Test
+    void interactAtLocationUsesFloatsThenHand() {
+        PacketBuffer buffer = new PacketBuffer(16);
+        PlayWire.writeInteractAtLocation(buffer, 61, 0.5, 0.25, -0.5, PlayWire.HAND_MAIN, false);
+        assertEquals("3d" + "02" + "3f000000" + "3e800000" + "bf000000" + "00" + "00", hex(buffer));
+        assertEquals(16, buffer.toArray().length);
+    }
+
+    /** {@code container_close} / {@code container_button_click}：各一到两枚 varint。 */
+    @Test
+    void containerCloseAndButtonAreVarInts() {
+        PacketBuffer close = new PacketBuffer(8);
+        PlayWire.writeContainerClose(close, 17);
+        assertEquals("11", hex(close));
+
+        PacketBuffer button = new PacketBuffer(8);
+        PlayWire.writeContainerButtonClick(button, 17, 1);
+        assertEquals("1101", hex(button));
+    }
+
+    /**
+     * {@code container_click} 的<b>空改动</b>形态：byte 容器号 + varint 状态号 + short 槽位
+     * + byte 按钮 + varint 点击类型 + varint(0) 改动表 + HashedStack 光标（absent = 00）。
+     * 带改动要算 {@code HashedPatchMap} 的哈希（任务 #28），现在只发这一种。
+     */
+    @Test
+    void containerClickEmptyPadsTwoZeroLengthSections() {
+        PacketBuffer buffer = new PacketBuffer(16);
+        PlayWire.writeContainerClickEmpty(buffer, 17, 5, 13, 0, 0);
+        assertEquals("1105000d00000000", hex(buffer));
+        assertEquals(8, buffer.toArray().length);
+    }
+
+    /**
+     * 换手档：{@code player_action} 的字节布局在所有档位都一样 —— varint 动作 + 8 字节 BlockPos
+     * + <b>byte</b> + varint 序列；{@code SWAP_ITEM_WITH_OFFHAND}(=6) 时那枚 byte 是 hotbar 槽号，
+     * 服务端 {@code getSwapIndex()} 读的就是它（不是方向）。
+     */
+    @Test
+    void swapOffhandReusesTheDirectionByteAsTheHotbarSlot() {
+        PacketBuffer buffer = new PacketBuffer(16);
+        PlayWire.writeSwapOffhand(buffer, 4, 9);
+        assertEquals("06" + "0000000000000000" + "04" + "09", hex(buffer));
+        assertEquals(11, buffer.toArray().length, "服务端同一档的帧也是 11 字节");
+    }
+
     private static List<Float> asFloats(float[] values) {
         List<Float> out = new ArrayList<>(values.length);
         for (float value : values) {

@@ -1,0 +1,32 @@
+{
+  "registry": "menu",
+  "minecraft": "1.21.11", "protocol": 774, "dataVersion": 4671, "dumpedAt": "2026-12-08T07:08:40.586380600Z",
+  "count": 25,
+  "entries": [
+    {"id": 0, "name": "minecraft:generic_9x1", "itemClass": "MenuType"},
+    {"id": 1, "name": "minecraft:generic_9x2", "itemClass": "MenuType"},
+    {"id": 2, "name": "minecraft:generic_9x3", "itemClass": "MenuType"},
+    {"id": 3, "name": "minecraft:generic_9x4", "itemClass": "MenuType"},
+    {"id": 4, "name": "minecraft:generic_9x5", "itemClass": "MenuType"},
+    {"id": 5, "name": "minecraft:generic_9x6", "itemClass": "MenuType"},
+    {"id": 6, "name": "minecraft:generic_3x3", "itemClass": "MenuType"},
+    {"id": 7, "name": "minecraft:crafter_3x3", "itemClass": "MenuType"},
+    {"id": 8, "name": "minecraft:anvil", "itemClass": "MenuType"},
+    {"id": 9, "name": "minecraft:beacon", "itemClass": "MenuType"},
+    {"id": 10, "name": "minecraft:blast_furnace", "itemClass": "MenuType"},
+    {"id": 11, "name": "minecraft:brewing_stand", "itemClass": "MenuType"},
+    {"id": 12, "name": "minecraft:crafting", "itemClass": "MenuType"},
+    {"id": 13, "name": "minecraft:enchantment", "itemClass": "MenuType"},
+    {"id": 14, "name": "minecraft:furnace", "itemClass": "MenuType"},
+    {"id": 15, "name": "minecraft:grindstone", "itemClass": "MenuType"},
+    {"id": 16, "name": "minecraft:hopper", "itemClass": "MenuType"},
+    {"id": 17, "name": "minecraft:lectern", "itemClass": "MenuType"},
+    {"id": 18, "name": "minecraft:loom", "itemClass": "MenuType"},
+    {"id": 19, "name": "minecraft:merchant", "itemClass": "MenuType"},
+    {"id": 20, "name": "minecraft:shulker_box", "itemClass": "MenuType"},
+    {"id": 21, "name": "minecraft:smithing", "itemClass": "MenuType"},
+    {"id": 22, "name": "minecraft:smoker", "itemClass": "MenuType"},
+    {"id": 23, "name": "minecraft:cartography_table", "itemClass": "MenuType"},
+    {"id": 24, "name": "minecraft:stonecutter", "itemClass": "MenuType"}
+  ]
+}

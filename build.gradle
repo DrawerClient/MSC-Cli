@@ -209,7 +209,9 @@ tasks.register('runProtocolProbe', JavaExec) {
             // 不碰 25565：界面里可能正开着条目，探针要用自己的端口
             'msc.probe.port'  : System.getProperty('msc.probe.port') ?: '25577',
             // 全量包号表几百行，进文件；工作目录是 server/，所以写绝对路径
-            'msc.probe.iddump': new File(mscBuild, 'protocol-ids.txt').absolutePath
+            'msc.probe.iddump': new File(mscBuild, 'protocol-ids.txt').absolutePath,
+            // 组件宽度普查表同理落在注册表目录，不写进 server/
+            'msc.probe.components': new File(mscBuild, 'registry/data_component_wire.json').absolutePath
     ])
 }
 

@@ -99,6 +99,21 @@ public final class PlaySession implements AutoCloseable {
     private int looksSent;
     private int blockChanges;
     /**
+     * 开着的容器（容器号 → 内容）。服务端可以在一次会话里开多个（比如同时开着箱子和背包），
+     * 但 {@code open_screen} 一旦来了旧的那个就作废，所以这里只留最新一个也够用 —— 表按号存是为了
+     * {@code container_set_slot} 带着别的号来时不串台。
+     */
+    private final Map<Integer, dev.msc.menu.OpenMenu> openMenus = new java.util.concurrent.ConcurrentHashMap<>();
+    private int containerEvents;
+    private int equipmentSeen;
+    private int swingSeen;
+    private int damageEvents;
+    /**
+     * 交互包的序号（{@code player_action}/{@code use_item}/{@code use_item_on} 末尾那个 varint）。
+     * 服务端用它挡重放，要求**单调不减**，所以这里只加不减；从 0 起。
+     */
+    private int interactionSequence;
+    /**
      * 本次会话的档案钥匙与签名链。没挂钥匙（离线身份、Drawer 身份、或取钥匙失败）就是 null，
      * 聊天退回无签名那一条路 —— 服务端收不收由它的 {@code enforce-secure-profile} 说，不由这里说。
      */
@@ -349,6 +364,102 @@ public final class PlaySession implements AutoCloseable {
                             + " 剩余未解字节=" + body.readableBytes());
                 }
             }
+            case "minecraft:open_screen" -> {
+                PlayWire.OpenScreen screen = PlayWire.readOpenScreen(body);
+                openMenus.values().forEach(dev.msc.menu.OpenMenu::markClosed);
+                dev.msc.menu.OpenMenu menu = new dev.msc.menu.OpenMenu(screen.containerId(),
+                        screen.menuTypeId(), screen.title());
+                openMenus.put(screen.containerId(), menu);
+                containerEvents++;
+                log.accept("   open_screen：" + menu.describe() + " 剩余未解字节=" + body.readableBytes());
+            }
+            case "minecraft:container_set_content" -> {
+                PlayWire.SetContent content = PlayWire.readContainerSetContent(body);
+                dev.msc.menu.OpenMenu menu = menuFor(content.containerId());
+                menu.apply(content);
+                containerEvents++;
+                log.accept("   container_set_content：" + menu.describe()
+                        + " 剩余未解字节=" + body.readableBytes());
+                List<String> rows = slotLines(menu);
+                if (!rows.isEmpty()) {
+                    log.accept("   内容 = " + rows);
+                }
+            }
+            case "minecraft:container_set_slot" -> {
+                PlayWire.SetSlot slot = PlayWire.readContainerSetSlot(body);
+                dev.msc.menu.OpenMenu menu = menuFor(slot.containerId());
+                menu.apply(slot);
+                containerEvents++;
+                if (first(name)) {
+                    log.accept("   container_set_slot：容器 " + slot.containerId() + " 状态号=" + slot.stateId()
+                            + " 槽 " + slot.slot() + " = " + dev.msc.menu.OpenMenu.summary(slot.item())
+                            + " 剩余未解字节=" + body.readableBytes());
+                }
+            }
+            case "minecraft:container_data" -> {
+                PlayWire.ContainerData data = PlayWire.readContainerData(body);
+                menuFor(data.containerId()).apply(data);
+                containerEvents++;
+                if (first(name)) {
+                    log.accept("   container_data：容器 " + data.containerId() + " 属性 " + data.property()
+                            + " = " + data.value() + " 剩余未解字节=" + body.readableBytes());
+                }
+            }
+            case "minecraft:close_container" -> {
+                int containerId = body.readUnsignedByte();
+                dev.msc.menu.OpenMenu menu = openMenus.remove(containerId);
+                containerEvents++;
+                if (menu == null) {
+                    log.accept("   close_container：容器号 " + containerId + " MSC 这边没开着过（服务端单方面关的？）");
+                } else {
+                    menu.markClosed();
+                    log.accept("   close_container：" + menu.describe());
+                }
+            }
+            case "minecraft:set_equipment" -> {
+                PlayWire.SetEquipment equipment = PlayWire.readSetEquipment(body);
+                equipmentSeen++;
+                if (first(name)) {
+                    StringBuilder items = new StringBuilder();
+                    for (PlayWire.Equipment entry : equipment.slots()) {
+                        if (!items.isEmpty()) {
+                            items.append("，");
+                        }
+                        items.append(entry.slotCode()).append('=').append(dev.msc.menu.OpenMenu.summary(entry.item()));
+                    }
+                    log.accept("   set_equipment：实体 " + equipment.entityId() + " 件数=" + equipment.slots().size()
+                            + " " + (items.isEmpty() ? "（空手，服务端发了个零项列表）" : items)
+                            + " 剩余未解字节=" + body.readableBytes());
+                }
+            }
+            case "minecraft:animate" -> {
+                int entityId = body.readVarInt();
+                int animation = body.readUnsignedByte();
+                swingSeen++;
+                if (first(name)) {
+                    log.accept("   animate：实体 " + entityId + " 动作号=" + animation
+                            + "（1=挥主手 3=挥副手，服务端不发消息表，只有数字）剩余未解字节=" + body.readableBytes());
+                }
+            }
+            case "minecraft:take_item_entity" -> {
+                int source = body.readVarInt();
+                int target = body.readVarInt();
+                log.accept("   take_item_entity：实体 " + target + " 从 " + source + " 拿走了东西"
+                        + " 剩余未解字节=" + body.readableBytes());
+            }
+            case "minecraft:damage_event" -> {
+                // ClientboundDamageEventPacket = varint 伤害类型 + varint 源头 + varint 起因 + float 伤害
+                // + optional(BlockPos)；后两枚可空，所以按剩余字节决定读不读，不猜
+                int damageType = body.readVarInt();
+                int sourceId = body.readVarInt();
+                int causeId = body.readVarInt();
+                float damage = body.readFloat();
+                long position = body.readableBytes() >= 8 ? body.readLong() : 0L;
+                damageEvents++;
+                log.accept("   damage_event：伤害类型 #" + damageType + " 实体 " + (sourceId - 1) + " 打成 "
+                        + damage + (position == 0L ? "" : "（带着位置）")
+                        + " 剩余未解字节=" + body.readableBytes());
+            }
             case "minecraft:respawn" -> {
                 // 服务端从这一包起重发整套实体，旧号一律作废（留着会把上一维度的人摆到当前坐标旁边）
                 int stale = entities.size();
@@ -398,6 +509,190 @@ public final class PlaySession implements AutoCloseable {
     private boolean first(String name) {
         Integer count = seen.get(name);
         return count != null && count == 1;
+    }
+
+    /**
+     * 容器号 → 记录。服务端有时会先发 {@code container_set_slot} 再补 {@code open_screen}
+     * （重登/换维度那几幕），没开过就按「未知类型 -1」建一条空账，**不猜它是箱子**。
+     */
+    private dev.msc.menu.OpenMenu menuFor(int containerId) {
+        return openMenus.computeIfAbsent(containerId,
+                unused -> new dev.msc.menu.OpenMenu(containerId, -1, ""));
+    }
+
+    /** 有东西的槽逐个写成「槽号=栈」，最多报 12 格；空槽不占行。 */
+    private List<String> slotLines(dev.msc.menu.OpenMenu menu) {
+        List<String> rows = new ArrayList<>();
+        List<PlayWire.WireItem> slots = menu.slots();
+        for (int index = 0; index < slots.size() && rows.size() < 12; index++) {
+            PlayWire.WireItem item = slots.get(index);
+            if (!item.isEmpty()) {
+                rows.add(index + "=" + dev.msc.menu.OpenMenu.summary(item));
+            }
+        }
+        return rows;
+    }
+
+    // ------------------------------------------------ 交互：MSC 发出去的那几包
+
+    /** 下一次交互包要带的序号（服务端要求单调不减）。 */
+    private int nextSequence() {
+        return interactionSequence++;
+    }
+
+    /** {@code minecraft:swing}：挥一下手，服务端会把它广播成别人的 {@code animate}。 */
+    public boolean sendSwing(int handOrdinal) throws IOException {
+        PacketBuffer body = new PacketBuffer(8);
+        PlayWire.writeSwing(body, handOrdinal);
+        return send("swing", body, (handOrdinal == PlayWire.HAND_OFF ? "副手" : "主手"));
+    }
+
+    /** {@code minecraft:block_dig}：开始/中断/停止挖某个方块面。 */
+    public boolean sendPlayerAction(int actionOrdinal, long blockPosition, int directionOrdinal) throws IOException {
+        PacketBuffer body = new PacketBuffer(16);
+        PlayWire.writePlayerAction(body, actionOrdinal, blockPosition, directionOrdinal, nextSequence());
+        return send("player_action", body, "动作 " + actionOrdinal + " 方块 0x"
+                + Long.toHexString(blockPosition) + " 面 " + directionOrdinal);
+    }
+
+    /** {@code minecraft:change_player_action}（快捷栏换手）：槽号写的是 short。 */
+    public boolean sendSetCarriedItem(int slot) throws IOException {
+        PacketBuffer body = new PacketBuffer(8);
+        PlayWire.writeSetCarriedItem(body, slot);
+        boolean ok = send("set_carried_item", body, "切到快捷栏第 " + slot + " 格");
+        if (ok) {
+            carriedSlot = slot;
+        }
+        return ok;
+    }
+
+    /** 当前快捷栏选中格（MSC 自己报出去的最后一个号，服务端没纠正过就一直是它）。 */
+    public int carriedSlot() {
+        return carriedSlot;
+    }
+
+    private int carriedSlot;
+
+    /** {@code minecraft:use_item}：按住右键（吃东西、拉弓、放方块前的手持动作）。 */
+    public boolean sendUseItem(int handOrdinal) throws IOException {
+        PacketBuffer body = new PacketBuffer(16);
+        PlayWire.writeUseItem(body, handOrdinal, nextSequence(),
+                anchored ? serverYRot : 0F, anchored ? serverXRot : 0F);
+        return send("use_item", body, (handOrdinal == PlayWire.HAND_OFF ? "副手" : "主手") + " 手持使用");
+    }
+
+    /** {@code minecraft:release_use_item}：松开右键那一下（服务端靠它结算吃/拉弓）。 */
+    public boolean sendReleaseUseItem() throws IOException {
+        return sendPlayerAction(PlayWire.ACTION_RELEASE_USE, 0L, PlayWire.HAND_MAIN);
+    }
+
+    /** {@code minecraft:use_item_on}：对手里的东西对着某个方块的某个面某个点用出去。 */
+    public boolean sendUseItemOn(int handOrdinal, long blockPosition, int directionOrdinal,
+                                 float hitX, float hitY, float hitZ) throws IOException {
+        PacketBuffer body = new PacketBuffer(32);
+        PlayWire.writeUseItemOn(body, handOrdinal, blockPosition, directionOrdinal, hitX, hitY, hitZ,
+                false, false, nextSequence());
+        return send("use_item_on", body, "对着 0x" + Long.toHexString(blockPosition) + " 面 " + directionOrdinal);
+    }
+
+    /** {@code minecraft:interact}：右点或攻击一个实体。 */
+    public boolean sendInteract(int entityId, boolean attack, int handOrdinal) throws IOException {
+        PacketBuffer body = new PacketBuffer(16);
+        if (attack) {
+            PlayWire.writeInteract(body, entityId, PlayWire.INTERACT_ATTACK, handOrdinal, false);
+        } else {
+            PlayWire.writeInteract(body, entityId, 0, handOrdinal, handOrdinal == PlayWire.HAND_OFF);
+        }
+        return send("interact", body, (attack ? "攻击" : "右点") + " 实体 " + entityId);
+    }
+
+    /** {@code minecraft:close_container}：关掉一个容器，同时丢掉本地那份账。 */
+    public boolean sendContainerClose(int containerId) throws IOException {
+        PacketBuffer body = new PacketBuffer(8);
+        PlayWire.writeContainerClose(body, containerId);
+        dev.msc.menu.OpenMenu menu = openMenus.remove(containerId);
+        if (menu != null) {
+            menu.markClosed();
+        }
+        return send("container_close", body, "关容器 " + containerId);
+    }
+
+    /** {@code minecraft:container_click} 的**空改动**版本：只把「我点了哪一格、按的哪个键」报上去。 */
+    public boolean sendContainerClick(int containerId, int slot, int button, int clickTypeOrdinal) throws IOException {
+        dev.msc.menu.OpenMenu menu = openMenus.get(containerId);
+        PacketBuffer body = new PacketBuffer(32);
+        PlayWire.writeContainerClickEmpty(body, containerId,
+                menu == null ? 0 : menu.stateId(), slot, button, clickTypeOrdinal);
+        return send("container_click", body, "容器 " + containerId + " 槽 " + slot + " 键 " + button
+                + " 类型 " + clickTypeOrdinal + "（改动表空，光标哈希未量 → 不使槽位改动生效）");
+    }
+
+    /** {@code minecraft:container_button_click}：按钮类容器（附魔台、村民交易、配方书）。 */
+    public boolean sendContainerButton(int containerId, int button) throws IOException {
+        PacketBuffer body = new PacketBuffer(8);
+        PlayWire.writeContainerButtonClick(body, containerId, button);
+        return send("container_button_click", body, "容器 " + containerId + " 按钮 " + button);
+    }
+
+    /** 当前开着的容器（按容器号升序），界面与探针读的是这一份。 */
+    public List<dev.msc.menu.OpenMenu> openMenus() {
+        List<dev.msc.menu.OpenMenu> menus = new ArrayList<>(openMenus.values());
+        menus.sort(java.util.Comparator.comparingInt(dev.msc.menu.OpenMenu::containerId));
+        return menus;
+    }
+
+    /** 最新打开的那个容器；没开着任何容器返回 null。 */
+    public dev.msc.menu.OpenMenu currentMenu() {
+        List<dev.msc.menu.OpenMenu> menus = openMenus();
+        return menus.isEmpty() ? null : menus.get(menus.size() - 1);
+    }
+
+    public int containerEvents() {
+        return containerEvents;
+    }
+
+    public int equipmentSeen() {
+        return equipmentSeen;
+    }
+
+    public int swingSeen() {
+        return swingSeen;
+    }
+
+    public int damageEvents() {
+        return damageEvents;
+    }
+
+    /**
+     * 界面那一行容器读数：开着几个容器、最新那个是什么，外加交互包各自的计数。
+     * 没收到 {@code open_screen} 就照说没开 —— 不拿「附近有个箱子」凑数。
+     */
+    public String menuLine() {
+        List<dev.msc.menu.OpenMenu> menus = openMenus();
+        if (menus.isEmpty()) {
+            return "无开启容器 - 容器事件 " + containerEvents + " 挥臂 " + swingSeen
+                    + " 装备 " + equipmentSeen + " 受伤 " + damageEvents;
+        }
+        dev.msc.menu.OpenMenu latest = menus.get(menus.size() - 1);
+        return "开启容器 " + menus.size() + " 个 - 最新 " + latest.describe()
+                + " - 容器事件 " + containerEvents + " 挥臂 " + swingSeen
+                + " 装备 " + equipmentSeen + " 受伤 " + damageEvents;
+    }
+
+    /** 容器账逐行：每个容器一行头，再逐行列出有物的槽位（含「停在组件 #N」那种没读尽的）。 */
+    public List<String> containerLines(int limit) {
+        List<String> rows = new ArrayList<>();
+        for (dev.msc.menu.OpenMenu menu : openMenus()) {
+            if (rows.size() >= limit) {
+                return rows;
+            }
+            rows.add(menu.describe());
+            rows.addAll(slotLines(menu));
+        }
+        if (rows.isEmpty()) {
+            rows.add("没有开着的容器：服务端没发过 open_screen");
+        }
+        return rows;
     }
 
     /**

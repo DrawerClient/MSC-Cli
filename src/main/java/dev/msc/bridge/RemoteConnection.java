@@ -69,10 +69,30 @@ public final class RemoteConnection {
 
     /** 一件要在泵线程上做的事；走动类只带增量，坐标由泵线程按当前值算。 */
     private enum Intent {
-        CHAT, COMMAND, FORWARD, STRAFE, RISE, YAW, PITCH, FLY, LATENCY
+        CHAT, COMMAND, FORWARD, STRAFE, RISE, YAW, PITCH, FLY, LATENCY,
+        SWING, CARRIED, SWAP_OFFHAND, USE_ITEM, RELEASE_USE, DIG, PLACE, INTERACT,
+        CLOSE_MENU, CLICK_SLOT, MENU_BUTTON
     }
 
-    private record Job(Intent intent, String text, double amount) {
+    /**
+     * 一排到泵线程的活儿。交互那几档的参数按档位各有含义，逐个写清（不靠位移拼数）：
+     * <ul>
+     *   <li>{@code SWING}/{@code USE_ITEM}：{@code aux} = 手序（0 主 1 副）；</li>
+     *   <li>{@code CARRIED}/{@code SWAP_OFFHAND}：{@code aux} = 快捷栏格；</li>
+     *   <li>{@code DIG}：{@code aux} = 动作档位，{@code face} = 方块面，{@code pos} = 打包坐标；</li>
+     *   <li>{@code PLACE}：{@code aux} = 手序，{@code face} = 方块面，{@code pos} = 打包坐标；</li>
+     *   <li>{@code INTERACT}：{@code aux} = 实体号，{@code face} = 1 表示攻击；</li>
+     *   <li>{@code CLOSE_MENU}：{@code aux} = 容器号；</li>
+     *   <li>{@code CLICK_SLOT}：{@code aux} = 容器号，{@code extra} = 槽位，{@code face} = 按钮，
+     *       {@code pos} 低 32 位 = 点击类型序号；</li>
+     *   <li>{@code MENU_BUTTON}：{@code aux} = 容器号，{@code face} = 按钮号。</li>
+     * </ul>
+     * 参数在界面线程算好（纯算术），写字节仍然只有泵线程那一个人。
+     */
+    private record Job(Intent intent, String text, double amount, int aux, int face, int extra, long pos) {
+        Job(Intent intent, String text, double amount) {
+            this(intent, text, amount, 0, 0, 0, 0L);
+        }
     }
 
     private final Consumer<String> out;
@@ -633,14 +653,164 @@ public final class RemoteConnection {
         return queue("延迟探测", Intent.LATENCY, "", 0);
     }
 
+    // ------------------------------------------------ 交互：界面按下就是这一句
+
+    /**
+     * 挥一下手。服务端收到后会把它广播成别人眼里的 {@code animate} —— 那一半 MSC 也解，
+     * 计数在遥测面的「挥臂」上。
+     */
+    public String swing(boolean offHand) {
+        return queue("挥臂", Intent.SWING, offHand ? "副手" : "主手", 0, offHand ? 1 : 0, 0, 0, 0L);
+    }
+
+    /** 切快捷栏到第 {@code slot} 格（0 起，线上写的是 short）；越界值由服务端自己拒。 */
+    public String setCarried(int slot) {
+        return queue("换手格", Intent.CARRIED, "第 " + slot + " 格", 0, slot, 0, 0, 0L);
+    }
+
+    /** 主副手互换：{@code player_action} 的 SWAP 档，那枚 byte 写的就是 hotbar 格号（服务端读作 swapIndex）。 */
+    public String swapOffhand(int slot) {
+        return queue("主副互换", Intent.SWAP_OFFHAND, "第 " + slot + " 格 ↔ 副手", 0, slot, 0, 0, 0L);
+    }
+
+    /** 按住右键（手持使用）：视角取服务端认下的那一份，所以这一包只能在泵线程拼。 */
+    public String useItem(boolean offHand) {
+        return queue("手持使用", Intent.USE_ITEM, (offHand ? "副手" : "主手") + " 按住右键", 0,
+                offHand ? 1 : 0, 0, 0, 0L);
+    }
+
+    /** 松开右键：吃东西、拉弓的结算全靠这一包。 */
+    public String releaseUseItem() {
+        return queue("松开使用", Intent.RELEASE_USE, "release_use_item", 0);
+    }
+
+    /**
+     * 挖一个方块的某个面。档位是 {@code player_action} 的 0=开始、1=中断、2=停止；
+     * 面的序号照 {@code Direction} 量到的那张表：down=0 up=1 north=2 south=3 west=4 east=5。
+     */
+    public String dig(int actionOrdinal, int x, int y, int z, int face) {
+        String label = switch (actionOrdinal) {
+            case 1 -> "中断挖";
+            case 2 -> "停止挖";
+            default -> "开始挖";
+        };
+        return queue(label, Intent.DIG, "(" + x + ", " + y + ", " + z + ") 面 " + faceLabel(face),
+                0, actionOrdinal, face, 0, packed(x, y, z));
+    }
+
+    /**
+     * 对着某个方块的某个面把手里的东西放出去。命中点取该面中心（准星交点要真 raytrace，MSC 不装渲染，
+     * 所以这里给的是中心点，气泡里也这么写）。
+     */
+    public String place(int x, int y, int z, int face, boolean offHand) {
+        return queue("放置", Intent.PLACE, "(" + x + ", " + y + ", " + z + ") 面 " + faceLabel(face)
+                + (offHand ? " 副手" : " 主手"), 0, offHand ? 1 : 0, face, 0, packed(x, y, z));
+    }
+
+    /** 右点或攻击一个实体（号来自实体表，MSC 不猜号是谁）。 */
+    public String interactEntity(int entityId, boolean attack) {
+        return queue(attack ? "攻击实体" : "右点实体", Intent.INTERACT, "实体 " + entityId, 0, entityId,
+                attack ? 1 : 0, 0, 0L);
+    }
+
+    /** 关掉一个容器；本地那份账跟着丢掉。 */
+    public String closeContainer(int containerId) {
+        return queue("关容器", Intent.CLOSE_MENU, "容器 " + containerId, 0, containerId, 0, 0, 0L);
+    }
+
+    /**
+     * 点容器里的一格。<b>改动表是空的</b>：带改动要算 {@code HashedPatchMap} 的哈希，
+     * 那个生成器还没量（任务 #28），乱填哈希服务端会把整包丢掉，所以这里只报「我点了哪一格」。
+     */
+    public String clickSlot(int containerId, int slot, int button, int clickTypeOrdinal) {
+        return queue("点槽", Intent.CLICK_SLOT, "容器 " + containerId + " 槽 " + slot + " 键 " + button
+                + " 类型 " + clickTypeName(clickTypeOrdinal) + "（改动表空，槽位不会真动）", 0,
+                containerId, button, slot, clickTypeOrdinal);
+    }
+
+    /** 按钮类容器（附魔台、村民交易、配方书）的那一枚按钮。 */
+    public String containerButton(int containerId, int button) {
+        return queue("容器按钮", Intent.MENU_BUTTON, "容器 " + containerId + " 按钮 " + button, 0,
+                containerId, button, 0, 0L);
+    }
+
+    /** 容器那一行读数：没开容器就说没开，交互与容器的计数一并报出。 */
+    public String menuLine() {
+        PlaySession play = session;
+        if (!running || play == null) {
+            return "未连接，无容器读数";
+        }
+        return play.menuLine();
+    }
+
+    /** 界面正文的容器账：逐容器一行头，再列有物的槽位。 */
+    public List<String> containerLines(int limit) {
+        PlaySession play = session;
+        if (!running || play == null) {
+            return List.of("未连接，无容器清单");
+        }
+        return play.containerLines(limit);
+    }
+
+    /** 最新那个开着的容器号；没开着容器返回 -1（界面据此决定按钮灰不灰）。 */
+    public int currentContainerId() {
+        PlaySession play = session;
+        if (play == null) {
+            return -1;
+        }
+        dev.msc.menu.OpenMenu menu = play.currentMenu();
+        return menu == null ? -1 : menu.containerId();
+    }
+
+    /** 当前快捷栏选中格（MSC 自己报出去的最后一格）。 */
+    public int carriedSlot() {
+        PlaySession play = session;
+        return play == null ? 0 : play.carriedSlot();
+    }
+
+    private static long packed(int x, int y, int z) {
+        return new dev.msc.protocol.packet.PacketBuffer.BlockPosition(x, y, z).packed();
+    }
+
+    private static String faceLabel(int face) {
+        return switch (face) {
+            case 0 -> "下";
+            case 1 -> "上";
+            case 2 -> "北";
+            case 3 -> "南";
+            case 4 -> "西";
+            case 5 -> "东";
+            default -> "未知面 " + face;
+        };
+    }
+
+    private static String clickTypeName(int ordinal) {
+        return switch (ordinal) {
+            case 0 -> "PICKUP";
+            case 1 -> "QUICK_MOVE";
+            case 2 -> "SWAP";
+            case 3 -> "CLONE";
+            case 4 -> "THROW";
+            case 5 -> "QUICK_CRAFT";
+            case 6 -> "PICKUP_ALL";
+            default -> "未知 " + ordinal;
+        };
+    }
+
     private String queue(String what, Intent intent, String text, double amount) {
+        return queue(what, intent, text, amount, 0, 0, 0, 0L);
+    }
+
+    /** 交互包的排队口：参数已经在这条线程算成整数，泵线程只负责写出去。 */
+    private String queue(String what, Intent intent, String text, double amount, int aux, int face, int extra,
+                         long pos) {
         if (!running || session == null) {
             return "远程客户端未连接，" + what + "无法发送：" + state;
         }
         if ((intent == Intent.CHAT || intent == Intent.COMMAND) && (text == null || text.isBlank())) {
             return what + "为空，未排队";
         }
-        pending.add(new Job(intent, text, amount));
+        pending.add(new Job(intent, text, amount, aux, face, extra, pos));
         return what + "已排给远程客户端：" + text;
     }
 
@@ -710,6 +880,19 @@ public final class RemoteConnection {
                     PlayerMovement.clampPitch(play.claimedXRot() + (float) job.amount()));
             case FLY -> play.startFlying();
             case LATENCY -> play.sendLatencyProbe();
+            case SWING -> play.sendSwing(job.aux());
+            case CARRIED -> play.sendSetCarriedItem(job.aux());
+            case SWAP_OFFHAND -> play.sendPlayerAction(dev.msc.protocol.play.PlayWire.ACTION_SWAP_OFFHAND,
+                    0L, job.aux());
+            case USE_ITEM -> play.sendUseItem(job.aux());
+            case RELEASE_USE -> play.sendReleaseUseItem();
+            case DIG -> play.sendPlayerAction(job.aux(), job.pos(), job.face());
+            case PLACE -> play.sendUseItemOn(job.aux(), job.pos(), job.face(), 0.5F, 0.5F, 0.5F);
+            case INTERACT -> play.sendInteract(job.aux(), job.face() == 1,
+                    dev.msc.protocol.play.PlayWire.HAND_MAIN);
+            case CLOSE_MENU -> play.sendContainerClose(job.aux());
+            case CLICK_SLOT -> play.sendContainerClick(job.aux(), job.extra(), job.face(), (int) job.pos());
+            case MENU_BUTTON -> play.sendContainerButton(job.aux(), job.face());
         }
     }
 

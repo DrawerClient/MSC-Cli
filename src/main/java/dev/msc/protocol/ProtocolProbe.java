@@ -9,6 +9,7 @@ import dev.msc.server.ServerProfile;
 
 import java.io.IOException;
 import java.io.PrintStream;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -81,6 +82,7 @@ public final class ProtocolProbe {
         connectRound(target, protocol, tables);
         stringCodecCrossCheck(instance.serverLoader());
         packetCodecCrossCheck(instance.serverLoader(), instance.nmsServer());
+        interactionShapeProbe(instance.serverLoader(), instance.nmsServer());
 
         OUT.println("[协议探针] 服务端日志尾部：");
         for (String line : instance.tail(14)) {
@@ -489,10 +491,16 @@ public final class ProtocolProbe {
         StringBuilder text = new StringBuilder();
         for (Method method : decoded.getClass().getDeclaredMethods()) {
             Class<?> returns = method.getReturnType();
+            // 枚举也算「一眼读得出值」：action=SWAP_ITEM_WITH_OFFHAND、direction=UP 正是换手档要看的
             boolean simple = returns == long.class || returns == int.class || returns == float.class
-                    || returns == boolean.class || returns == String.class;
-            if (!simple || method.getParameterCount() != 0 || method.isSynthetic()
-                    || !method.getName().startsWith("get")) {
+                    || returns == double.class || returns == boolean.class || returns == String.class
+                    || returns.isEnum();
+            boolean noise = method.getName().equals("getType") || method.getName().equals("hashCode")
+                    || method.getName().equals("toString") || method.getName().equals("priority")
+                    || method.getName().equals("attemptSerialization") || method.getName().equals("handle")
+                    || method.getName().equals("isValidClickAction");
+            if (!simple || noise || !java.lang.reflect.Modifier.isPublic(method.getModifiers())
+                    || method.getParameterCount() != 0 || method.isSynthetic()) {
                 continue;
             }
             try {
@@ -566,6 +574,1074 @@ public final class ProtocolProbe {
         }
         return Class.forName("net.minecraft.network.FriendlyByteBuf", false, loader)
                 .getConstructor(byteBufClass).newInstance(netty);
+    }
+
+    // -------------------------------------------------- 交互与容器：形状只从服务端的 codec 量
+
+    private static final String SHAPE = "[协议探针][交互]";
+
+    /**
+     * ItemStack、下行容器包、上行交互包的**真实字节**：全部让服务端自己的 codec 写，
+     * MSC 只负责把字节拆开给人看。
+     *
+     * 为什么不在 {@code tools/ItemStackProbe.java} 里量：那边的 {@code Bootstrap.bootStrap()} 没有跑起来的
+     * 服务端，Paper 的 {@code ItemComponentSanitizer} 静态初始化直接炸（{@code NoClassDefFoundError}），
+     * 32 个样本一个都编不出来 —— 只有内嵌服务端的这个探针能走到真正的编码器里。
+     *
+     * 每一条都是「服务端写 → MSC 逐字段读」，读完把剩余字节数打出来：剩余为 0 才说明字段顺序猜对了。
+     */
+    private static void interactionShapeProbe(ClassLoader loader, Object nmsServer) {
+        if (loader == null || nmsServer == null) {
+            OUT.println(SHAPE + " 无服务端类加载器或实例，本轮形状未量到");
+            return;
+        }
+        try {
+            Object itemRegistry = builtInRegistry(loader, "ITEM");
+            Object componentRegistry = builtInRegistry(loader, "DATA_COMPONENT_TYPE");
+            OUT.println(SHAPE + " DATA_COMPONENT_TYPE 条目数 = " + registrySize(loader, componentRegistry));
+            OUT.println(SHAPE + " ===== ItemStack（strict = ItemStack.STREAM_CODEC，optional = OPTIONAL_STREAM_CODEC）");
+            for (Object[] sample : stackSamples(loader, itemRegistry)) {
+                String label = (String) sample[0];
+                Object stack = sample[1];
+                shapeOfStack(loader, nmsServer, "strict",
+                        Class.forName("net.minecraft.world.item.ItemStack", false, loader).getField("STREAM_CODEC").get(null),
+                        stack, label);
+                shapeOfStack(loader, nmsServer, "optional",
+                        Class.forName("net.minecraft.world.item.ItemStack", false, loader)
+                                .getField("OPTIONAL_STREAM_CODEC").get(null), stack, label);
+            }
+            OUT.println(SHAPE + " ===== 枚举的线上序号（写出来是 varint(ordinal) 还是另有表，只有字节说话）");
+            shapeOfEnums(loader, nmsServer);
+            OUT.println(SHAPE + " ===== 下行容器包（服务端造包 → 写 → MSC 拆）");
+            clientboundContainerShapes(loader, nmsServer, itemRegistry);
+            OUT.println(SHAPE + " ===== 上行交互/容器包（服务端造包 → 写 → MSC 拆）");
+            serverboundInteractionShapes(loader, nmsServer, itemRegistry);
+            OUT.println(SHAPE + " ===== 组件宽度普查（每个物品的默认组件全过一遍服务端编码器）");
+            componentWidthCensus(loader, nmsServer, itemRegistry);
+            OUT.println(SHAPE + " ===== MSC 写的交互包 → 服务端包类自己解");
+            mscInteractionCrossCheck(loader, nmsServer);
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            OUT.println(SHAPE + " 这一段整体未跑通 = " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
+        }
+    }
+
+    /**
+     * MSC 的 {@link PlayWire} 写出来的交互/容器包，丢回服务端自己的 {@code STREAM_CODEC.decode} 里读。
+     * 解出来的 {@code toString()} 与字段值原样打出来 —— 字段顺序、序号、short/varint 哪一枚写错了，
+     * 服务端这一读就会露出来（要么炸，要么解出一个不像样的数）。
+     */
+    private static void mscInteractionCrossCheck(ClassLoader loader, Object nmsServer) {
+        String game = "net.minecraft.network.protocol.game.";
+        PacketBuffer swing = new PacketBuffer(8);
+        PlayWire.writeSwing(swing, PlayWire.HAND_OFF);
+        decodeWithServer(loader, nmsServer, game + "ServerboundSwingPacket", swing, "挥副手");
+
+        PacketBuffer carried = new PacketBuffer(8);
+        PlayWire.writeSetCarriedItem(carried, 4);
+        decodeWithServer(loader, nmsServer, game + "ServerboundSetCarriedItemPacket", carried, "切到第 4 格");
+
+        PacketBuffer dig = new PacketBuffer(24);
+        PlayWire.writePlayerAction(dig, PlayWire.ACTION_START_DIG,
+                new PacketBuffer.BlockPosition(-7, 64, 12).packed(), 1, 21);
+        decodeWithServer(loader, nmsServer, game + "ServerboundPlayerActionPacket", dig, "开始挖 (-7,64,12) 上面");
+
+        // 换手档复用 player_action 的布局，那枚 byte 服务端读作 getSwapIndex —— 只在这一读才证得实
+        PacketBuffer swap = new PacketBuffer(16);
+        PlayWire.writeSwapOffhand(swap, 4, 9);
+        decodeWithServer(loader, nmsServer, game + "ServerboundPlayerActionPacket", swap, "换手到第 4 格");
+
+        PacketBuffer use = new PacketBuffer(24);
+        PlayWire.writeUseItem(use, PlayWire.HAND_MAIN, 22, 1.5F, -0.25F);
+        decodeWithServer(loader, nmsServer, game + "ServerboundUseItemPacket", use, "主手手持使用");
+
+        PacketBuffer place = new PacketBuffer(32);
+        PlayWire.writeUseItemOn(place, PlayWire.HAND_MAIN,
+                new PacketBuffer.BlockPosition(-7, 64, 12).packed(), 1,
+                0.5F, 0.25F, -0.5F, false, false, 23);
+        decodeWithServer(loader, nmsServer, game + "ServerboundUseItemOnPacket", place, "对着 (-7,64,12) 上面放");
+
+        PacketBuffer hit = new PacketBuffer(16);
+        PlayWire.writeInteract(hit, 61, 0, PlayWire.HAND_MAIN, false);
+        decodeWithServer(loader, nmsServer, game + "ServerboundInteractPacket", hit, "右点实体 61 主手");
+
+        PacketBuffer punch = new PacketBuffer(16);
+        PlayWire.writeInteract(punch, 61, PlayWire.INTERACT_ATTACK, PlayWire.HAND_MAIN, false);
+        decodeWithServer(loader, nmsServer, game + "ServerboundInteractPacket", punch, "攻击实体 61");
+
+        PacketBuffer aimed = new PacketBuffer(24);
+        PlayWire.writeInteractAtLocation(aimed, 61, 0.5, 0.25, -0.5, PlayWire.HAND_MAIN, false);
+        decodeWithServer(loader, nmsServer, game + "ServerboundInteractPacket", aimed, "定点右点实体 61");
+
+        PacketBuffer close = new PacketBuffer(8);
+        PlayWire.writeContainerClose(close, 17);
+        decodeWithServer(loader, nmsServer, game + "ServerboundContainerClosePacket", close, "关容器 17");
+
+        PacketBuffer button = new PacketBuffer(8);
+        PlayWire.writeContainerButtonClick(button, 17, 1);
+        decodeWithServer(loader, nmsServer, game + "ServerboundContainerButtonClickPacket", button, "容器 17 按钮 1");
+
+        PacketBuffer click = new PacketBuffer(32);
+        PlayWire.writeContainerClickEmpty(click, 17, 5, 13, 0, 0);
+        decodeWithServer(loader, nmsServer, game + "ServerboundContainerClickPacket", click,
+                "容器 17 状态 5 槽 13 键 0 类型 PICKUP（改动表空）");
+    }
+
+    /** 一个样本物品栈：标签 + 服务端 ItemStack 对象。 */
+    private static Object[] stackSample(ClassLoader loader, Object itemRegistry, String label, String itemId,
+                                        int count, String component, String value) {
+        try {
+            Class<?> itemStackClass = Class.forName("net.minecraft.world.item.ItemStack", false, loader);
+            Object item = registryValue(loader, itemRegistry, itemId);
+            Object stack = itemStackClass.getConstructor(
+                    Class.forName("net.minecraft.world.level.ItemLike", false, loader), int.class)
+                    .newInstance(item, count);
+            if (component != null) {
+                Object type = dataComponentType(loader, component);
+                Object typed = componentValue(loader, value);
+                if ("remove".equals(value)) {
+                    itemStackClass.getMethod("remove", Class.forName("net.minecraft.core.component.DataComponentType",
+                            false, loader)).invoke(stack, type);
+                } else {
+                    itemStackClass.getMethod("set", Class.forName("net.minecraft.core.component.DataComponentType",
+                            false, loader), Object.class).invoke(stack, type, typed);
+                }
+            }
+            return new Object[] {label + "（" + itemId + " x" + count
+                    + (component == null ? "" : " " + ("remove".equals(value) ? "-" : "+") + component) + "）", stack};
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            return new Object[] {label + "（构造未成功 = " + cause.getClass().getSimpleName() + ": "
+                    + cause.getMessage() + "）", null};
+        }
+    }
+
+    private static List<Object[]> stackSamples(ClassLoader loader, Object itemRegistry) {
+        List<Object[]> samples = new java.util.ArrayList<>();
+        samples.add(stackSample(loader, itemRegistry, "空栈", "minecraft:air", 0, null, null));
+        samples.add(stackSample(loader, itemRegistry, "空气 x1", "minecraft:air", 1, null, null));
+        samples.add(stackSample(loader, itemRegistry, "石头 x1", "minecraft:stone", 1, null, null));
+        samples.add(stackSample(loader, itemRegistry, "石头 x64", "minecraft:stone", 64, null, null));
+        samples.add(stackSample(loader, itemRegistry, "石头 x127", "minecraft:stone", 127, null, null));
+        samples.add(stackSample(loader, itemRegistry, "石头 x128", "minecraft:stone", 128, null, null));
+        samples.add(stackSample(loader, itemRegistry, "铁剑 x1", "minecraft:iron_sword", 1, null, null));
+        samples.add(stackSample(loader, itemRegistry, "钻石 x12", "minecraft:diamond", 12, null, null));
+        samples.add(stackSample(loader, itemRegistry, "带耐久", "minecraft:iron_sword", 1, "DAMAGE", "int:3"));
+        samples.add(stackSample(loader, itemRegistry, "两个组件", "minecraft:iron_sword", 1, "CUSTOM_NAME", "text:名字"));
+        samples.add(stackSample(loader, itemRegistry, "去默认组件", "minecraft:iron_sword", 3, "MAX_DAMAGE", "remove"));
+        samples.add(stackSample(loader, itemRegistry, "药水", "minecraft:potion", 1, null, null));
+        samples.add(stackSample(loader, itemRegistry, "潜影盒", "minecraft:shulker_box", 1, null, null));
+        samples.add(stackSample(loader, itemRegistry, "改名（表内 nbt 型）", "minecraft:iron_sword", 1,
+                "CUSTOM_NAME", "text:名"));
+        samples.add(stackSample(loader, itemRegistry, "物品模型（utf 型）", "minecraft:stone", 1, "ITEM_MODEL",
+                "id:minecraft:test_model"));
+        samples.add(stackSample(loader, itemRegistry, "滑翔翼（零宽型）", "minecraft:elytra", 1, "GLIDER", "unit"));
+        samples.add(stackSample(loader, itemRegistry, "稀有度（枚举 varint）", "minecraft:stone", 1, "RARITY",
+                "enum:net.minecraft.world.item.Rarity:EPIC"));
+        samples.add(stackSample(loader, itemRegistry, "修理花费（varint）", "minecraft:iron_sword", 5, "REPAIR_COST",
+                "int:9"));
+        samples.add(stackSample(loader, itemRegistry, "最大堆叠（varint）", "minecraft:dirt", 1, "MAX_STACK_SIZE",
+                "int:16"));
+        return samples;
+    }
+
+    /** 用 MSC 生产代码那套读法读一遍服务端写的字节，报「读尽 / 停在哪一项 / 剩几字节」。 */
+    private static String mscReadsItemStack(byte[] bytes) {
+        try {
+            PacketBuffer buffer = PacketBuffer.wrap(bytes);
+            PlayWire.WireItem item = PlayWire.readItemStack(buffer);
+            return (item.isEmpty() ? "空栈" : item.id() + " x" + item.count())
+                    + " 加项=" + item.added() + " 去项=" + item.removed()
+                    + " 停在=" + (item.stoppedAtComponent() == PlayWire.STOPPED_CLEAN ? "干净收尾"
+                    : item.stoppedAtComponent() == PlayWire.STOPPED_TRUNCATED ? "帧已到尽头"
+                            : "组件 #" + item.stoppedAtComponent())
+                    + " MSC 剩字节=" + buffer.readableBytes();
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            return "MSC 读崩了 = " + cause.getClass().getSimpleName() + ": " + cause.getMessage();
+        }
+    }
+
+    /** 服务端写一个 ItemStack，然后把字节逐个字段读回来（字段宽度全用服务端自己的读法量）。 */
+    private static void shapeOfStack(ClassLoader loader, Object nmsServer, String codecName, Object codec,
+                                     Object stack, String label) {
+        if (stack == null) {
+            OUT.println(SHAPE + "   " + codecName + " " + label + " → 样本没造出来，跳过");
+            return;
+        }
+        try {
+            byte[] bytes = encodeWithServer(loader, nmsServer, codec, stack);
+            OUT.println(SHAPE + "   " + codecName + " " + label + " → " + bytes.length + " 字节 hex=" + hex(bytes, 96));
+            OUT.println(SHAPE + "     拆解 " + walkItemStack(loader, nmsServer, bytes));
+            OUT.println(SHAPE + "     MSC 读 " + mscReadsItemStack(bytes));
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            OUT.println(SHAPE + "   " + codecName + " " + label + " → 未写成 = " + cause.getClass().getSimpleName()
+                    + ": " + cause.getMessage());
+        }
+    }
+
+    /**
+     * 按 {@code ItemStack$2}（OPTIONAL_STREAM_CODEC）的字节码走一遍：
+     * varint(count)；count<=0 直接是空栈；否则 varint(item 注册表号) + 组件补丁
+     * （{@code DataComponentPatch$3}：varint(toAdd) + varint(toRemove) + toAdd 个 varint(类型号)+值 + toRemove 个 varint(类型号)）。
+     * 每个组件值的宽度用**该类型自己的 streamCodec** 现读现量，量出来的才是这条版本线的事实。
+     */
+    private static String walkItemStack(ClassLoader loader, Object nmsServer, byte[] bytes) throws Exception {
+        Class<?> friendly = Class.forName("net.minecraft.network.FriendlyByteBuf", false, loader);
+        Class<?> byteBufClass = Class.forName("io.netty.buffer.ByteBuf", false, loader);
+        Object buffer = friendlyBuffer(loader, bytes, nmsServer);
+        java.util.function.Supplier<Integer> at = () -> {
+            try {
+                return (int) byteBufClass.getMethod("readerIndex").invoke(buffer);
+            } catch (ReflectiveOperationException unavailable) {
+                return -1;
+            }
+        };
+        StringBuilder text = new StringBuilder();
+        int count = (int) friendly.getMethod("readVarInt").invoke(buffer);
+        text.append("count=").append(count);
+        if (count <= 0) {
+            text.append(" 余 ").append(remaining(byteBufClass, buffer)).append(" 字节（count<=0 就是空栈，不再读 id）");
+            return text.toString();
+        }
+        int itemId = (int) friendly.getMethod("readVarInt").invoke(buffer);
+        text.append(" itemId=").append(itemId).append('(').append(registryName(loader,
+                builtInRegistry(loader, "ITEM"), itemId)).append(')');
+        int toAdd = (int) friendly.getMethod("readVarInt").invoke(buffer);
+        int toRemove = (int) friendly.getMethod("readVarInt").invoke(buffer);
+        text.append(" toAdd=").append(toAdd).append(" toRemove=").append(toRemove);
+        Object components = builtInRegistry(loader, "DATA_COMPONENT_TYPE");
+        Class<?> typeClass = Class.forName("net.minecraft.core.component.DataComponentType", false, loader);
+        Method typeStreamCodec = typeClass.getMethod("streamCodec");
+        Class<?> streamCodec = streamCodec(loader);
+        for (int index = 0; index < toAdd; index++) {
+            int typeId = (int) friendly.getMethod("readVarInt").invoke(buffer);
+            Object type = registryById(loader, components, typeId);
+            if (type == null) {
+                text.append(" | 加#").append(typeId).append("(注册表里没有，剩下不猜)");
+                break;
+            }
+            int before = at.get();
+            Object value = streamCodec.getMethod("decode", Object.class)
+                    .invoke(typeStreamCodec.invoke(type), buffer);
+            int after = at.get();
+            text.append(" | 加#").append(typeId).append('(').append(registryName(loader, components, typeId))
+                    .append(") 宽=").append(after - before).append(" 值=").append(abbreviate(String.valueOf(value), 60));
+        }
+        for (int index = 0; index < toRemove; index++) {
+            int typeId = (int) friendly.getMethod("readVarInt").invoke(buffer);
+            text.append(" | 去#").append(typeId).append('(').append(registryName(loader, components, typeId)).append(')');
+        }
+        text.append(" 余 ").append(remaining(byteBufClass, buffer)).append(" 字节");
+        return text.toString();
+    }
+
+    private static int remaining(Class<?> byteBufClass, Object buffer) throws Exception {
+        return (int) byteBufClass.getMethod("readableBytes").invoke(buffer);
+    }
+
+    private static String abbreviate(String value, int max) {
+        String flat = value.replace('\n', ' ');
+        return flat.length() <= max ? flat : flat.substring(0, max) + "…";
+    }
+
+    /** 枚举与 enum-like 的线上序号：挥手的 MAIN_HAND 是 0 还是别的，只有字节说话。 */
+    private static void shapeOfEnums(ClassLoader loader, Object nmsServer) throws Exception {
+        for (String className : List.of("net.minecraft.world.InteractionHand",
+                "net.minecraft.world.entity.EquipmentSlot",
+                "net.minecraft.world.inventory.ClickType",
+                "net.minecraft.network.protocol.game.ServerboundPlayerActionPacket$Action",
+                "net.minecraft.network.protocol.game.ServerboundInteractPacket$ActionType",
+                "net.minecraft.core.Direction")) {
+            try {
+                Class<?> type = Class.forName(className, false, loader);
+                Object[] constants = type.getEnumConstants();
+                if (constants == null) {
+                    OUT.println(SHAPE + "   " + className + " 不是枚举（没有 enumConstants）");
+                    continue;
+                }
+                StringBuilder text = new StringBuilder();
+                for (Object constant : constants) {
+                    text.append(constant).append('=').append(hex(writeWith(loader, nmsServer, "writeEnum",
+                            constant), 4)).append(' ');
+                }
+                OUT.println(SHAPE + "   " + type.getSimpleName() + " 共 " + constants.length
+                        + " 项声明序，writeEnum 字节 = " + text);
+            } catch (Throwable unavailable) {
+                Throwable cause = unavailable.getCause() == null ? unavailable : unavailable.getCause();
+                OUT.println(SHAPE + "   " + className + " 未量到 = " + cause.getClass().getSimpleName() + ": "
+                        + cause.getMessage());
+            }
+        }
+        // EquipmentSlot 自带 STREAM_CODEC，未必等于 ordinal 表 —— 单独量一份
+        try {
+            Class<?> slotClass = Class.forName("net.minecraft.world.entity.EquipmentSlot", false, loader);
+            Object codec = slotClass.getField("STREAM_CODEC").get(null);
+            StringBuilder text = new StringBuilder();
+            for (Object slot : slotClass.getEnumConstants()) {
+                text.append(slot).append('=').append(hex(encodeWithServer(loader, nmsServer, codec, slot), 4)).append(' ');
+            }
+            OUT.println(SHAPE + "   EquipmentSlot.STREAM_CODEC 字节 = " + text);
+        } catch (Throwable unavailable) {
+            OUT.println(SHAPE + "   EquipmentSlot.STREAM_CODEC 未量到 = " + unavailable.getMessage());
+        }
+        // 组件类型号 → 名字（MSC 的宽度表要按号索引，名字只为人看）
+        try {
+            Object registry = builtInRegistry(loader, "DATA_COMPONENT_TYPE");
+            StringBuilder text = new StringBuilder();
+            for (int id = 0; id < registrySize(loader, registry); id++) {
+                Object type = registryById(loader, registry, id);
+                if (type == null) {
+                    continue;
+                }
+                if (!text.isEmpty()) {
+                    text.append(' ');
+                }
+                text.append('#').append(id).append('=')
+                        .append(Class.forName("net.minecraft.core.Registry", false, loader)
+                                .getMethod("getKey", Object.class).invoke(registry, type));
+            }
+            OUT.println(SHAPE + "   DATA_COMPONENT_TYPE 号表 = " + text);
+        } catch (Throwable unavailable) {
+            OUT.println(SHAPE + "   DATA_COMPONENT_TYPE 号表未取到 = " + unavailable.getMessage());
+        }
+    }
+
+    /** open_screen / set_content / set_slot / set_equipment / container_close / set_data。 */
+    private static void clientboundContainerShapes(ClassLoader loader, Object nmsServer, Object itemRegistry) {
+        String game = "net.minecraft.network.protocol.game.";
+        try {
+            Object stone = stackSample(loader, itemRegistry, "石头", "minecraft:stone", 1, null, null)[1];
+            Object sword = stackSample(loader, itemRegistry, "铁剑", "minecraft:iron_sword", 1, null, null)[1];
+            Object air = stackSample(loader, itemRegistry, "空气", "minecraft:air", 0, null, null)[1];
+            Class<?> componentClass = Class.forName("net.minecraft.network.chat.Component", false, loader);
+            Object title = componentClass.getMethod("literal", String.class).invoke(null, "箱子");
+
+            Class<?> menuTypeClass = Class.forName("net.minecraft.world.inventory.MenuType", false, loader);
+            Object chestMenu = menuTypeClass.getField("GENERIC_9x3").get(null);
+            encodeClientbound(loader, nmsServer, game + "ClientboundOpenScreenPacket",
+                    new Class<?>[] {int.class, menuTypeClass, componentClass}, new Object[] {17, chestMenu, title},
+                    "open_screen containerId=17 menu=GENERIC_9X3 title=箱子");
+
+            encodeClientbound(loader, nmsServer, game + "ClientboundContainerSetSlotPacket",
+                    new Class<?>[] {int.class, int.class, int.class,
+                            Class.forName("net.minecraft.world.item.ItemStack", false, loader)},
+                    new Object[] {0, 5, 13, sword}, "set_slot 0/状态 5/槽 13/铁剑");
+            encodeClientbound(loader, nmsServer, game + "ClientboundContainerSetSlotPacket",
+                    new Class<?>[] {int.class, int.class, int.class,
+                            Class.forName("net.minecraft.world.item.ItemStack", false, loader)},
+                    new Object[] {0, 5, -1, sword}, "set_slot 0/状态 5/槽 -1（掉落槽）/铁剑");
+            encodeClientbound(loader, nmsServer, game + "ClientboundContainerSetSlotPacket",
+                    new Class<?>[] {int.class, int.class, int.class,
+                            Class.forName("net.minecraft.world.item.ItemStack", false, loader)},
+                    new Object[] {0, 5, 8, air}, "set_slot 0/状态 5/槽 8/空栈");
+
+            Class<?> listClass = List.class;
+            Object stacks = List.of(stone, sword, air);
+            encodeClientbound(loader, nmsServer, game + "ClientboundContainerSetContentPacket",
+                    new Class<?>[] {int.class, int.class, listClass,
+                            Class.forName("net.minecraft.world.item.ItemStack", false, loader)},
+                    new Object[] {0, 9, stacks, sword}, "set_content 0/状态 9/[石头,铁剑,空]/光标铁剑");
+
+            Class<?> slotClass = Class.forName("net.minecraft.world.entity.EquipmentSlot", false, loader);
+            Class<?> pairClass = Class.forName("com.mojang.datafixers.util.Pair", false, loader);
+            Method of = pairClass.getMethod("of", Object.class, Object.class);
+            Object pairs = List.of(of.invoke(null, slotClass.getField("MAINHAND").get(null), sword),
+                    of.invoke(null, slotClass.getField("CHEST").get(null), stone));
+            encodeClientbound(loader, nmsServer, game + "ClientboundSetEquipmentPacket",
+                    new Class<?>[] {int.class, listClass}, new Object[] {34, pairs}, "set_equipment 实体 34/主手剑+胸石头");
+            encodeClientbound(loader, nmsServer, game + "ClientboundSetEquipmentPacket",
+                    new Class<?>[] {int.class, listClass, boolean.class}, new Object[] {34, pairs, true},
+                    "set_equipment 带第三参 true");
+
+            encodeClientbound(loader, nmsServer, game + "ClientboundContainerClosePacket",
+                    new Class<?>[] {int.class}, new Object[] {17}, "container_close 17");
+            encodeClientbound(loader, nmsServer, game + "ClientboundContainerSetDataPacket",
+                    new Class<?>[] {int.class, int.class, int.class}, new Object[] {17, 0, 42},
+                    "container_set_data 17/0/42");
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            OUT.println(SHAPE + "   下行容器样本未跑通 = " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
+        }
+    }
+
+    /** swing / player_action / use_item / use_item_on / interact / set_carried / container_*。 */
+    private static void serverboundInteractionShapes(ClassLoader loader, Object nmsServer, Object itemRegistry) {
+        String game = "net.minecraft.network.protocol.game.";
+        try {
+            Class<?> handClass = Class.forName("net.minecraft.world.InteractionHand", false, loader);
+            Object mainHand = handClass.getField("MAIN_HAND").get(null);
+            Object offHand = handClass.getField("OFF_HAND").get(null);
+            encodeServerbound(loader, nmsServer, game + "ServerboundSwingPacket",
+                    new Class<?>[] {handClass}, new Object[] {mainHand}, "swing 主手");
+            encodeServerbound(loader, nmsServer, game + "ServerboundSetCarriedItemPacket",
+                    new Class<?>[] {int.class}, new Object[] {3}, "set_carried_item 3");
+            encodeServerbound(loader, nmsServer, game + "ServerboundSetCarriedItemPacket",
+                    new Class<?>[] {int.class}, new Object[] {9}, "set_carried_item 9（越界值只为看字段宽度）");
+            encodeServerbound(loader, nmsServer, game + "ServerboundContainerClosePacket",
+                    new Class<?>[] {int.class}, new Object[] {17}, "container_close 17");
+            encodeServerbound(loader, nmsServer, game + "ServerboundContainerButtonClickPacket",
+                    new Class<?>[] {int.class, int.class}, new Object[] {17, 1}, "container_button_click 17/1");
+
+            Class<?> posClass = Class.forName("net.minecraft.core.BlockPos", false, loader);
+            Object pos = posClass.getConstructor(int.class, int.class, int.class).newInstance(-7, 64, 12);
+            Class<?> actionClass = Class.forName(
+                    "net.minecraft.network.protocol.game.ServerboundPlayerActionPacket$Action", false, loader);
+            Object start = enumNamed(loader, actionClass, "START_DESTROY_BLOCK");
+            Object stop = enumNamed(loader, actionClass, "STOP_DESTROY_BLOCK");
+            Object abort = enumNamed(loader, actionClass, "ABORT_DESTROY_BLOCK");
+            Object swap = enumNamed(loader, actionClass, "SWAP_ITEM_WITH_OFFHAND");
+            Class<?> directionClass = Class.forName("net.minecraft.core.Direction", false, loader);
+            Object up = directionClass.getField("UP").get(null);
+            encodeServerbound(loader, nmsServer, game + "ServerboundPlayerActionPacket",
+                    new Class<?>[] {actionClass, posClass, directionClass, int.class},
+                    new Object[] {start, pos, up, 7}, "player_action START/-7,64,12/UP/序列 7");
+            encodeServerbound(loader, nmsServer, game + "ServerboundPlayerActionPacket",
+                    new Class<?>[] {actionClass, posClass, directionClass, int.class},
+                    new Object[] {stop, pos, up, 8}, "player_action STOP");
+            encodeServerbound(loader, nmsServer, game + "ServerboundPlayerActionPacket",
+                    new Class<?>[] {actionClass, posClass, directionClass, int.class},
+                    new Object[] {abort, pos, up, 0}, "player_action ABORT");
+            encodeServerbound(loader, nmsServer, game + "ServerboundPlayerActionPacket",
+                    new Class<?>[] {actionClass, posClass, directionClass, int.class},
+                    new Object[] {swap, pos, up, 0}, "player_action SWAP_ITEM_WITH_OFFHAND");
+
+            encodeServerbound(loader, nmsServer, game + "ServerboundUseItemPacket",
+                    new Class<?>[] {handClass, int.class, float.class, float.class},
+                    new Object[] {mainHand, 11, 1.5F, -0.25F}, "use_item 主手/序列 11/yRot1.5/xRot-0.25");
+            encodeServerbound(loader, nmsServer, game + "ServerboundUseItemPacket",
+                    new Class<?>[] {handClass, int.class, float.class, float.class},
+                    new Object[] {offHand, 0, 0.0F, 0.0F}, "use_item 副手/0/0/0");
+
+            Class<?> hitClass = Class.forName("net.minecraft.world.phys.BlockHitResult", false, loader);
+            Object hit = newBlockHit(loader, hitClass, posClass, pos, up, 0.5, 0.25, -0.5);
+            encodeServerbound(loader, nmsServer, game + "ServerboundUseItemOnPacket",
+                    new Class<?>[] {handClass, hitClass, int.class},
+                    new Object[] {mainHand, hit, 12}, "use_item_on 主手/命中(-7,64,12) UP 内点(0.5,0.25,-0.5)/序列 12");
+
+            Class<?> interactClass = Class.forName(game + "ServerboundInteractPacket", false, loader);
+            java.lang.reflect.Field attackField = interactClass.getDeclaredField("ATTACK_ACTION");
+            attackField.setAccessible(true);
+            Object attackAction = attackField.get(null);
+            Constructor<?> hidden = interactClass.getDeclaredConstructor(int.class, boolean.class,
+                    Class.forName(game + "ServerboundInteractPacket$Action", false, loader));
+            hidden.setAccessible(true);
+            encodeBytes(loader, "interact 攻击实体 61", hidden.newInstance(61, false, attackAction),
+                    nmsServer, interactClass.getField("STREAM_CODEC").get(null));
+            Object interaction = declaredNew(loader, game + "ServerboundInteractPacket$InteractionAction", mainHand);
+            encodeBytes(loader, "interact 右点实体 61 主手", hidden.newInstance(61, true, interaction),
+                    nmsServer, interactClass.getField("STREAM_CODEC").get(null));
+            Object atPoint = Class.forName("net.minecraft.world.phys.Vec3", false, loader)
+                    .getConstructor(double.class, double.class, double.class).newInstance(0.5, 0.25, -0.5);
+            Object atLocation = atLocationAction(loader, atPoint, mainHand);
+            encodeBytes(loader, "interact 定点右点实体 61 主手", hidden.newInstance(61, false, atLocation),
+                    nmsServer, interactClass.getField("STREAM_CODEC").get(null));
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            OUT.println(SHAPE + "   上行交互样本未跑通 = " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
+        }
+    }
+
+    /** 按参数个数与可赋值关系挑构造器，私有/包内的也能调（这些 Action 类不公开构造）。 */
+    private static Object declaredNew(ClassLoader loader, String className, Object... args) throws Exception {
+        Class<?> type = Class.forName(className, false, loader);
+        for (Constructor<?> candidate : type.getDeclaredConstructors()) {
+            Class<?>[] types = candidate.getParameterTypes();
+            if (types.length != args.length) {
+                continue;
+            }
+            boolean fits = true;
+            for (int index = 0; index < types.length && fits; index++) {
+                fits = args[index] == null ? !types[index].isPrimitive()
+                        : types[index].isAssignableFrom(args[index].getClass());
+            }
+            if (fits) {
+                candidate.setAccessible(true);
+                return candidate.newInstance(args);
+            }
+        }
+        StringBuilder shapes = new StringBuilder();
+        for (Constructor<?> candidate : type.getDeclaredConstructors()) {
+            if (!shapes.isEmpty()) {
+                shapes.append(" | ");
+            }
+            shapes.append(candidate.getParameterCount()).append('(');
+            Class<?>[] types = candidate.getParameterTypes();
+            for (int index = 0; index < types.length; index++) {
+                shapes.append(index == 0 ? "" : ", ").append(types[index].getSimpleName());
+            }
+            shapes.append(')');
+        }
+        throw new NoSuchMethodException(className + " 没有能装下这 " + args.length + " 个参数的构造器，"
+                + "它有的 = " + shapes);
+    }
+
+    /**
+     * {@code ServerboundInteractPacket$InteractionAtLocationAction}：右点实体的「打在哪一点」那档。
+     * 构造器量到的是 {@code (InteractionHand, Vec3)}（手在前，不是想象中那个「点在前」），另一个单参的是读包用的。
+     */
+    private static Object atLocationAction(ClassLoader loader, Object point, Object hand) throws Exception {
+        return declaredNew(loader,
+                "net.minecraft.network.protocol.game.ServerboundInteractPacket$InteractionAtLocationAction",
+                hand, point);
+    }
+
+    /** 按名字取枚举项：{@code Enum.valueOf} 的泛型在反射场景里绕不过去，直接扫常量表。 */
+    private static Object enumNamed(ClassLoader loader, Class<?> type, String name) {
+        for (Object constant : type.getEnumConstants()) {
+            if (constant.toString().equals(name)) {
+                return constant;
+            }
+        }
+        throw new IllegalArgumentException(type.getSimpleName() + " 里没有 " + name + " 这一项");
+    }
+
+    /** BlockHitResult(Vec3 命中点, Direction, BlockPos, isInside, isWorldBorderHit) —— 参数序按 jar 的构造签名。 */
+    private static Object newBlockHit(ClassLoader loader, Class<?> hitClass, Class<?> posClass, Object pos,
+                                      Object direction, double x, double y, double z) throws Exception {
+        Class<?> vec3 = Class.forName("net.minecraft.world.phys.Vec3", false, loader);
+        Object location = vec3.getConstructor(double.class, double.class, double.class).newInstance(x, y, z);
+        for (Constructor<?> candidate : hitClass.getConstructors()) {
+            Class<?>[] types = candidate.getParameterTypes();
+            if (types.length == 5 && types[0] == vec3 && types[2] == posClass) {
+                return candidate.newInstance(location, direction, pos, false, false);
+            }
+        }
+        throw new NoSuchMethodException("BlockHitResult 没有 (Vec3, Direction, BlockPos, bool, bool) 这档构造");
+    }
+
+    /** 服务端造一个下行包、用它自己的 codec 写出来、把字节摊开给人看。造不出来照实说。 */
+    private static void encodeClientbound(ClassLoader loader, Object nmsServer, String className,
+                                          Class<?>[] types, Object[] args, String note) {
+        try {
+            Class<?> packetClass = Class.forName(className, false, loader);
+            Object packet = packetClass.getConstructor(types).newInstance(args);
+            encodeBytes(loader, note, packet, nmsServer, packetClass.getField("STREAM_CODEC").get(null));
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            OUT.println(SHAPE + "   " + note + " → 包没造出来 = " + cause.getClass().getSimpleName() + ": "
+                    + cause.getMessage());
+        }
+    }
+
+    private static void encodeServerbound(ClassLoader loader, Object nmsServer, String className, Class<?>[] types,
+                                          Object[] args, String note) {
+        encodeClientbound(loader, nmsServer, className, types, args, note);
+    }
+
+    /** 服务端把包写成字节 → 原始 hex + 头几个字段的读法（varint/byte 交替，先看形状不猜语义）。 */
+    private static void encodeBytes(ClassLoader loader, String note, Object packet, Object nmsServer, Object codec) {
+        try {
+            byte[] bytes = encodeWithServer(loader, nmsServer, codec, packet);
+            OUT.println(SHAPE + "   " + note + " → " + bytes.length + " 字节 hex=" + hex(bytes, 96)
+                    + " 字段拆=" + walkFields(loader, nmsServer, bytes));
+            mscReadsClientboundFrame(packet.getClass().getSimpleName(), bytes);
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            OUT.println(SHAPE + "   " + note + " → 未写成 = " + cause.getClass().getSimpleName() + ": "
+                    + cause.getMessage());
+        }
+    }
+
+    /**
+     * 服务端刚写出来的字节交回 MSC 自己的读法跑一遍：容器/装备这五类的字段顺序只有「两边读出同一组数」
+     * 才算证住。读法炸了就照实说炸在哪，不静默跳过。
+     */
+    private static void mscReadsClientboundFrame(String simpleName, byte[] bytes) {
+        try {
+            PacketBuffer body = PacketBuffer.wrap(bytes);
+            switch (simpleName) {
+                case "ClientboundOpenScreenPacket" -> {
+                    PlayWire.OpenScreen open = PlayWire.readOpenScreen(body);
+                    OUT.println(SHAPE + "     MSC 读 open_screen 容器=" + open.containerId()
+                            + " 菜单号=" + open.menuTypeId() + "（" + dev.msc.menu.MenuTypes.describe(open.menuTypeId())
+                            + "）标题=" + open.title() + " MSC 剩字节=" + body.readableBytes());
+                }
+                case "ClientboundContainerSetSlotPacket" -> {
+                    PlayWire.SetSlot slot = PlayWire.readContainerSetSlot(body);
+                    OUT.println(SHAPE + "     MSC 读 set_slot 容器=" + slot.containerId() + " 状态=" + slot.stateId()
+                            + " 槽=" + slot.slot() + " 栈=" + dev.msc.menu.OpenMenu.summary(slot.item())
+                            + " MSC 剩字节=" + body.readableBytes());
+                }
+                case "ClientboundContainerSetContentPacket" -> {
+                    PlayWire.SetContent content = PlayWire.readContainerSetContent(body);
+                    StringBuilder slots = new StringBuilder();
+                    for (PlayWire.WireItem item : content.slots()) {
+                        slots.append(dev.msc.menu.OpenMenu.summary(item)).append(' ');
+                    }
+                    OUT.println(SHAPE + "     MSC 读 set_content 容器=" + content.containerId()
+                            + " 状态=" + content.stateId() + " 槽数=" + content.slots().size() + " ["
+                            + slots.toString().strip() + "] 光标="
+                            + dev.msc.menu.OpenMenu.summary(content.cursor()) + " MSC 剩字节=" + body.readableBytes());
+                }
+                case "ClientboundSetEquipmentPacket" -> {
+                    PlayWire.SetEquipment equipment = PlayWire.readSetEquipment(body);
+                    StringBuilder text = new StringBuilder();
+                    for (PlayWire.Equipment slot : equipment.slots()) {
+                        text.append("槽").append(slot.slotCode()).append('=')
+                                .append(dev.msc.menu.OpenMenu.summary(slot.item())).append(' ');
+                    }
+                    OUT.println(SHAPE + "     MSC 读 set_equipment 实体=" + equipment.entityId() + " 项数="
+                            + equipment.slots().size() + " " + text.toString().strip()
+                            + " MSC 剩字节=" + body.readableBytes());
+                }
+                case "ClientboundContainerSetDataPacket" -> {
+                    PlayWire.ContainerData data = PlayWire.readContainerData(body);
+                    OUT.println(SHAPE + "     MSC 读 container_data 容器=" + data.containerId()
+                            + " 属性=" + data.property() + " 值=" + data.value()
+                            + " MSC 剩字节=" + body.readableBytes());
+                }
+                default -> {
+                }
+            }
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+            OUT.println(SHAPE + "     MSC 读 " + simpleName + " 未走通 = " + cause.getClass().getSimpleName()
+                    + ": " + cause.getMessage());
+        }
+    }
+
+    /**
+     * 只知道「一串 varint」的时候怎么把字节摊开：每次先按 varint 解，解出来的值单独打，
+     * 剩下读不动的原样保留成 hex —— 让字节自己说话，不拿语义硬套。
+     */
+    private static String walkFields(ClassLoader loader, Object nmsServer, byte[] bytes) throws Exception {
+        StringBuilder text = new StringBuilder();
+        int offset = 0;
+        while (offset < bytes.length && text.length() < 400) {
+            int first = bytes[offset] & 0xFF;
+            if (first == 0xFF) {
+                text.append("FF ");
+                offset++;
+                continue;
+            }
+            int value = 0;
+            int shift = 0;
+            int cursor = offset;
+            boolean varint = true;
+            while (true) {
+                if (cursor >= bytes.length) {
+                    varint = false;
+                    break;
+                }
+                int part = bytes[cursor] & 0xFF;
+                value |= (part & 0x7F) << shift;
+                cursor++;
+                if ((part & 0x80) == 0) {
+                    break;
+                }
+                shift += 7;
+                if (shift > 28) {
+                    varint = false;
+                    break;
+                }
+            }
+            if (varint && cursor - offset <= 3) {
+                text.append(value).append('(').append(cursor - offset).append("B) ");
+                offset = cursor;
+            } else {
+                text.append("字节 ").append(String.format("%02x", first)).append("… ");
+                offset++;
+            }
+        }
+        return text.length() == 0 ? "（空）" : text.toString().strip();
+    }
+
+    /** 服务端写一个对象到一个**可增长**的缓冲区，返回字节（wrappedBuffer 的容量钉死，写不下会炸）。 */
+    private static byte[] encodeWithServer(ClassLoader loader, Object nmsServer, Object codec, Object value)
+            throws Exception {
+        Class<?> byteBufClass = Class.forName("io.netty.buffer.ByteBuf", false, loader);
+        Object netty = Class.forName("io.netty.buffer.Unpooled", false, loader)
+                .getMethod("buffer", int.class).invoke(null, 4096);
+        Object buffer = Class.forName("net.minecraft.network.RegistryFriendlyByteBuf", false, loader)
+                .getConstructor(byteBufClass, Class.forName("net.minecraft.core.RegistryAccess", false, loader))
+                .newInstance(netty, nmsServer.getClass().getMethod("registryAccess").invoke(nmsServer));
+        streamCodec(loader).getMethod("encode", Object.class, Object.class).invoke(codec, buffer, value);
+        return rawBytes(netty, byteBufClass);
+    }
+
+    /** 在可增长缓冲区里调用 FriendlyByteBuf 自己的某个 write 方法，返回字节。 */
+    private static byte[] writeWith(ClassLoader loader, Object nmsServer, String method, Object value)
+            throws Exception {
+        Class<?> byteBufClass = Class.forName("io.netty.buffer.ByteBuf", false, loader);
+        Class<?> friendly = Class.forName("net.minecraft.network.FriendlyByteBuf", false, loader);
+        Object netty = Class.forName("io.netty.buffer.Unpooled", false, loader)
+                .getMethod("buffer", int.class).invoke(null, 4096);
+        Object buffer = Class.forName("net.minecraft.network.RegistryFriendlyByteBuf", false, loader)
+                .getConstructor(byteBufClass, Class.forName("net.minecraft.core.RegistryAccess", false, loader))
+                .newInstance(netty, nmsServer.getClass().getMethod("registryAccess").invoke(nmsServer));
+        for (Method candidate : friendly.getMethods()) {
+            if (!candidate.getName().equals(method) || candidate.getParameterCount() != 1) {
+                continue;
+            }
+            Class<?> parameter = candidate.getParameterTypes()[0];
+            if (parameter.isInstance(value) || (parameter == int.class && value instanceof Integer)) {
+                candidate.invoke(buffer, value);
+                return rawBytes(netty, byteBufClass);
+            }
+        }
+        throw new NoSuchMethodException("FriendlyByteBuf." + method + "(单参) 装不下 "
+                + (value == null ? "null" : value.getClass().getSimpleName()));
+    }
+
+    private static Object builtInRegistry(ClassLoader loader, String fieldName) throws Exception {
+        return Class.forName("net.minecraft.core.registries.BuiltInRegistries", false, loader)
+                .getField(fieldName).get(null);
+    }
+
+    private static Object registryValue(ClassLoader loader, Object registry, String id) throws Exception {
+        Class<?> identifier = Class.forName("net.minecraft.resources.Identifier", false, loader);
+        Object key = identifier.getMethod("parse", String.class).invoke(null, id);
+        // 从 Registry 接口上取方法：实现类是包内的，反射调不动
+        return Class.forName("net.minecraft.core.Registry", false, loader)
+                .getMethod("getValue", identifier).invoke(registry, key);
+    }
+
+    /** {@code byId}/{@code size} 在 {@code IdMap} 上（{@code Registry} 自己不声明）。 */
+    private static Object registryById(ClassLoader loader, Object registry, int id) throws Exception {
+        return Class.forName("net.minecraft.core.IdMap", false, loader).getMethod("byId", int.class)
+                .invoke(registry, id);
+    }
+
+    private static String registryName(ClassLoader loader, Object registry, int id) {
+        try {
+            Object value = registryById(loader, registry, id);
+            if (value == null) {
+                return "无此号";
+            }
+            Object key = Class.forName("net.minecraft.core.Registry", false, loader).getMethod("getKey", Object.class)
+                    .invoke(registry, value);
+            return String.valueOf(key);
+        } catch (Throwable unavailable) {
+            return "名字取不到";
+        }
+    }
+
+    private static int registrySize(ClassLoader loader, Object registry) throws Exception {
+        return (int) Class.forName("net.minecraft.core.IdMap", false, loader).getMethod("size").invoke(registry);
+    }
+
+    /** 组件类型对象就是 {@code DataComponents} 上的那个静态字段。 */
+    private static Object dataComponentType(ClassLoader loader, String name) throws Exception {
+        return Class.forName("net.minecraft.core.component.DataComponents", false, loader).getField(name).get(null);
+    }
+
+    /** "int:3" / "text:你好" / "unit" / "remove" —— 组件值只有这几档，够把宽度量出来。 */
+    private static Object componentValue(ClassLoader loader, String spec) throws Exception {
+        if (spec == null || spec.startsWith("remove")) {
+            return null;
+        }
+        if (spec.startsWith("int:")) {
+            return Integer.parseInt(spec.substring(4));
+        }
+        if (spec.startsWith("id:")) {
+            Class<?> identifier = Class.forName("net.minecraft.resources.Identifier", false, loader);
+            return identifier.getMethod("parse", String.class).invoke(null, spec.substring(3));
+        }
+        if (spec.startsWith("enum:")) {
+            int at = spec.lastIndexOf(':');
+            return enumNamed(loader, Class.forName(spec.substring(5, at), false, loader), spec.substring(at + 1));
+        }
+        if (spec.startsWith("text:")) {
+            return Class.forName("net.minecraft.network.chat.Component", false, loader)
+                    .getMethod("literal", String.class).invoke(null, spec.substring(5));
+        }
+        if (spec.equals("unit")) {
+            return Class.forName("com.mojang.serialization.Codec", false, loader) == null ? null
+                    : Class.forName("net.minecraft.util.Unit", false, loader).getField("INSTANCE").get(null);
+        }
+        throw new IllegalArgumentException("不认识的组件值写法 " + spec);
+    }
+
+    /**
+     * 每种数据组件在线上占多少字节 —— MSC 的解包器要的是**能跳过**，不是能看懂。
+     *
+     * 值从哪来：遍历注册表里每个物品，把它自己的默认组件当样本（同一类型在不同物品上默认值不同，
+     * 正好看得出宽度会不会变）。**不能**走「把默认值 set 回栈再编整个 ItemStack」那条路：
+     * 补丁只装与默认**不同**的项，设回默认等于什么都没写（2026-12-08 实测：1504 个物品编出来 toAdd 全 0，
+     * 一种类型都没量到）。所以这里直接拿每型自己的 {@code DataComponentType.streamCodec()} 编一个值 ——
+     * 补丁里每项就是「varint 类型号 + 这段字节」，量到这段就是 MSC 要跳过的宽度。
+     *
+     * 分类按 MSC 能不能自己把这段读尽：
+     * <ul>
+     *   <li>{@code nbt} —— 这段正好是一个网络 NBT 标签，MSC 用 {@link dev.msc.protocol.nbt.NetworkNbt} 就能读尽；</li>
+     *   <li>{@code varint} —— 整段就是一个 varint；</li>
+     *   <li>{@code fixed} —— 所有样本同宽且不是上面两种（宽度进表，值不猜）；</li>
+     *   <li>{@code empty} —— 零宽（unit 那种「有就是意思」的组件）；</li>
+     *   <li>{@code opaque} —— 宽度随值变又不是一个 NBT：MSC 走到这里必须停下并报出来；</li>
+     *   <li>{@code unencodable} / {@code no_codec} / {@code unsampled} —— 这一型没量到，同样是要报的状态。</li>
+     * </ul>
+     * 表写到 {@code -Dmsc.probe.components}（默认 build-out/registry/data_component_wire.json）。
+     */
+    private static void componentWidthCensus(ClassLoader loader, Object nmsServer, Object itemRegistry)
+            throws Exception {
+        Class<?> itemStackClass = Class.forName("net.minecraft.world.item.ItemStack", false, loader);
+        Class<?> typeClass = Class.forName("net.minecraft.core.component.DataComponentType", false, loader);
+        Class<?> registryInterface = Class.forName("net.minecraft.core.Registry", false, loader);
+        Method getKey = registryInterface.getMethod("getKey", Object.class);
+        Method typeStreamCodec = typeClass.getMethod("streamCodec");
+        Method decode = streamCodec(loader).getMethod("decode", Object.class);
+        Method getId = Class.forName("net.minecraft.core.IdMap", false, loader).getMethod("getId", Object.class);
+        Method readableBytes = Class.forName("net.minecraft.network.FriendlyByteBuf", false, loader)
+                .getMethod("readableBytes");
+        Object components = builtInRegistry(loader, "DATA_COMPONENT_TYPE");
+        int componentTotal = registrySize(loader, components);
+
+        // 每种类型攒几个**互不相同**的默认值当样本；同一个类型在不同物品上默认值不同，正好量到宽度会变不会
+        Map<Integer, List<Object>> valueSamples = new java.util.TreeMap<>();
+        Map<Integer, String> names = new java.util.LinkedHashMap<>();
+        Map<Integer, String> valueClasses = new java.util.LinkedHashMap<>();
+        int items = 0;
+        for (Object item : (Iterable<?>) itemRegistry) {
+            Object stack;
+            try {
+                stack = itemStackClass.getConstructor(
+                        Class.forName("net.minecraft.world.level.ItemLike", false, loader), int.class)
+                        .newInstance(item, 1);
+            } catch (Throwable unavailable) {
+                continue;
+            }
+            if (Boolean.TRUE.equals(itemStackClass.getMethod("isEmpty").invoke(stack))) {
+                continue;
+            }
+            items++;
+            Object componentMap = itemStackClass.getMethod("getComponents").invoke(stack);
+            Object keys = componentMap.getClass().getMethod("keySet").invoke(componentMap);
+            for (Object key : (Iterable<?>) keys) {
+                Object value = componentMap.getClass().getMethod("get", typeClass).invoke(componentMap, key);
+                if (value == null) {
+                    continue;
+                }
+                int typeId = (int) getId.invoke(components, key);
+                names.putIfAbsent(typeId, String.valueOf(getKey.invoke(components, key)));
+                valueClasses.putIfAbsent(typeId, value.getClass().getName());
+                List<Object> bucket = valueSamples.computeIfAbsent(typeId, unused -> new java.util.ArrayList<>());
+                if (bucket.size() < MAX_COMPONENT_SAMPLES && !containsEqual(bucket, value)) {
+                    bucket.add(value);
+                }
+            }
+        }
+        OUT.println(SHAPE + "   遍历到非空物品 " + items + " 个，见到 " + names.size() + " 种组件类型"
+                + "（注册表共 " + componentTotal + " 项）");
+
+        Map<Integer, String> kinds = new java.util.TreeMap<>();
+        Map<Integer, List<Integer>> widths = new java.util.TreeMap<>();
+        Map<Integer, String> heads = new java.util.LinkedHashMap<>();
+        Map<Integer, Boolean> roundTrips = new java.util.LinkedHashMap<>();
+        Map<Integer, String> errors = new java.util.LinkedHashMap<>();
+        for (Map.Entry<Integer, List<Object>> entry : valueSamples.entrySet()) {
+            int typeId = entry.getKey();
+            List<Integer> seen = new java.util.ArrayList<>();
+            Object type = registryById(loader, components, typeId);
+            if (type == null) {
+                errors.put(typeId, "号 " + typeId + " 不在注册表里");
+                kinds.put(typeId, "unmapped");
+                continue;
+            }
+            Object codec;
+            try {
+                codec = typeStreamCodec.invoke(type);
+            } catch (Throwable unavailable) {
+                errors.put(typeId, causeName(unavailable));
+                kinds.put(typeId, "no_codec");
+                continue;
+            }
+            if (codec == null) {
+                errors.put(typeId, "streamCodec() 返回 null");
+                kinds.put(typeId, "no_codec");
+                continue;
+            }
+            for (Object value : entry.getValue()) {
+                byte[] bytes;
+                try {
+                    bytes = encodeWithServer(loader, nmsServer, codec, value);
+                } catch (Throwable unavailable) {
+                    errors.put(typeId, causeName(unavailable));
+                    break;
+                }
+                seen.add(bytes.length);
+                heads.putIfAbsent(typeId, hex(bytes, 16));
+                boolean roundTrip;
+                try {
+                    Object buffer = friendlyBuffer(loader, bytes, nmsServer);
+                    Object back = decode.invoke(codec, buffer);
+                    roundTrip = back != null && (int) readableBytes.invoke(buffer) == 0;
+                } catch (Throwable unavailable) {
+                    roundTrip = false;
+                    errors.put(typeId, "编得出来解不回来 = " + causeName(unavailable));
+                }
+                roundTrips.merge(typeId, roundTrip, (a, b) -> a && b);
+            }
+            if (seen.isEmpty()) {
+                kinds.put(typeId, "unencodable");
+                continue;
+            }
+            widths.put(typeId, seen);
+            boolean sameWidth = new java.util.HashSet<>(seen).size() == 1;
+            boolean everyNbt = true;
+            boolean everyVarint = true;
+            boolean everyUtf = true;
+            for (byte[] probe : encodingsOf(loader, nmsServer, codec, entry.getValue(), seen.size())) {
+                everyNbt &= fitsAsNbt(loader, probe);
+                everyVarint &= isSingleVarint(probe);
+                everyUtf &= isLengthPrefixed(probe);
+            }
+            if (seen.get(0) == 0 && sameWidth) {
+                kinds.put(typeId, "empty");
+            } else if (everyNbt) {
+                kinds.put(typeId, "nbt");
+            } else if (everyVarint) {
+                kinds.put(typeId, "varint");
+            } else if (everyUtf) {
+                kinds.put(typeId, "utf");
+            } else if (sameWidth) {
+                kinds.put(typeId, "fixed");
+            } else {
+                kinds.put(typeId, "opaque");
+            }
+        }
+        for (int typeId = 0; typeId < componentTotal; typeId++) {
+            if (!kinds.containsKey(typeId)) {
+                kinds.put(typeId, "unsampled");
+                names.putIfAbsent(typeId, registryName(loader, components, typeId));
+                errors.putIfAbsent(typeId, "没有任何物品把这项当默认组件，样本取不到");
+            }
+        }
+
+        Map<String, Integer> tally = new java.util.TreeMap<>();
+        kinds.values().forEach(kind -> tally.merge(kind, 1, Integer::sum));
+        OUT.println(SHAPE + "   分类 = " + tally);
+        for (Map.Entry<Integer, String> entry : kinds.entrySet()) {
+            String kind = entry.getValue();
+            if (kind.equals("nbt") || kind.equals("varint") || kind.equals("empty")) {
+                continue;
+            }
+            OUT.println(SHAPE + "   #" + entry.getKey() + ' ' + names.get(entry.getKey()) + " → " + kind
+                    + " 宽=" + (widths.containsKey(entry.getKey()) ? widthSample(widths.get(entry.getKey())) : "未量")
+                    + " 头=" + heads.getOrDefault(entry.getKey(), "（无字节）")
+                    + " 值类=" + valueClasses.getOrDefault(entry.getKey(), "?")
+                    + (errors.containsKey(entry.getKey()) ? " 因=" + errors.get(entry.getKey()) : ""));
+        }
+
+        StringBuilder json = new StringBuilder();
+        json.append("{\n  \"protocol\": ").append(MinecraftVersions.DEFAULT.protocol())
+                .append(",\n  \"version\": \"").append(MinecraftVersions.DEFAULT.id()).append('"')
+                .append(",\n  \"registry_size\": ").append(componentTotal)
+                .append(",\n  \"entries\": [\n");
+        List<Integer> ids = new java.util.ArrayList<>(kinds.keySet());
+        boolean first = true;
+        for (int typeId : ids) {
+            if (!first) {
+                json.append(",\n");
+            }
+            first = false;
+            json.append("    {\"id\": ").append(typeId)
+                    .append(", \"name\": \"").append(names.getOrDefault(typeId, "?"))
+                    .append("\", \"kind\": \"").append(kinds.get(typeId))
+                    .append("\", \"samples\": ").append(widths.containsKey(typeId) ? widths.get(typeId).size() : 0)
+                    .append(", \"widths\": ").append(widths.containsKey(typeId)
+                            ? widthSample(widths.get(typeId)) : "null")
+                    .append(", \"roundtrip\": ").append(Boolean.TRUE.equals(roundTrips.get(typeId)))
+                    .append(", \"value_class\": \"").append(valueClasses.getOrDefault(typeId, ""))
+                    .append("\", \"head\": \"").append(heads.getOrDefault(typeId, "")).append("\"")
+                    .append(errors.containsKey(typeId)
+                            ? ", \"note\": \"" + escapeJson(errors.get(typeId)) + "\"" : "")
+                    .append('}');
+        }
+        json.append("\n  ]\n}\n");
+        Path out = Path.of(System.getProperty("msc.probe.components",
+                "build-out/registry/data_component_wire.json"));
+        Files.createDirectories(out.getParent());
+        Files.writeString(out, json.toString(), StandardCharsets.UTF_8);
+        OUT.println(SHAPE + "   宽度表已写 = " + out.toAbsolutePath().normalize() + "（" + ids.size() + " 项）");
+    }
+
+    /** 每型攒这么多互不相同的默认值就够判宽度了，再多只是把这一段拖长。 */
+    private static final int MAX_COMPONENT_SAMPLES = 6;
+
+    private static boolean containsEqual(List<Object> bucket, Object value) {
+        for (Object existing : bucket) {
+            if (java.util.Objects.equals(existing, value)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String causeName(Throwable failure) {
+        Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+        return cause.getClass().getSimpleName() + ": " + cause.getMessage();
+    }
+
+    private static String escapeJson(String text) {
+        return text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ");
+    }
+
+    /** 把已经编过的样本再编一遍取回字节（只为了拿宽度分类，值本身不变）。 */
+    private static List<byte[]> encodingsOf(ClassLoader loader, Object nmsServer, Object codec,
+                                            List<Object> values, int count) {
+        List<byte[]> out = new java.util.ArrayList<>();
+        for (int index = 0; index < count && index < values.size(); index++) {
+            try {
+                out.add(encodeWithServer(loader, nmsServer, codec, values.get(index)));
+            } catch (Throwable unavailable) {
+                out.add(new byte[0]);
+            }
+        }
+        return out;
+    }
+
+    /** 样本宽度只报「最小/最大/不同值个数」，全量写进日志会把这一段淹掉。 */
+    private static String widthSample(List<Integer> widths) {
+        int min = widths.stream().mapToInt(Integer::intValue).min().orElse(0);
+        int max = widths.stream().mapToInt(Integer::intValue).max().orElse(0);
+        return "[" + min + "," + max + "," + new java.util.HashSet<>(widths).size() + "]";
+    }
+
+    /** 这段字节是不是**正好**一个网络 NBT 标签（MSC 侧真能读尽才算 nbt）。 */
+    private static boolean fitsAsNbt(ClassLoader loader, byte[] slice) {
+        if (slice.length == 0) {
+            return false;
+        }
+        try {
+            PacketBuffer buffer = PacketBuffer.wrap(slice);
+            Object parsed = dev.msc.protocol.nbt.NetworkNbt.read(buffer);
+            return parsed != null && buffer.readableBytes() == 0;
+        } catch (Throwable unreadable) {
+            return false;
+        }
+    }
+
+    /** 这段是不是「varint 长度 + 正好那么多个字节」—— {@code Identifier} 那类就是这个形状。 */
+    private static boolean isLengthPrefixed(byte[] slice) {
+        int shift = 0;
+        int length = 0;
+        for (int index = 0; index < 5 && index < slice.length; index++) {
+            int part = slice[index] & 0xFF;
+            length |= (part & 0x7F) << shift;
+            if ((part & 0x80) == 0) {
+                return length >= 0 && index + 1 + length == slice.length;
+            }
+            shift += 7;
+        }
+        return false;
+    }
+
+    private static boolean isSingleVarint(byte[] slice) {
+        if (slice.length == 0 || slice.length > 5) {
+            return false;
+        }
+        int shift = 0;
+        for (int index = 0; index < slice.length; index++) {
+            int part = slice[index] & 0xFF;
+            boolean last = index == slice.length - 1;
+            if (last != ((part & 0x80) == 0)) {
+                return false;
+            }
+            shift += 7;
+        }
+        return (slice[slice.length - 1] & 0xFF) < 0x80;
     }
 
     private static void listStringMethods(ClassLoader serverLoader) {
