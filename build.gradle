@@ -140,10 +140,9 @@ run {
     dependsOn tasks.named('jar')
     standardInput = System.in
     // 相对 -Dmsc.ui.dump 因此也要写成绝对路径：工作目录已经不是项目根了
-    workingDir = file('server')
-    if (System.getProperty('msc.server.dir') == null) {
-        systemProperty('msc.server.dir', file('server').absolutePath)
-    }
+    def dir = file(System.getProperty('msc.server.dir') ?: 'server')
+    workingDir = dir
+    systemProperty('msc.server.dir', dir.absolutePath)
     jvmArgs embeddedJvmArgs()
     // applicationDefaultJvmArgs 在任务自己给了 jvmArgs 之后不再可靠，编码参数在这里钉死：
     // 少了这几行，重定向到文件的中文日志会按 GBK 落盘，回看等于没日志。
