@@ -8,6 +8,7 @@ import java.util.Map;
 /**
  * 只够读 status 回包那一类 JSON 的解析器：对象进 {@link LinkedHashMap}、数组进 {@link ArrayList}、
  * 字符串按 JSON 转义解、整数变 {@link Long}、带小数或指数的变 {@link Double}。
+ * 键与值之间的换行、缩进按 JSON 的规矩吃掉 —— 导出来的注册表文件就是多行带缩进的。
  *
  * 项目里没有第三方 JSON 依赖（依赖只有 asm 与 LWJGL），而 M2 的会话接口回话读的也是同一类东西，
  * 所以这一个文件承担到底。**读不懂就抛，不返回半截结构** —— 界面宁可把「解析失败」原样摆出来，
@@ -89,6 +90,7 @@ public final class Json {
             return object;
         }
         while (true) {
+            skipSpace();
             String key = readStringBody();
             skipSpace();
             expect(':');

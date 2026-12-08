@@ -9,8 +9,11 @@ import dev.msc.i18n.Lang;
 import dev.msc.item.ClientInventory;
 import dev.msc.item.ItemRegistry;
 import dev.msc.item.ItemStack;
+import dev.msc.item.ItemTable;
 import dev.msc.item.PlayerInventory;
+import dev.msc.ui.GuiButton;
 import dev.msc.ui.GuiGraphics;
+import dev.msc.ui.GuiTextField;
 import dev.msc.ui.Screen;
 import dev.msc.ui.Sprite;
 import dev.msc.ui.UiColors;
@@ -21,6 +24,12 @@ public final class InventoryScreen extends Screen {
     private static final int SLOT = 18;
     private static final int TAB_WIDTH = 28;
     private static final int TAB_HEIGHT = 32;
+    /** 每页 4 行 × 9 列：第五行的位置留给翻页/输入框。 */
+    private static final int PAGE_COLUMNS = 9;
+    private static final int PAGE_ROWS = 4;
+    private static final int PAGE_SIZE = PAGE_COLUMNS * PAGE_ROWS;
+    private static final int GRID_TOP = 16;
+    private static final int CONTROL_TOP = GRID_TOP + PAGE_ROWS * SLOT + 2;
 
     private static final String[] TAB_ITEMS = {
             "textures/item/brick.png", "textures/block/oak_sapling.png",
@@ -32,6 +41,14 @@ public final class InventoryScreen extends Screen {
     private final Sprite backdrop;
     private final PlayerInventory inventory = ClientInventory.shared();
     private final List<Slot> slots = new ArrayList<>();
+    /** 搜索页那一栏：按原版导表里的网络序号或名字找物品。 */
+    private GuiTextField query;
+    /** 翻页箭头：1505 条物品一屏摆不下，分页只能靠它走。 */
+    private GuiButton pageBack;
+    private GuiButton pageForward;
+    /** 输入栏命中结果缓存：文本没变就不必重扫一遍 1505 条。 */
+    private String cachedQuery;
+    private List<ItemTable.Entry> cachedHits = List.of();
     private ItemStack cursor = ItemStack.EMPTY;
     private Slot hovered;
     private int offhandIndex;
@@ -40,6 +57,7 @@ public final class InventoryScreen extends Screen {
     private int panelWidth;
     private int panelHeight;
     private int selectedTab;
+    private int page;
     private int mouseX;
     private int mouseY;
 
@@ -75,13 +93,22 @@ public final class InventoryScreen extends Screen {
         panelHeight = creative() ? 136 : 166;
         left = (width - panelWidth) / 2;
         top = (height - panelHeight) / 2;
+        if (pageBack == null) {
+            pageBack = new GuiButton(0, 0, 14, "<", () -> turnPage(-1));
+            pageForward = new GuiButton(0, 0, 14, ">", () -> turnPage(1));
+        }
         if (paletteTab()) {
-            for (int row = 0; row < 5; row++) {
-                for (int column = 0; column < 9; column++) {
-                    int paletteIndex = row * 9 + column;
-                    String id = palette(paletteIndex);
-                    slots.add(new Slot(left + 9 + column * SLOT, top + 18 + row * SLOT,
-                            -1, id));
+            if (pagingTab()) {
+                pageBack.setBounds(left + 9, top + CONTROL_TOP, 14);
+                pageForward.setBounds(left + 9 + 9 * SLOT - 14, top + CONTROL_TOP, 14);
+            }
+            List<ItemTable.Entry> page = currentPage();
+            for (int row = 0; row < PAGE_ROWS; row++) {
+                for (int column = 0; column < PAGE_COLUMNS; column++) {
+                    int at = row * PAGE_COLUMNS + column;
+                    ItemTable.Entry entry = at < page.size() ? page.get(at) : null;
+                    slots.add(new Slot(left + 9 + column * SLOT, top + GRID_TOP + row * SLOT,
+                            -1, entry == null ? null : entry.name()));
                 }
             }
             for (int column = 0; column < 9; column++) {
@@ -89,6 +116,15 @@ public final class InventoryScreen extends Screen {
             }
             offhandIndex = PlayerInventory.OFFHAND;
             slots.add(new Slot(left + 9 + 9 * SLOT + 4, top + 112, offhandIndex, null));
+            if (searchTab()) {
+                if (query == null) {
+                    query = new GuiTextField(left + 9, top + CONTROL_TOP, 162, "");
+                    query.onSubmit(this::addQueriedItem);
+                }
+                query.setBounds(left + 9, top + CONTROL_TOP, 162);
+                query.setTooltip(String.format(Lang.t("inventory.search.tip"), ItemTable.version(),
+                        ItemTable.protocol(), ItemTable.summary()));
+            }
             return;
         }
         if (creative()) {
@@ -126,9 +162,99 @@ public final class InventoryScreen extends Screen {
         slots.add(new Slot(left + 8 + 9 * SLOT + 4, top + 142, offhandIndex, null));
     }
 
-    private String palette(int index) {
-        List<String> items = ItemRegistry.CREATIVE_ITEMS;
-        return items.get((index + selectedTab * 11) % items.size());
+    /** 第 6 页是搜索页：底下一行摆输入框，格子里摆命中的物品。 */
+    private boolean searchTab() {
+        return creative() && selectedTab == 6;
+    }
+
+    /**
+     * 当前这一页要铺的物品。表是导出来的原版注册表（{@link ItemTable}），
+     * 分页筛选的判据全部来自表里实测的字段：是不是 {@code BlockItem}、堆叠上限、实现类名。
+     */
+    private List<ItemTable.Entry> currentPage() {
+        List<ItemTable.Entry> source = source();
+        int from = page * PAGE_SIZE;
+        if (from >= source.size()) {
+            return List.of();
+        }
+        return source.subList(from, Math.min(from + PAGE_SIZE, source.size()));
+    }
+
+    private List<ItemTable.Entry> source() {
+        if (searchTab()) {
+            return hits();
+        }
+        return switch (selectedTab) {
+            case 1 -> ItemTable.entries().stream().filter(ItemTable.Entry::blockItem).toList();
+            case 2 -> ItemTable.entries().stream().filter(e -> e.maxStack() == 1).toList();
+            case 3 -> ItemTable.entries().stream()
+                    .filter(e -> e.itemClass().equals("SpawnEggItem")).toList();
+            case 4 -> ItemTable.entries().stream()
+                    .filter(e -> !e.blockItem() && e.maxStack() > 1).toList();
+            default -> ItemTable.entries();
+        };
+    }
+
+    private int pageCount() {
+        return Math.max(1, (source().size() + PAGE_SIZE - 1) / PAGE_SIZE);
+    }
+
+    /** 只有非搜索的分页页签需要翻页箭头：搜索页一次最多铺 {@link #PAGE_SIZE} 条命中。 */
+    private boolean pagingTab() {
+        return paletteTab() && !searchTab() && ItemTable.loaded();
+    }
+
+    /** 右上角那行读数：搜索页报命中数 / 表内总数，其余报当前页。 */
+    private String pageReadout() {
+        if (searchTab()) {
+            return hits().size() + "/" + ItemTable.size();
+        }
+        return (page + 1) + "/" + pageCount();
+    }
+
+    private void turnPage(int delta) {
+        page = Math.max(0, Math.min(pageCount() - 1, page + delta));
+        init();
+    }
+
+    /** 输入栏的命中结果。文本没变就不重扫那 1505 条；变了就把页码收回第一页。 */
+    private List<ItemTable.Entry> hits() {
+        String text = query == null ? "" : query.value();
+        if (!text.equals(cachedQuery)) {
+            cachedQuery = text;
+            cachedHits = ItemTable.match(text, PAGE_SIZE);
+            page = 0;
+        }
+        return cachedHits;
+    }
+
+    /**
+     * 回车：命中第一条就按表里的堆叠上限添到第一个空槽。
+     * 表里查不到就只报一句话、一个槽位都不动 —— 猜出来的物品比没有物品更坏。
+     */
+    private void addQueriedItem() {
+        if (!ItemTable.loaded()) {
+            noticeWarn(Lang.t("notice.inventory.notable") + ItemTable.failure());
+            return;
+        }
+        String text = query.value().trim();
+        if (text.isEmpty()) {
+            noticeWarn(Lang.t("notice.inventory.noquery"));
+            return;
+        }
+        List<ItemTable.Entry> found = ItemTable.match(text, 1);
+        if (found.isEmpty()) {
+            noticeWarn(String.format(Lang.t("notice.inventory.nomatch"), text));
+            return;
+        }
+        ItemTable.Entry hit = found.get(0);
+        int slot = inventory.addFirstFree(new ItemStack(hit.name(), hit.maxStack()));
+        if (slot < 0) {
+            noticeWarn(String.format(Lang.t("notice.inventory.nofit"), hit.name()));
+            return;
+        }
+        notice(String.format(Lang.t("notice.inventory.added"), hit.name(), hit.id(),
+                hit.maxStack(), slot));
     }
 
     @Override
@@ -151,8 +277,26 @@ public final class InventoryScreen extends Screen {
         }
         UiTextures.texture(panelPath).ifPresent(sprite -> graphics.sprite(sprite,
                 left, top, panelWidth, panelHeight, 0, 0, panelWidth, panelHeight));
-        String title = creative() ? Lang.t("inventory.creative") : Lang.t("inventory.title");
-        graphics.textCentered(title, left + panelWidth / 2, top + 6, 8, 0xFF404040, false);
+        if (paletteTab()) {
+            graphics.textShadow(Lang.t("inventory.filter." + selectedTab), left + 8, top + 6,
+                    0xFF404040);
+            graphics.textShadow(pageReadout(), left + panelWidth - 8
+                    - graphics.textWidth(pageReadout()), top + 6, 0xFF404040);
+            if (!ItemTable.loaded()) {
+                graphics.textCentered(Lang.t("inventory.table.missing") + ItemTable.failure(),
+                        left + panelWidth / 2, top + GRID_TOP + 20, 8, 0xFFA0A0A0, false);
+            }
+        } else {
+            String title = creative() ? Lang.t("inventory.creative") : Lang.t("inventory.title");
+            graphics.textCentered(title, left + panelWidth / 2, top + 6, 8, 0xFF404040, false);
+        }
+        if (searchTab() && query != null) {
+            query.render(graphics, mouseX, mouseY);
+        }
+        if (pagingTab()) {
+            pageBack.render(graphics, mouseX, mouseY);
+            pageForward.render(graphics, mouseX, mouseY);
+        }
 
         hovered = null;
         for (Slot slot : slots) {
@@ -202,17 +346,23 @@ public final class InventoryScreen extends Screen {
         }
     }
 
+    /** 悬浮两行：第一行是显示名，第二行是表里实测的序号 / 完整 id / 堆叠上限 / 实现类。 */
     private void drawTooltip(GuiGraphics graphics, ItemStack stack) {
         if (stack.isEmpty()) {
             return;
         }
         String text = ItemRegistry.definition(stack.id()).displayName();
-        int w = graphics.textWidth(text) + 8;
+        ItemTable.Entry entry = ItemTable.byName(stack.id());
+        String facts = entry == null ? Lang.t("inventory.tip.unlisted")
+                : "#" + entry.id() + " " + entry.name() + " x" + entry.maxStack()
+                        + " " + entry.itemClass();
+        int w = Math.max(graphics.textWidth(text), graphics.textWidth(facts)) + 8;
         int x = Math.min(mouseX + 10, width - w - 2);
-        int y = Math.max(2, mouseY - 14);
-        graphics.fill(x, y, w, 14, 0xE0000000);
-        graphics.outline(x, y, w, 14, UiColors.EDGE);
+        int y = Math.max(2, mouseY - 26);
+        graphics.fill(x, y, w, 24, 0xE0000000);
+        graphics.outline(x, y, w, 24, UiColors.EDGE);
         graphics.text(text, x + 4, y + 3, UiColors.WHITE);
+        graphics.text(facts, x + 4, y + 13, 0xFFA0A0A0);
     }
 
     private void drawTabs(GuiGraphics graphics, int mouseX, int mouseY) {
@@ -241,6 +391,13 @@ public final class InventoryScreen extends Screen {
 
     @Override
     public boolean mouseClicked(int mouseX, int mouseY, int button) {
+        GuiTextField.releaseFocusOutside(mouseX, mouseY);
+        if (searchTab() && query != null && query.mouseClicked(mouseX, mouseY)) {
+            return true;
+        }
+        if (pagingTab() && (pageBack.click(mouseX, mouseY) || pageForward.click(mouseX, mouseY))) {
+            return true;
+        }
         if (creative()) {
             for (int index = 0; index < 7; index++) {
                 int x = left + index * TAB_WIDTH - (index == 6 ? 1 : 0);
@@ -248,6 +405,7 @@ public final class InventoryScreen extends Screen {
                 if (mouseX >= x && mouseX < x + TAB_WIDTH && mouseY >= y
                         && mouseY < y + TAB_HEIGHT) {
                     selectedTab = index;
+                    page = 0;
                     init();
                     return true;
                 }
@@ -339,7 +497,15 @@ public final class InventoryScreen extends Screen {
 
     @Override
     public boolean keyPressed(int key) {
-        if (key == GLFW.GLFW_KEY_E || key == GLFW.GLFW_KEY_ESCAPE) {
+        if (key == GLFW.GLFW_KEY_ESCAPE) {
+            returnCursor();
+            window.pop();
+            return true;
+        }
+        if (queryFocused() && query.keyPressed(key)) {
+            return true;
+        }
+        if (key == GLFW.GLFW_KEY_E) {
             returnCursor();
             window.pop();
             return true;
@@ -350,6 +516,20 @@ public final class InventoryScreen extends Screen {
             ItemStack slotStack = inventory.get(hovered.index());
             inventory.set(hovered.index(), inventory.get(hotbar));
             inventory.set(hotbar, slotStack);
+            return true;
+        }
+        return false;
+    }
+
+    /** 输入栏正在吃键盘：这时候 1-9 是打字，不是换快捷栏。 */
+    private boolean queryFocused() {
+        return searchTab() && query != null && query.focused();
+    }
+
+    @Override
+    public boolean keyChar(char value) {
+        if (queryFocused()) {
+            query.charTyped(value);
             return true;
         }
         return false;

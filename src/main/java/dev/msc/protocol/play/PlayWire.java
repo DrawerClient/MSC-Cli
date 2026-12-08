@@ -60,6 +60,13 @@ public final class PlayWire {
     private static final int SIGNATURE_BYTES = 256;
     /** {@code LastSeenMessages$Update.write} 里写死的位图宽度。 */
     private static final int LAST_SEEN_BITS = 20;
+    /**
+     * {@code LastSeenMessages$Update.IGNORE_CHECKSUM}。服务端 {@code verifyChecksum} 的判据是
+     * {@code checksum == 0 || checksum == lastSeen.computeChecksum()}，而 {@code computeChecksum()}
+     * 从 1 起乘 —— 空清单的真值是 {@code (byte) 1}。写 0 才是「这一项别核」，
+     * MSC 不跟踪已阅清单，所以核不了、也不该核。
+     */
+    private static final byte LAST_SEEN_IGNORE_CHECKSUM = 0;
 
     /** {@code minecraft:player_position}：服务端把玩家钉在哪儿。 */
     public record Teleport(int id, double x, double y, double z, double moveX, double moveY, double moveZ,
@@ -436,6 +443,7 @@ public final class PlayWire {
      * 无签名聊天：{@code signature} 那一档写 {@code false}（后面就没有 256 字节），
      * 已阅清单写「空」（offset=0、三位 0 的位图、校验字节 0）。
      * 服务端要不要接受无签名，由 {@code enforce-secure-profile} 决定，不由这段代码决定。
+     * 校验字节为什么是 0 而不是空清单的真值，见 {@link #LAST_SEEN_IGNORE_CHECKSUM}。
      */
     public static void writeUnsignedChat(PacketBuffer body, String message, long timestampMillis, long salt) {
         writeChat(body, message, timestampMillis, salt, null);
@@ -470,7 +478,7 @@ public final class PlayWire {
         }
         body.writeVarInt(0);
         body.writeBytes(new byte[(LAST_SEEN_BITS + 7) / 8]);
-        body.writeByte(0);
+        body.writeByte(LAST_SEEN_IGNORE_CHECKSUM);
     }
 
     /**

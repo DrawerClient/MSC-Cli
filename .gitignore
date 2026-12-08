@@ -3,6 +3,7 @@ build/
 out/
 run/
 /server/
+/server-netease/
 *.log
 # 本地便携工具（MinGit 等），不进仓库
 .tools/
@@ -15,3 +16,6 @@ build-out/
 
 MSC-GUI/
 dist/
+# 开服与离屏自检留下的运行产物，不进仓库
+/logs/
+/ui-dump/

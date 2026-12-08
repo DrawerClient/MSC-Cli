@@ -54,6 +54,12 @@ export JAVA_HOME="C:/Users/Keri.KERINIA/.jdks/ms-21.0.10"
 # 焦点客户端端到端探针：走生产路径开服（条目勾了自动加入）→ LocalPlayerGateway 接入 →
 # 从「界面那一侧」代玩家发命令与聊天，最后打服务端那边的回话做对照
 ./gradlew.bat runLocalPlayerProbe  # 日志建议重定向到 build/local-player-probe.log；默认端口 25578
+# 从原版服务端 jar 导注册表（物品 / 方块 / 实体类型）。JDK 要 ≥ 21（服务端 class 是 21），
+# 且**不能**用 Gradle 的 JDK 17；这条跑的是 tools 下的单文件源码，不进构建
+/d/jdk-24.0.2/bin/java -Xmx1g -Dstdout.encoding=UTF-8 tools/RegistryDump.java \
+  server/versions/1.21.11/paper-1.21.11.jar server/libraries build-out/registry item block entity_type
+#   产物 build-out/registry/<表名>.json；只 item 那张打进了 src/main/resources/msc/registry/
+#   最后一串是白名单（省略就导所有已初始化的 Registry 字段）；见「原版注册表导表实测」
 ```
 
 直接跑 jar：
@@ -112,6 +118,12 @@ src/main/java/dev/msc/config/
     GlobalSettings.java           全局设置（~/.msc/settings.properties）：语言、GUI 缩放、全景、新条目默认安全值
 src/main/java/dev/msc/i18n/
     Lang.java                     词条表：global + <locale> 两层，缺词条按 key 显示并记账
+src/main/java/dev/msc/item/       物品与背包（物品总表来自原版 jar，见「原版注册表导表实测」）
+    ItemTable.java                读 classpath 的 `/msc/registry/item.json`：网络序号 / 名字 / 堆叠上限 / 实现类，读不成留成状态
+    ItemRegistry.java             表之上的显示名与贴图缝
+    ItemStack.java                **只有 (id, count)** —— 线上 item_stack 的组件补丁还没解，见「大类缺口盘点」
+    PlayerInventory.java          41 格（0-8 快捷栏 / 9-35 主背包 / 36-39 护甲 / 40 副手）+ `addFirstFree`：按 id 添的物品只落 0..35 的第一个空槽
+    ClientInventory.java          界面与协议共用的那一份共享背包
 src/main/java/dev/msc/util/
     Times.java                    时长进位（ms → s/min/h/d/m/y），界面只用这一个格式化口
 src/main/java/dev/msc/ui/         界面层（GLFW 窗口 + 立即模式画布）
@@ -136,8 +148,10 @@ src/main/java/dev/msc/ui/         界面层（GLFW 窗口 + 立即模式画布�
     screen/PaperSettingsScreen.java 服务端设置（Paper 项，写这台条目的 server.properties）
     screen/ConfirmScreen.java     退出游戏确认
     screen/PlaceholderScreen.java 进度条样式预览
+    screen/InventoryScreen.java   物品栏 / 创造分页：4×9 一格铺真表、`<`/`>` 翻页、搜索页按序号或名字回车添进背包（见「创造物品栏接真表」）
 src/main/resources/msc/           打包的原版素材与字体（见「界面素材与字体」）
 src/main/resources/msc/lang/      界面词条：global.properties + <locale>.properties + languages 清单（见「界面文字与语言」）
+src/main/resources/msc/registry/  从原版服务端 jar 导出的注册表（`item.json`，表头带 protocol；见「原版注册表导表实测」）
 src/probe/java/dev/msc/probe/     探针插件（独立 source set，只靠本机 server/libraries 里的 paper-api 编译）
     MscProbePlugin.java           进 plugins/，开服时被 Paper 自动扫走的那个
     MscProbeHotPlugin.java        jar 留在 build/probe/，只有「载入并启用」能让它运行
@@ -149,7 +163,10 @@ src/test/java/dev/msc/            LangTest（词条读写与缺词条）、Times
                                   protocol/nbt/NetworkNbtTest（手写 hex 的 NBT 读侧，含 u16 与 varint 前缀不可混用）、
                                   protocol/chat/ComponentTextTest（组件摊平，翻不出人话的字段照摆）、
                                   protocol/play/PlayWireTest（play 包逐字段宽度与往返）、
+                                  item/ItemTableTest（导出来的表能不能读、序号与名字双向索引、按 id / 名字 / 前缀 / 包含的匹配次序、读不成时留状态）、
                                   bridge/LocalPlayerGatewayTest（连不出去时的那几种拒绝各说什么话）
+tools/RegistryDump.java           不进构建的量具：把服务端 jar 真跑起来（Bootstrap.bootStrap()）反射
+                                  BuiltInRegistries 逐条倒表，用法见「常用命令」与「原版注册表导表实测」
 ```
 
 规划中的包：`dev.msc.engine`（渲染与方块/实体状态）。`dev.msc.bridge` 已开工 ——
@@ -1105,10 +1122,172 @@ M2 验收量出来的那条边界（红字 `chat.disabled.missingProfileKey`）�
   到期更早的那一次轮换断言「返回 false 且一帧都没多发」。
   `./gradlew test` = **235 条全绿**（原 219 + 本刀 16）。
 
+## 原版注册表导表实测（2026-12-08，`tools/RegistryDump.java`，产物 `build-out/registry/*.json`）
+
+物品这类数据**不能手写**：上线要写的是**注册序号**（`item_stack` 里那枚 varint），序号由服务端
+注册表的注册顺序决定，手写清单既给不出号也给不出顺序；堆叠上限同理。这一刀把服务端 jar 真跑起来读。
+
+### 怎么跑
+
+`server/versions/1.21.11/paper-1.21.11.jar` 连同 `server/libraries` 的 **114 个依赖 jar**
+一起塞进 `URLClassLoader`（parent 用 `getPlatformClassLoader()`，不与 MSC 自己的类混），
+先 `SharedConstants.tryDetectVersion()`，再 `Bootstrap.bootStrap()`，然后反射
+`BuiltInRegistries` 里所有 `Registry` 字段逐条倒表。命令行见「常用命令」。实测：
+`bootStrap()` 单跑约 2 秒，**不起服务器、不占端口、不联网**（只读本机那份 jar）。
+
+### 量到的条数
+
+| 表 | 条数 | 落点 |
+| --- | --- | --- |
+| `item` | **1505** | 打进资源 `src/main/resources/msc/registry/item.json`（166KB），物品栏用它 |
+| `block` | **1166** | 只在 `build-out/registry/block.json`，还没接（方块**状态**表是另一回事，见缺口盘点） |
+| `entity_type` | **157** | 同上；`EntityTypeNames` 读的是盘上 tsv，还没人写过它 |
+
+表头实测：`minecraft=1.21.11`、`protocol=774`、`dataVersion=4671`，另带 `dumpedAt`。
+表头是**给加载方判生死用的**：协议号对不上，界面就摆这个数，不悄悄拿别的版本的表顶上来。
+
+打进资源的是**导出来的数据**（标识符 + 数字），不是 jar 里的字节，也不含贴图 —— 与
+「界面素材与字体」那一节的灰区说明是两回事；对外发布时若要撇清，重跑一次 `RegistryDump` 就能自采。
+
+### 物品每条带四项，全部实测
+
+- `id` —— 注册序号。抽查：`air=0`、`stone=1`、`granite=2`、`diamond=898`、`shulker_box=581`、
+  `bucket=1012`、`water_bucket=1013`、`snowball=1016`。
+- `maxStack` —— `Item#getDefaultMaxStackSize()`（1.20.5 起上限在这个方法上，不在 `ItemStack` 里）。
+  分布 **1212 条 =64 / 244 条 =1 / 49 条 =16**；`bucket=16` 而 `water_bucket=1`，
+  `snowball=16`、`potion=1`、`bow=1`、`shulker_box=1` —— 手写清单最容易写错的就是这一列。
+- `itemClass` —— jar 里实现类的简单名，共 **70 种**：`BlockItem 909`、`Item 235`、
+  `SpawnEggItem 87`、`DoubleHighBlockItem 28`、`StandingAndWallBlockItem 20`……
+- `blockItem` —— `instanceof net.minecraft.world.item.BlockItem`，实测 **1025 条为真**。
+
+### 四个坑（都是这一趟踩出来的）
+
+- `Bootstrap.bootStrap()` **之前必须** `SharedConstants.tryDetectVersion()`，不然半路
+  `IllegalStateException: Game version not set`。原版启动器就是先读 jar 根的 `version.json` 再 bootStrap。
+- **1.21.11 把 `ResourceLocation` 改名成 `net.minecraft.resources.Identifier`**：
+  `Registry#getKey(T)` 直接返回 `Identifier`，`keySet()` 返回 `Set<Identifier>`，
+  `ResourceKey` 上是 `identifier()` 而不是 `location()`。名字要 `getNamespace() + ":" + getPath()`
+  自己拼，**不能用 `toString()`** —— 它对 `minecraft` 命名空间会省掉前缀，导出来的表还得再补一遍。
+- `SharedConstants.getVersion()` 在这个版本**不存在**，只有 `getCurrentVersion()`，
+  返回 `net.minecraft.WorldVersion`，`name()` / `protocolVersion()` / `dataVersion()` 从它上面取。
+- 实现类是包私有的：接口方法拿去 `invoke` 前必须 `setAccessible(true)`；接口上的 `default`
+  方法也不在实现类的 `getDeclaredMethods()` 里，两边都得收。字段筛选要用
+  `registryIface.isAssignableFrom(field.getType())`，不能拿 `getType().getName()` 等值比 `Registry` ——
+  96 张里有 **10 张**声明成 `DefaultedRegistry`，而 `ITEM` / `BLOCK` / `ENTITY_TYPE` 恰好都在里面，
+  等值匹配会把要导的三张一起漏掉。
+
+### 创造分页的内容拿不到，就不落盘
+
+`creative_mode_tab` 注册表在裸 `bootStrap()` 之后有 **14 个分页 key**，但每一页的
+`getDisplayItems()` 都是**空集合** —— 分页内容是配方与标签重算（datapack reload）之后才填进去的。
+导出器碰到「一条都解不出来」时**拒绝写文件并把原因打在 stdout**，不写半张假表。
+所以物品栏的分页只能按注册表 id 顺序铺，页签筛选改用表里实测的 `blockItem` / `maxStack` / `itemClass`。
+
+## 创造物品栏接真表 + 按 id 添物品（2026-12-08）
+
+`ItemRegistry` 原来摆的是**手写的 45 条清单**（`CREATIVE_ITEMS`），堆叠上限按名字猜。这一刀换成导出来的表：
+
+- 新增 `dev.msc.item.ItemTable`：读 classpath 的 `/msc/registry/item.json`，建 `byName` + `byId`
+  两份索引（`byId` 是数组，越界与空洞都给 null）。**读不到表是一种状态**：`loaded()` 为假时
+  `failure()` 原样给出原因，界面显示「没有表 + 原因」，`CREATIVE_ITEMS` / `CUSTOM` 一起删掉，
+  不留任何回退清单。序号上挂了两条物品也判整张表不可信，而不是后写的顶掉前面的。
+- 分页：4 行 × 9 列 = 36 格一屏，1505 条 = **42 页**，`<` / `>` 两枚 `GuiButton` 翻页；
+  页码读数在右上角（`1/42`），搜索页那一格改报「命中数 / 表内总数」（`0/1505`）。
+- 页签筛选全部走实测字段：`1` 只放 `blockItem`（1025 条）、`2` 只放 `maxStack==1`（244 条）、
+  `3` 只放 `SpawnEggItem`（87 条）、`4` 放「非方块且可堆叠」（`!blockItem && maxStack>1`）、
+  `5` 玩家背包、`6` 搜索。判据是表里的字段，不是物品名字里带的字。
+- **按 id 匹配**：搜索页那一行 `GuiTextField`，回车走 `ItemTable.match(query, 1)`，命中就
+  `PlayerInventory.addFirstFree(new ItemStack(name, maxStack))` —— 只占 0..35 的第一个空槽，
+  护甲与副手留给玩家自己摆。提示条报「名字 / 序号 / 上限 / 落到第几槽」；
+  没输入、没命中、背包满、没有表这四种情况各说一句实话，一个槽位都不动。
+- 匹配次序：纯数字先当网络序号（`898` → `minecraft:diamond`）→ 完整名字（可省 `minecraft:` 前缀）
+  → 路径前缀 → 路径包含；命中数封顶，界面拿不到一万行。文本没变就吃缓存，不重扫那 1505 条。
+- 悬浮 tooltip 两行：第一行显示名，第二行是实测的 `#id 完整id x上限 实现类`；表里查不到的
+  明说「表里没有」，不摆猜出来的号。
+- 键盘路由：输入框聚焦时 1-9 是打字不是换快捷栏；`ESC` 永远关界面，`E` 只在输入框没聚焦时关。
+  清焦点由 `GuiTextField.releaseFocusOutside` 在点击入口统一管，不靠每个界面各自记得。
+- 顺手修掉一个真 bug：`dev.msc.protocol.Json` 在成员逗号之后没有 `skipSpace()`，
+  所以**带缩进的 JSON 一律读不进**（报「第 25 个字符读不懂：这里该有 `"`）——
+  导表产物正是缩进格式，这一条不修整张表都加载不了；`ItemTableTest` 一接上表就先炸在这一处，修完才全绿。
+- 离屏自检：`-Dmsc.ui.screen=inventory` 出 `build-out/ui-inventory-0.png`（全部物品页，
+  `1/42`、36 格、翻页箭头、快捷栏起手物），搜索页用 `-Dmsc.ui.click=403,101` 点第 7 页签出
+  `build-out/ui-inventory-search.png`（标题「搜索」、读数 `0/1505`、输入框占满控制行、不与翻页箭头重叠）。
+  本机没有官方安装，物品贴图缺，格子里只剩数量字 —— 版面照样核对。
+- 验证：`./gradlew test` = **246 条全绿 / 31 个类**（原 235 + `ItemTableTest` 11 条）。
+
+## 大类缺口盘点（2026-12-08，分母全部来自 jar 实测）
+
+问的是「还差哪些基本类」。分母不从记忆里来，从 `server/versions/1.21.11/paper-1.21.11.jar` 数：
+
+| 口径 | 服务端 1.21.11 实测 | MSC 现状 |
+| --- | --- | --- |
+| `Clientbound*Packet`（`network/protocol/game`） | **123 个** | `PlaySession` 认 **23** 个包名，其中 **19** 个有 `PlayWire` 的逐字段读法 |
+| `Serverbound*Packet`（game） | **55 个** | `PlayWire` 有 **16** 个写法（心跳 / 传送确认 / pong / 聊天确认 / 批接收 / 命令 / 移动三型 / 玩家动作 / 有符号与无符号聊天 / 会话公告 / 客户端信息 / 自定义载荷） |
+| `login` / `configuration` / `common` 方向 clientbound 包 | 5 / 5 / 13 | 登录与配置状态机走通（见 M2）：`login` 认 hello / login_finished / custom_query / cookie_request，`configuration` 认 keep_alive / pong / custom_payload(品牌) / select_known_packs / cookie / finish_configuration，其余「原样保留不回应」 |
+| `BuiltInRegistries` 的静态注册表字段 | **96 张** | 导过 **3** 张，打进资源 **1** 张（`item`） |
+| `Registries` 的动态（datapack）注册表 key | **144 个** | **0** |
+
+### 缺的按「挡住什么」排，不按类名罗列
+
+1. **`ItemStack` 的线上形状** —— 最挡路。`dev.msc.item.ItemStack` 现在只有 `(String id, int count)`，
+   `PlayWire` 里**一个 `readItemStack` 都没有**（`grep -c readItemStack PlayWire.java` = 0）。1.20.5+ 的
+   `item_stack` 是 `varint(count)` → `varint(itemId)` → 组件补丁（`varint` 增删计数 + 每个
+   `DataComponentType` 的号与值），组件号表就在 `BuiltInRegistries.DATA_COMPONENT_TYPE`。
+   不解这一条，`set_held_slot` / `container_set_content` / `set_slot` / `set_equipment`
+   全都解不动，物品栏就只是本地自嗨。→ 任务 #16。
+2. **区块（chunk）解码**。`ClientboundLevelChunkWithLightPacket` 与 `LightUpdate` 在服务端在，
+   MSC 只认 `chunk_batch_finished` 那一句并回 `chunk_batch_received`；
+   `PalettedContainer` / `LevelChunkSection` 的「位宽 + 调色板 + varint 长流」一个字节都没解
+   （全仓 grep `PalettedContainer` = 0 命中）。现在的 `engine.WorldSnapshot` 走的是**进程内
+   对象特权**那条路（直接读服务端活的 `LevelChunk`），不是协议 —— 远程服上拿不到。
+   连带：**方块状态表**要的是 `Block.BLOCK_STATE_REGISTRY`，它是 `IdMapper<BlockState>`
+   **而不是 `Registry`**，`RegistryDump` 现在的字段扫描扫不到它，要单开一条分支
+   （`BlockStates` 的 javadoc 早就写了这一句）。
+3. **容器 / 槽位协议类**。`OpenScreen` / `ContainerSetContent` / `SetSlot` / `ContainerClose`
+   一个都没解，`BuiltInRegistries.MENU`（`MenuType`）没导。「点开箱子看见里面的东西」
+   这一整件事目前**没有对应的类**。
+4. **方块实体（BlockEntity）**。`BuiltInRegistries.BLOCK_ENTITY_TYPE` 没导，
+   区块包尾部的 `block_entities` NBT 列表没解。 chests / 熔炉一类在客户端就是空的。
+5. **动态注册表（144 张 key）**：`Registries.BIOME` / `DIMENSION_TYPE` / `DIMENSION` /
+   `LEVEL_STEM` 等。`login` 包已解出维度名字，但 `respawn` 只报「剩余字节多少、本轮不读字段」；
+   生物群系与维度类型 id 现在只是数字。线上路径是配置阶段的 `registry_data`
+   （`net/minecraft/core/RegistrySynchronization`），但 1.20.5+ 服务端**不再**把 `minecraft:block`
+   发给客户端 —— 所以静态表只能自采，这一刀的 `RegistryDump` 就是那条路。
+6. **标签（tag）**。`TagQuery` 包与 `net/minecraft/tags/TagLoader` 一类没有。没有标签，
+   「这格算不算一堵墙」「这根是不是原木」只能靠方块名硬猜。
+7. **玩家信息与状态**：`PlayerInfoUpdate`（列表、延迟、皮肤）、`SetPlayerTeam`、`SetHealth`、
+   `SetExperience`、`SetHeldSlot` 都没解；`PlayerAbilities` 只解了 `can_fly` 那一位。
+8. **世界事件与音效**：`Explode`、`LevelEvent`、`LevelParticles`、`Sound`、`SoundEntity`、
+   `StopSound`。MSC 有 `dev.msc.sound`（ogg / vorbis 解码底子），但没接上协议。
+9. **实体数据剩下的洞**：`EntityDataSerializers` 已表驱动，序列化器 18（`VILLAGER_DATA`）
+   宽度还没量 → 任务 #18；`add_entity` 的类型号还是本地数字，`entity_type.json` 已导但
+   `EntityTypeNames` 的盘上表（`~/.msc/protocol/entity-types-<protocol>.tsv`）还没人写过 → 任务 #15。
+10. **配方 / 合成**：`UpdateRecipes`、`RecipeBookAdd/Remove`、`PlaceGhostRecipe`；
+    生存玩法才需要，排在上面那些之后。
+
+### 已确认存在、这一趟记下来的类路径（免得下次再翻 jar）
+
+`net/minecraft/core/RegistrySynchronization`、`net/minecraft/resources/RegistryDataLoader`、
+`net/minecraft/network/RegistryFriendlyByteBuf`、`net/minecraft/network/codec/StreamCodec`、
+`net/minecraft/core/component/{DataComponents,DataComponentType,DataComponentMap,PatchedDataComponentMap}`、
+`net/minecraft/world/item/component/CustomData`、
+`net/minecraft/world/level/chunk/{PalettedContainer,LevelChunkSection}`、
+`net/minecraft/world/inventory/MenuType`、`net/minecraft/tags/TagLoader`、
+`net/minecraft/server/packs/repository/PackRepository`、`net/minecraft/world/level/LevelReader`、
+`net/minecraft/world/entity/{Entity,LivingEntity,player/Player}`。
+**命名注意**（1.21.11 实测）：没有 `ResourceLocation`（叫 `resources/Identifier`）、
+没有 `world/level/chunk/ChunkSection`（叫 `LevelChunkSection`）、没有 `network/protocol/CodecHelper`、
+没有 `tags/TagManager`、没有 `CoreRegistries`；`ClientIntentionPacket` 在 `network/protocol/handshake/` 下。
+
 ## 记下来的未来项
 
 - **可更改热键绑定**：仿原版「控制」页，键位能改、能落盘；现在 `KeysSettingsScreen` 只是只读清单。
 - **可切换的悬浮游戏画面窗口**：世界画面能脱离主窗口单独悬浮，用来边看服务端控制台边看世界。
+- **下一刀的顺序按「大类缺口盘点」那一节走**：`ItemStack` 线上形状（组件补丁 +
+  `DATA_COMPONENT_TYPE` 表）→ 容器/槽位包 → 区块调色板 → 方块实体 → 动态注册表与标签。
+  物品栏现在能按 id 添东西，但那份 `ItemStack` 还是本地形状，**没上线过**。
+- **创造分页的真实内容**：要配方/标签重算之后才有，裸 `bootStrap()` 拿不到；
+  现在页签筛选是实测字段的近似，不是原版那一套分页。
 
 ## 正版登录（规划，1 与 3 并行）
 

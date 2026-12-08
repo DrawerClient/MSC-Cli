@@ -41,6 +41,20 @@ public final class PlayerInventory {
         }
     }
 
+    /**
+     * 往第一个空槽放一件，只占快捷栏与主背包（0..35）—— 护甲与副手留给玩家自己摆。
+     * 摆不下返回 -1，调用方自己决定怎么报话。
+     */
+    public int addFirstFree(ItemStack stack) {
+        for (int index = HOTBAR_START; index <= MAIN_END; index++) {
+            if (slots[index].isEmpty()) {
+                slots[index] = stack;
+                return index;
+            }
+        }
+        return -1;
+    }
+
     public void fillStarter() {
         set(0, new ItemStack("minecraft:iron_sword", 1));
         set(1, new ItemStack("minecraft:iron_pickaxe", 1));
